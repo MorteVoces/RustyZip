@@ -11,8 +11,9 @@
 [![Rust](https://img.shields.io/badge/Core-Rust-orange.svg?logo=rust)](rust-core/)
 [![Kotlin](https://img.shields.io/badge/UI-Jetpack%20Compose-7F52FF.svg?logo=kotlin)](android/)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84.svg?logo=android)](android/)
+[![Support](https://img.shields.io/badge/Support-SociaBuzz%20TRIBE-FF5E5B.svg?logo=heart)](https://sociabuzz.com/mortevoces/tribe)
 
-[Features](#-features) · [Benchmarks](#-verified-benchmarks) · [Architecture](#-architecture) · [Download](#-download-apk) · [Build](#-building-from-source) · [Contributing](CONTRIBUTING.md)
+[Features](#-features) · [Benchmarks](#-verified-benchmarks) · [Architecture](#-architecture) · [Download](#-download-apk) · [Build](#-building-from-source) · [Support](#-support-rustyzip) · [Contributing](CONTRIBUTING.md)
 
 </div>
 
@@ -127,6 +128,20 @@ cargo ndk -P 26 -t arm64-v8a -t x86_64 -o ../android/app/src/main/jniLibs build 
 cd ../android
 ./gradlew testDebugUnitTest assembleDebug
 ```
+
+---
+
+## ☕ Support RustyZip
+
+**RustyZip** is completely free and open-source, with zero ads, zero trackers, and every feature unlocked for everyone. If RustyZip is useful to you and you'd like to support its development, you can leave a tip via **SociaBuzz TRIBE** (supports international PayPal & cards, as well as QRIS & local e-wallets):
+
+<div align="center">
+  <a href="https://sociabuzz.com/mortevoces/tribe">
+    <img src="docs/donate-qr.svg" alt="Scan to support RustyZip on SociaBuzz TRIBE" width="180" height="180" />
+  </a>
+  <br />
+  <a href="https://sociabuzz.com/mortevoces/tribe"><strong>Support on SociaBuzz TRIBE →</strong></a>
+</div>
 
 ---
 
