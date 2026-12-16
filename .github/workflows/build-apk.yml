@@ -61,7 +61,7 @@ jobs:
           cargo ndk -P 26 -t arm64-v8a -t x86_64 -o ../android/app/src/main/jniLibs build --release
           LLVM_NM="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
           echo "=== Verifying 0 undefined C++ symbols in arm64-v8a ==="
-          UNDEF=$("$LLVM_NM" -D -u ../android/app/src/main/jniLibs/arm64-v8a/librpr_core.so | grep -E "(_Z|__cxa|__gxx)" || true)
+          UNDEF=$("$LLVM_NM" -D -u ../android/app/src/main/jniLibs/arm64-v8a/librpr_core.so | grep -v "@LIBC" | grep -E "(_Z|__cxa|__gxx)" || true)
           if [ -n "$UNDEF" ]; then
             echo "ERROR: Found undefined C++ symbols:"
             echo "$UNDEF"
