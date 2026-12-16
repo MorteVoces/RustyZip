@@ -1,6 +1,6 @@
-# Contributing to RustyPhoneRar (RPR)
+# Contributing to RustyZip
 
-Thanks for your interest in contributing to **RustyPhoneRar**!
+Thanks for your interest in contributing to **RustyZip**!
 
 ## Architecture & Vocabulary
 

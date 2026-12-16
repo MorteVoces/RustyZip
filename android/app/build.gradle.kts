@@ -5,11 +5,11 @@ plugins {
 }
 
 android {
-    namespace = "com.rpr.rustyphonerar"
+    namespace = "com.rustyzip.app"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.rpr.rustyphonerar"
+        applicationId = "com.rustyzip.app"
         minSdk = 26
         targetSdk = 35
         versionCode = 1

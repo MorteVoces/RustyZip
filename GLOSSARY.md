@@ -1,4 +1,4 @@
-# RustyPhoneRar (RPR)
+# RustyZip
 
 The domain of discovering, inspecting, organizing, extracting, and losslessly compressing **Archives** on a mobile device.
 
@@ -59,7 +59,7 @@ _Avoid_: Safe copy, dedupe
 ### Workflows & Preview
 
 **Quick-Zip**:
-A streamlined compression flow triggered when photos or files are shared into RustyPhoneRar from another application.
+A streamlined compression flow triggered when photos or files are shared into RustyZip from another application.
 _Avoid_: Share zip, instant compress
 
 **Staged File**:

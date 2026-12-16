@@ -1,4 +1,4 @@
-package com.rpr.rustyphonerar.ui.screens
+package com.rustyzip.app.ui.screens
 
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -63,12 +63,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.rpr.rustyphonerar.R
-import com.rpr.rustyphonerar.core.ArchiveEngine
-import com.rpr.rustyphonerar.core.ArchiveEntry
-import com.rpr.rustyphonerar.core.CacheManager
-import com.rpr.rustyphonerar.core.ExternalLauncher
-import com.rpr.rustyphonerar.core.Formatters
+import com.rustyzip.app.R
+import com.rustyzip.app.core.ArchiveEngine
+import com.rustyzip.app.core.ArchiveEntry
+import com.rustyzip.app.core.CacheManager
+import com.rustyzip.app.core.ExternalLauncher
+import com.rustyzip.app.core.Formatters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext

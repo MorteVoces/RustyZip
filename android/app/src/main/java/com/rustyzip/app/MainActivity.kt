@@ -1,6 +1,7 @@
-package com.rpr.rustyphonerar
+package com.rustyzip.app
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -9,10 +10,17 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.fragment.app.FragmentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +40,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -40,36 +49,40 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
-import com.rpr.rustyphonerar.R
-import com.rpr.rustyphonerar.ui.theme.AppThemeOption
-import com.rpr.rustyphonerar.core.AppArchiveJobRunner
-import com.rpr.rustyphonerar.core.ArchiveFormat
-import com.rpr.rustyphonerar.core.ArchiveJobState
-import com.rpr.rustyphonerar.core.BiometricAuthHelper
-import com.rpr.rustyphonerar.core.CacheManager
-import com.rpr.rustyphonerar.core.ExternalLauncher
-import com.rpr.rustyphonerar.core.Formatters
-import com.rpr.rustyphonerar.core.JniArchiveEngine
-import com.rpr.rustyphonerar.core.RprPrefs
-import com.rpr.rustyphonerar.core.StorageModule
-import com.rpr.rustyphonerar.ui.components.CompressBottomSheet
-import com.rpr.rustyphonerar.ui.components.ConfirmDeleteDialog
-import com.rpr.rustyphonerar.ui.components.DuplicateArchivesDialog
-import com.rpr.rustyphonerar.ui.components.ExtractOptionsDialog
-import com.rpr.rustyphonerar.ui.components.FolderPickerDialog
-import com.rpr.rustyphonerar.ui.components.JobResultSummaryDialog
-import com.rpr.rustyphonerar.ui.components.MiniProgressBanner
-import com.rpr.rustyphonerar.ui.components.NewFolderDialog
-import com.rpr.rustyphonerar.ui.components.PasswordVaultDialog
-import com.rpr.rustyphonerar.ui.components.ProgressDialog
-import com.rpr.rustyphonerar.ui.components.RenameDialog
-import com.rpr.rustyphonerar.ui.components.SettingsDialog
-import com.rpr.rustyphonerar.ui.screens.ArchiveViewerScreen
-import com.rpr.rustyphonerar.ui.screens.ArchivesTab
-import com.rpr.rustyphonerar.ui.screens.FileManagerTab
-import com.rpr.rustyphonerar.ui.screens.HomeTab
-import com.rpr.rustyphonerar.ui.screens.PermissionScreen
-import com.rpr.rustyphonerar.ui.theme.RustyPhoneRarTheme
+import com.rustyzip.app.R
+import com.rustyzip.app.ui.theme.AppThemeOption
+import com.rustyzip.app.core.AppArchiveJobRunner
+import com.rustyzip.app.core.ArchiveFormat
+import com.rustyzip.app.core.ArchiveJobState
+import com.rustyzip.app.core.BatchCompressPack
+import com.rustyzip.app.core.BiometricAuthHelper
+import com.rustyzip.app.core.CacheManager
+import com.rustyzip.app.core.ExternalLauncher
+import com.rustyzip.app.core.Formatters
+import com.rustyzip.app.core.JniArchiveEngine
+import com.rustyzip.app.core.RprPrefs
+import com.rustyzip.app.core.StorageModule
+import com.rustyzip.app.ui.components.BatchCompressConfirmSheet
+import com.rustyzip.app.ui.components.BatchPackDraft
+import com.rustyzip.app.ui.components.CompressBottomSheet
+import com.rustyzip.app.ui.components.ConfirmDeleteDialog
+import com.rustyzip.app.ui.components.DuplicateArchivesDialog
+import com.rustyzip.app.ui.components.ExtractOptionsDialog
+import com.rustyzip.app.ui.components.FileDetailsDialog
+import com.rustyzip.app.ui.components.FolderPickerDialog
+import com.rustyzip.app.ui.components.JobResultSummaryDialog
+import com.rustyzip.app.ui.components.MiniProgressBanner
+import com.rustyzip.app.ui.components.NewFolderDialog
+import com.rustyzip.app.ui.components.PasswordVaultDialog
+import com.rustyzip.app.ui.components.ProgressDialog
+import com.rustyzip.app.ui.components.RenameDialog
+import com.rustyzip.app.ui.components.SettingsDialog
+import com.rustyzip.app.ui.screens.ArchiveViewerScreen
+import com.rustyzip.app.ui.screens.ArchivesTab
+import com.rustyzip.app.ui.screens.FileManagerTab
+import com.rustyzip.app.ui.screens.HomeTab
+import com.rustyzip.app.ui.screens.PermissionScreen
+import com.rustyzip.app.ui.theme.RustyZipTheme
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
@@ -93,9 +106,21 @@ class MainActivity : FragmentActivity() {
         ActivityResultContracts.RequestPermission()
     ) {}
 
-    private val photoPickerLauncher = registerForActivityResult(
-        ActivityResultContracts.PickMultipleVisualMedia(100)
-    ) { uris ->
+    private val galleryChooserLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode != Activity.RESULT_OK) return@registerForActivityResult
+        val data = result.data ?: return@registerForActivityResult
+        val uris = buildList {
+            val clip = data.clipData
+            if (clip != null) {
+                for (i in 0 until clip.itemCount) {
+                    clip.getItemAt(i)?.uri?.let { add(it) }
+                }
+            } else {
+                data.data?.let { add(it) }
+            }
+        }
         if (uris.isNotEmpty()) {
             lifecycleScope.launch {
                 val staged = CacheManager.resolveUrisForCompress(this@MainActivity, uris)
@@ -108,6 +133,18 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private fun launchGalleryChooser() {
+        val pickIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            addCategory(Intent.CATEGORY_OPENABLE)
+        }
+        galleryChooserLauncher.launch(
+            Intent.createChooser(pickIntent, getString(R.string.choose_gallery_app))
+        )
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -117,7 +154,7 @@ class MainActivity : FragmentActivity() {
         handleIncomingIntent(intent)
 
         setContent {
-            RustyPhoneRarTheme(themeOption = currentTheme) {
+            RustyZipTheme(themeOption = currentTheme) {
                 MainAppContent()
             }
         }
@@ -216,17 +253,29 @@ class MainActivity : FragmentActivity() {
         val jobState by AppArchiveJobRunner.state.collectAsState()
 
         var selectedTab by remember { mutableIntStateOf(0) }
+        var homeScrollTrigger by remember { mutableIntStateOf(0) }
+        var archivesScrollTrigger by remember { mutableIntStateOf(0) }
+        var filesScrollTrigger by remember { mutableIntStateOf(0) }
+        var lastBackPressMs by remember { mutableLongStateOf(0L) }
+
         var archives by remember { mutableStateOf<List<File>>(emptyList()) }
         var storageStats by remember { mutableStateOf(StorageModule.getStorageStats()) }
         var isScanningArchives by remember { mutableStateOf(false) }
         var currentFileDir by remember { mutableStateOf(StorageModule.storageRoot) }
         var fileRefreshKey by remember { mutableIntStateOf(0) }
 
+        // Multi-Zip Batch state hoisted here so cross-folder navigation preserves all packs
+        var isMultiZipMode by remember { mutableStateOf(false) }
+        var multiZipPacks by remember { mutableStateOf<List<List<File>>>(listOf(emptyList())) }
+        var activePackIndex by remember { mutableIntStateOf(0) }
+        var showBatchCompressSheet by remember { mutableStateOf(false) }
+
         // Dialog & Sheet states
         var pendingMoveFiles by remember { mutableStateOf<List<File>?>(null) }
         var pendingCopyFiles by remember { mutableStateOf<List<File>?>(null) }
         var pendingDeleteFiles by remember { mutableStateOf<List<File>?>(null) }
         var pendingRenameFile by remember { mutableStateOf<File?>(null) }
+        var pendingDetailsFile by remember { mutableStateOf<File?>(null) }
         var pendingNewFolderParent by remember { mutableStateOf<File?>(null) }
         var pendingCompressInputs by remember { mutableStateOf<Pair<List<File>, File>?>(null) }
         var pendingExtractArchives by remember { mutableStateOf<List<File>?>(null) }
@@ -237,6 +286,13 @@ class MainActivity : FragmentActivity() {
         var showDuplicateFinder by remember { mutableStateOf(false) }
         var cacheSizeBytes by remember { mutableStateOf(0L) }
         var defaultDestDir by remember { mutableStateOf(RprPrefs.getLastDestDir(this@MainActivity)) }
+
+        var lastViewedArchive by remember { mutableStateOf<File?>(null) }
+        LaunchedEffect(openedArchiveFile) {
+            if (openedArchiveFile != null) {
+                lastViewedArchive = openedArchiveFile
+            }
+        }
 
         fun refreshArchives() {
             scope.launch {
@@ -252,163 +308,232 @@ class MainActivity : FragmentActivity() {
             refreshArchives()
         }
 
+        fun shareFilesWithToast(files: List<File>, expandSplit: Boolean = false) {
+            val targets = if (expandSplit) StorageModule.expandSplitPartsForShare(files) else files
+            ExternalLauncher.shareFiles(this@MainActivity, targets).onFailure {
+                Toast.makeText(
+                    this@MainActivity,
+                    it.message ?: "Gagal membagikan file",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+
+        fun toggleFileInActivePack(file: File) {
+            val safeIdx = activePackIndex.coerceIn(0, (multiZipPacks.size - 1).coerceAtLeast(0))
+            val currentPack = multiZipPacks.getOrElse(safeIdx) { emptyList() }
+            val alreadyInCurrent = currentPack.any { it.absolutePath == file.absolutePath }
+            multiZipPacks = multiZipPacks.mapIndexed { idx, list ->
+                val withoutFile = list.filterNot { it.absolutePath == file.absolutePath }
+                if (idx == safeIdx && !alreadyInCurrent) {
+                    withoutFile + file
+                } else {
+                    withoutFile
+                }
+            }
+        }
+
         LaunchedEffect(hasStoragePermission) {
             if (hasStoragePermission) {
                 refreshArchives()
             }
         }
 
-        // Full-screen Archive Viewer overlay
-        val activeArchive = openedArchiveFile
-        if (activeArchive != null) {
-            ArchiveViewerScreen(
-                archiveFile = activeArchive,
-                onClose = { openedArchiveFile = null },
-                onExtracted = { refreshAll() }
-            )
-            return
+        // Natural Back Button Hierarchy:
+        // Child screens (ArchiveViewerScreen, FileManagerTab, ArchivesTab) handle inner states first.
+        // Here: Tab 1/2 -> Tab 0 (Home), Tab 0 -> Double-Back within 2s to exit.
+        BackHandler(enabled = openedArchiveFile == null) {
+            if (selectedTab != 0) {
+                selectedTab = 0
+            } else {
+                val now = System.currentTimeMillis()
+                if (now - lastBackPressMs < 2000L) {
+                    finish()
+                } else {
+                    lastBackPressMs = now
+                    Toast.makeText(
+                        this@MainActivity,
+                        getString(R.string.exit_press_back_again),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
         }
 
-        Scaffold(
-            bottomBar = {
-                Column {
-                    val bgJob = jobState as? ArchiveJobState.Running
-                    if (bgJob != null && bgJob.minimized) {
-                        MiniProgressBanner(
-                            job = bgJob,
-                            onRestore = { AppArchiveJobRunner.restoreDialog() },
-                            onCancel = { AppArchiveJobRunner.cancelCurrentJob() }
-                        )
+        Box(modifier = Modifier.fillMaxSize()) {
+            Scaffold(
+                bottomBar = {
+                    Column {
+                        val bgJob = jobState as? ArchiveJobState.Running
+                        if (bgJob != null && bgJob.minimized) {
+                            MiniProgressBanner(
+                                job = bgJob,
+                                onRestore = { AppArchiveJobRunner.restoreDialog() },
+                                onCancel = { AppArchiveJobRunner.cancelCurrentJob() }
+                            )
+                        }
+                        NavigationBar {
+                            NavigationBarItem(
+                                selected = selectedTab == 0,
+                                onClick = {
+                                    if (selectedTab == 0) homeScrollTrigger++ else selectedTab = 0
+                                },
+                                icon = { Icon(Icons.Default.Home, contentDescription = null) },
+                                label = { Text(stringResource(R.string.tab_home)) }
+                            )
+                            NavigationBarItem(
+                                selected = selectedTab == 1,
+                                onClick = {
+                                    if (selectedTab == 1) archivesScrollTrigger++ else selectedTab = 1
+                                },
+                                icon = { Icon(Icons.Default.FolderZip, contentDescription = null) },
+                                label = { Text(stringResource(R.string.tab_archives)) }
+                            )
+                            NavigationBarItem(
+                                selected = selectedTab == 2,
+                                onClick = {
+                                    if (selectedTab == 2) filesScrollTrigger++ else selectedTab = 2
+                                },
+                                icon = { Icon(Icons.Default.Folder, contentDescription = null) },
+                                label = { Text(stringResource(R.string.tab_files)) }
+                            )
+                        }
                     }
-                    NavigationBar {
-                        NavigationBarItem(
-                            selected = selectedTab == 0,
-                            onClick = { selectedTab = 0 },
-                            icon = { Icon(Icons.Default.Home, contentDescription = null) },
-                            label = { Text(stringResource(R.string.tab_home)) }
-                        )
-                        NavigationBarItem(
-                            selected = selectedTab == 1,
-                            onClick = { selectedTab = 1 },
-                            icon = { Icon(Icons.Default.FolderZip, contentDescription = null) },
-                            label = { Text(stringResource(R.string.tab_archives)) }
-                        )
-                        NavigationBarItem(
-                            selected = selectedTab == 2,
-                            onClick = { selectedTab = 2 },
-                            icon = { Icon(Icons.Default.Folder, contentDescription = null) },
-                            label = { Text(stringResource(R.string.tab_files)) }
-                        )
+                }
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(bottom = innerPadding.calculateBottomPadding())
+                ) {
+                    Crossfade(
+                        targetState = selectedTab,
+                        animationSpec = tween(200),
+                        label = "tab_crossfade"
+                    ) { tab ->
+                        when (tab) {
+                            0 -> {
+                                HomeTab(
+                                    storageStats = storageStats,
+                                    archives = archives,
+                                    isRefreshing = isScanningArchives,
+                                    scrollToTopTrigger = homeScrollTrigger,
+                                    onRefresh = ::refreshArchives,
+                                    onOpenSettings = {
+                                        scope.launch {
+                                            cacheSizeBytes = CacheManager.getCacheSizeBytes(this@MainActivity)
+                                            defaultDestDir = RprPrefs.getLastDestDir(this@MainActivity)
+                                            showSettings = true
+                                        }
+                                    },
+                                    onZipFromGallery = ::launchGalleryChooser,
+                                    onGoToCompressFiles = { selectedTab = 2 },
+                                    onGoToAllArchives = { selectedTab = 1 },
+                                    onGoToFileManager = { selectedTab = 2 },
+                                    onOpenArchive = { openedArchiveFile = it },
+                                    onExtractArchive = { pendingExtractArchives = listOf(it) },
+                                    onShareArchive = { file -> shareFilesWithToast(listOf(file), expandSplit = true) },
+                                    onMoveArchive = { pendingMoveFiles = listOf(it) },
+                                    onRenameArchive = { pendingRenameFile = it },
+                                    onDetailsArchive = { pendingDetailsFile = it },
+                                    onDeleteArchive = { pendingDeleteFiles = listOf(it) }
+                                )
+                            }
+                            1 -> {
+                                ArchivesTab(
+                                    archives = archives,
+                                    isLoading = isScanningArchives,
+                                    scrollToTopTrigger = archivesScrollTrigger,
+                                    onRefresh = ::refreshArchives,
+                                    onOpenArchive = { openedArchiveFile = it },
+                                    onZipFromGallery = ::launchGalleryChooser,
+                                    onMoveSelected = { pendingMoveFiles = it },
+                                    onShareSelected = { files -> shareFilesWithToast(files, expandSplit = true) },
+                                    onExtractArchives = { pendingExtractArchives = it },
+                                    onRenameArchive = { pendingRenameFile = it },
+                                    onDetailsArchive = { pendingDetailsFile = it },
+                                    onDeleteSelected = { pendingDeleteFiles = it },
+                                    onOpenSettings = {
+                                        scope.launch {
+                                            cacheSizeBytes = CacheManager.getCacheSizeBytes(this@MainActivity)
+                                            defaultDestDir = RprPrefs.getLastDestDir(this@MainActivity)
+                                            showSettings = true
+                                        }
+                                    }
+                                )
+                            }
+                            else -> {
+                                FileManagerTab(
+                                    currentDir = currentFileDir,
+                                    refreshKey = fileRefreshKey,
+                                    scrollToTopTrigger = filesScrollTrigger,
+                                    isMultiZipMode = isMultiZipMode,
+                                    multiZipPacks = multiZipPacks,
+                                    activePackIndex = activePackIndex,
+                                    onEnterMultiZipMode = {
+                                        isMultiZipMode = true
+                                        if (multiZipPacks.isEmpty()) {
+                                            multiZipPacks = listOf(emptyList())
+                                        }
+                                        activePackIndex = 0
+                                    },
+                                    onExitMultiZipMode = {
+                                        isMultiZipMode = false
+                                        multiZipPacks = listOf(emptyList())
+                                        activePackIndex = 0
+                                    },
+                                    onSelectPack = { idx -> activePackIndex = idx },
+                                    onAddPack = {
+                                        multiZipPacks = multiZipPacks + listOf(emptyList())
+                                        activePackIndex = multiZipPacks.lastIndex
+                                    },
+                                    onToggleFileInActivePack = ::toggleFileInActivePack,
+                                    onOpenBatchCompressSheet = {
+                                        if (multiZipPacks.any { it.isNotEmpty() }) {
+                                            showBatchCompressSheet = true
+                                        }
+                                    },
+                                    onNavigateDir = { currentFileDir = it },
+                                    onOpenArchive = { openedArchiveFile = it },
+                                    onOpenRegularFile = { file ->
+                                        ExternalLauncher.openFileExternally(this@MainActivity, file).onFailure {
+                                            Toast.makeText(
+                                                this@MainActivity,
+                                                "Tidak ada aplikasi yang dapat membuka ${file.name}",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    },
+                                    onCompressSelected = { files, dir ->
+                                        pendingCompressInputs = files to dir
+                                    },
+                                    onMoveSelected = { pendingMoveFiles = it },
+                                    onCopySelected = { pendingCopyFiles = it },
+                                    onShareSelected = { files -> shareFilesWithToast(files, expandSplit = false) },
+                                    onRenameFile = { pendingRenameFile = it },
+                                    onDetailsFile = { pendingDetailsFile = it },
+                                    onDeleteSelected = { pendingDeleteFiles = it },
+                                    onNewFolder = { pendingNewFolderParent = it }
+                                )
+                            }
+                        }
                     }
                 }
             }
-        ) { innerPadding ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(bottom = innerPadding.calculateBottomPadding())
+
+            // Full-screen Archive Viewer overlay with smooth fade + slide transition
+            AnimatedVisibility(
+                visible = openedArchiveFile != null,
+                enter = fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 12 },
+                exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { it / 12 }
             ) {
-                when (selectedTab) {
-                    0 -> {
-                        HomeTab(
-                            storageStats = storageStats,
-                            archives = archives,
-                            onRefresh = ::refreshArchives,
-                            onOpenSettings = {
-                                scope.launch {
-                                    cacheSizeBytes = CacheManager.getCacheSizeBytes(this@MainActivity)
-                                    defaultDestDir = RprPrefs.getLastDestDir(this@MainActivity)
-                                    showSettings = true
-                                }
-                            },
-                            onZipFromGallery = {
-                                photoPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                                )
-                            },
-                            onGoToCompressFiles = { selectedTab = 2 },
-                            onGoToAllArchives = { selectedTab = 1 },
-                            onGoToFileManager = { selectedTab = 2 },
-                            onOpenArchive = { openedArchiveFile = it },
-                            onShareArchive = { file ->
-                                val parts = StorageModule.expandSplitPartsForShare(listOf(file))
-                                ExternalLauncher.shareFiles(this@MainActivity, parts).onFailure {
-                                    Toast.makeText(
-                                        this@MainActivity,
-                                        it.message ?: "Gagal membagikan file",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
-                            }
-                        )
-                    }
-                    1 -> {
-                        ArchivesTab(
-                            archives = archives,
-                            isLoading = isScanningArchives,
-                            onRefresh = ::refreshArchives,
-                            onOpenArchive = { openedArchiveFile = it },
-                            onZipFromGallery = {
-                                photoPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                                )
-                            },
-                            onMoveSelected = { pendingMoveFiles = it },
-                            onShareSelected = { files ->
-                                val parts = StorageModule.expandSplitPartsForShare(files)
-                                ExternalLauncher.shareFiles(this@MainActivity, parts).onFailure {
-                                    Toast.makeText(
-                                        this@MainActivity,
-                                        it.message ?: "Gagal membagikan file",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
-                            },
-                            onExtractArchives = { pendingExtractArchives = it },
-                            onDeleteSelected = { pendingDeleteFiles = it },
-                            onOpenSettings = {
-                                scope.launch {
-                                    cacheSizeBytes = CacheManager.getCacheSizeBytes(this@MainActivity)
-                                    defaultDestDir = RprPrefs.getLastDestDir(this@MainActivity)
-                                    showSettings = true
-                                }
-                            }
-                        )
-                    }
-                    else -> {
-                        FileManagerTab(
-                            currentDir = currentFileDir,
-                            refreshKey = fileRefreshKey,
-                            onNavigateDir = { currentFileDir = it },
-                            onOpenArchive = { openedArchiveFile = it },
-                            onOpenRegularFile = { file ->
-                                ExternalLauncher.openFileExternally(this@MainActivity, file).onFailure {
-                                    Toast.makeText(
-                                        this@MainActivity,
-                                        "Tidak ada aplikasi yang dapat membuka ${file.name}",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
-                            },
-                            onCompressSelected = { files, dir ->
-                                pendingCompressInputs = files to dir
-                            },
-                            onMoveSelected = { pendingMoveFiles = it },
-                            onCopySelected = { pendingCopyFiles = it },
-                            onShareSelected = { files ->
-                                ExternalLauncher.shareFiles(this@MainActivity, files).onFailure {
-                                    Toast.makeText(
-                                        this@MainActivity,
-                                        it.message ?: "Gagal membagikan file",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
-                            },
-                            onRenameFile = { pendingRenameFile = it },
-                            onDeleteSelected = { pendingDeleteFiles = it },
-                            onNewFolder = { pendingNewFolderParent = it }
-                        )
-                    }
+                val viewerFile = openedArchiveFile ?: lastViewedArchive
+                if (viewerFile != null) {
+                    ArchiveViewerScreen(
+                        archiveFile = viewerFile,
+                        onClose = { openedArchiveFile = null },
+                        onExtracted = { refreshAll() }
+                    )
                 }
             }
         }
@@ -561,6 +686,69 @@ class MainActivity : FragmentActivity() {
                         Toast.makeText(this@MainActivity, "Gagal mengubah nama", Toast.LENGTH_SHORT).show()
                     }
                     refreshAll()
+                }
+            )
+        }
+
+        // File / Archive details dialog
+        pendingDetailsFile?.let { file ->
+            FileDetailsDialog(
+                file = file,
+                onDismiss = { pendingDetailsFile = null }
+            )
+        }
+
+        // Multi-Zip Batch Confirm Sheet
+        if (showBatchCompressSheet) {
+            val initialDrafts = remember(multiZipPacks) {
+                multiZipPacks.mapIndexedNotNull { idx, packFiles ->
+                    if (packFiles.isEmpty()) null
+                    else {
+                        val smartName = if (packFiles.size == 1) {
+                            packFiles.first().nameWithoutExtension.ifBlank { "Paket_${idx + 1}" }
+                        } else {
+                            "Paket_${idx + 1}"
+                        }
+                        BatchPackDraft(id = idx, name = smartName, files = packFiles)
+                    }
+                }
+            }
+            BatchCompressConfirmSheet(
+                initialPacks = initialDrafts,
+                defaultDestDir = RprPrefs.getLastDestDir(this@MainActivity),
+                onDismiss = { showBatchCompressSheet = false },
+                onStartBatchCompress = { cfg ->
+                    showBatchCompressSheet = false
+                    isMultiZipMode = false
+                    multiZipPacks = listOf(emptyList())
+                    activePackIndex = 0
+                    RprPrefs.setLastDestDir(this@MainActivity, cfg.destDir)
+                    scope.launch {
+                        val batchRes = AppArchiveJobRunner.runBatchCompressPro(
+                            context = this@MainActivity,
+                            packs = cfg.packs.map { draft ->
+                                BatchCompressPack(
+                                    archiveName = draft.name,
+                                    inputPaths = draft.files.map { it.absolutePath }
+                                )
+                            },
+                            destDir = cfg.destDir,
+                            format = cfg.format,
+                            mode = cfg.mode,
+                            password = cfg.password,
+                            splitSizeBytes = cfg.splitSizeBytes,
+                            autoSubfolderOnSplit = cfg.autoSubfolderOnSplit,
+                            recoveryPercent = cfg.recoveryPercent,
+                            autoVerify = cfg.autoVerify,
+                            deleteSourceAfterVerified = cfg.deleteSourceAfterVerified
+                        )
+                        if (batchRes.cancelled) {
+                            AppArchiveJobRunner.clearState()
+                            Toast.makeText(this@MainActivity, "Batch kompresi dibatalkan", Toast.LENGTH_SHORT).show()
+                        } else {
+                            refreshAll()
+                        }
+                    }
                 }
             )
         }

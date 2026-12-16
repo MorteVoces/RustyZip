@@ -1,4 +1,4 @@
-package com.rpr.rustyphonerar.core
+package com.rustyzip.app.core
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -13,7 +13,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import com.rpr.rustyphonerar.MainActivity
+import com.rustyzip.app.MainActivity
 
 /**
  * Android Foreground Service (`dataSync`) that keeps long-running archive compression/extraction
@@ -42,7 +42,7 @@ class ArchiveForegroundService : Service() {
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
             wakeLock = pm.newWakeLock(
                 PowerManager.PARTIAL_WAKE_LOCK,
-                "RustyPhoneRar::ArchiveJobWakeLock"
+                "RustyZip::ArchiveJobWakeLock"
             ).apply {
                 setReferenceCounted(false)
                 acquire(30L * 60L * 1000L) // 30-minute safety timeout
@@ -110,7 +110,7 @@ class ArchiveForegroundService : Service() {
             val nm = getSystemService(NotificationManager::class.java)
             val progressChannel = NotificationChannel(
                 CHANNEL_PROGRESS_ID,
-                "Proses Arsip RustyPhoneRar",
+                "Proses Arsip RustyZip",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description = "Menampilkan progres live kompresi dan ekstraksi arsip"
@@ -215,10 +215,10 @@ class ArchiveForegroundService : Service() {
         private const val NOTIFICATION_ID = 4201
         private const val COMPLETION_NOTIFICATION_ID = 4202
 
-        const val ACTION_UPDATE = "com.rpr.rustyphonerar.ACTION_UPDATE_JOB"
-        const val ACTION_COMPLETE = "com.rpr.rustyphonerar.ACTION_COMPLETE_JOB"
-        const val ACTION_STOP = "com.rpr.rustyphonerar.ACTION_STOP_JOB"
-        const val ACTION_CANCEL_JOB = "com.rpr.rustyphonerar.ACTION_CANCEL_JOB"
+        const val ACTION_UPDATE = "com.rustyzip.app.ACTION_UPDATE_JOB"
+        const val ACTION_COMPLETE = "com.rustyzip.app.ACTION_COMPLETE_JOB"
+        const val ACTION_STOP = "com.rustyzip.app.ACTION_STOP_JOB"
+        const val ACTION_CANCEL_JOB = "com.rustyzip.app.ACTION_CANCEL_JOB"
 
         private const val EXTRA_TITLE = "extra_title"
         private const val EXTRA_CURRENT = "extra_current"

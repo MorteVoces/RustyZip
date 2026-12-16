@@ -1,6 +1,6 @@
 ---
 name: Feature request
-about: Suggest a new feature or improvement for RustyPhoneRar
+about: Suggest a new feature or improvement for RustyZip
 title: '[Feature]: '
 labels: enhancement
 ---

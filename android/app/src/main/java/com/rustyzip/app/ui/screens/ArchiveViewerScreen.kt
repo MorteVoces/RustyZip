@@ -1,4 +1,4 @@
-package com.rpr.rustyphonerar.ui.screens
+package com.rustyzip.app.ui.screens
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -61,30 +61,32 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.rpr.rustyphonerar.R
-import com.rpr.rustyphonerar.core.AppArchiveJobRunner
-import com.rpr.rustyphonerar.core.ArchiveEngine
-import com.rpr.rustyphonerar.core.ArchiveEntry
-import com.rpr.rustyphonerar.core.ArchiveFormat
-import com.rpr.rustyphonerar.core.ArchiveInfo
-import com.rpr.rustyphonerar.core.ArchiveJobRunner
-import com.rpr.rustyphonerar.core.ArchiveJobState
-import com.rpr.rustyphonerar.core.CacheManager
-import com.rpr.rustyphonerar.core.ExternalLauncher
-import com.rpr.rustyphonerar.core.Formatters
-import com.rpr.rustyphonerar.core.JniArchiveEngine
-import com.rpr.rustyphonerar.core.StorageModule
-import com.rpr.rustyphonerar.ui.components.ConfirmDeleteDialog
-import com.rpr.rustyphonerar.ui.components.ExtractConfig
-import com.rpr.rustyphonerar.ui.components.ExtractOptionsDialog
-import com.rpr.rustyphonerar.ui.components.PasswordDialog
-import com.rpr.rustyphonerar.ui.components.ProgressDialog
-import com.rpr.rustyphonerar.ui.components.RenameDialog
+import com.rustyzip.app.R
+import com.rustyzip.app.core.AppArchiveJobRunner
+import com.rustyzip.app.core.ArchiveEngine
+import com.rustyzip.app.core.ArchiveEntry
+import com.rustyzip.app.core.ArchiveFormat
+import com.rustyzip.app.core.ArchiveInfo
+import com.rustyzip.app.core.ArchiveJobRunner
+import com.rustyzip.app.core.ArchiveJobState
+import com.rustyzip.app.core.CacheManager
+import com.rustyzip.app.core.ExternalLauncher
+import com.rustyzip.app.core.Formatters
+import com.rustyzip.app.core.JniArchiveEngine
+import com.rustyzip.app.core.StorageModule
+import com.rustyzip.app.ui.components.ConfirmDeleteDialog
+import com.rustyzip.app.ui.components.ExtractConfig
+import com.rustyzip.app.ui.components.ExtractOptionsDialog
+import com.rustyzip.app.ui.components.PasswordDialog
+import com.rustyzip.app.ui.components.ProgressDialog
+import com.rustyzip.app.ui.components.RenameDialog
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -105,6 +107,7 @@ fun ArchiveViewerScreen(
     onExtracted: () -> Unit
 ) {
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val jobState by jobRunner.state.collectAsState()
 
@@ -643,6 +646,7 @@ fun ArchiveViewerScreen(
                                         },
                                         onLongClick = {
                                             if (!node.isDir) {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 selectedEntryPaths = selectedEntryPaths + node.fullPath
                                             }
                                         }

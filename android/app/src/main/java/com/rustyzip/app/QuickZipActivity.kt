@@ -1,4 +1,4 @@
-package com.rpr.rustyphonerar
+package com.rustyzip.app
 
 import android.content.Intent
 import android.net.Uri
@@ -44,15 +44,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.rpr.rustyphonerar.core.AppArchiveJobRunner
-import com.rpr.rustyphonerar.core.ArchiveJobState
-import com.rpr.rustyphonerar.core.CacheManager
-import com.rpr.rustyphonerar.core.ExternalLauncher
-import com.rpr.rustyphonerar.core.Formatters
-import com.rpr.rustyphonerar.core.RprPrefs
-import com.rpr.rustyphonerar.core.StorageModule
-import com.rpr.rustyphonerar.ui.components.CompressSheetContent
-import com.rpr.rustyphonerar.ui.theme.RustyPhoneRarTheme
+import com.rustyzip.app.core.AppArchiveJobRunner
+import com.rustyzip.app.core.ArchiveJobState
+import com.rustyzip.app.core.CacheManager
+import com.rustyzip.app.core.ExternalLauncher
+import com.rustyzip.app.core.Formatters
+import com.rustyzip.app.core.RprPrefs
+import com.rustyzip.app.core.StorageModule
+import com.rustyzip.app.ui.components.CompressSheetContent
+import com.rustyzip.app.ui.theme.RustyZipTheme
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
@@ -77,7 +77,7 @@ class QuickZipActivity : FragmentActivity() {
 
         setContent {
             val themeOption = remember { RprPrefs.getTheme(this@QuickZipActivity) }
-            RustyPhoneRarTheme(themeOption = themeOption) {
+            RustyZipTheme(themeOption = themeOption) {
                 QuickZipSheetHost(uris = sharedUris)
             }
         }

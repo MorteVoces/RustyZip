@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "RustyPhoneRar"
+rootProject.name = "RustyZip"
 include(":app")

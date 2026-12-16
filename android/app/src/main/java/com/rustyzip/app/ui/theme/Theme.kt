@@ -1,4 +1,4 @@
-package com.rpr.rustyphonerar.ui.theme
+package com.rustyzip.app.ui.theme
 
 import android.os.Build
 import androidx.annotation.StringRes
@@ -12,7 +12,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import com.rpr.rustyphonerar.R
+import com.rustyzip.app.R
 
 enum class AppThemeOption(
     val id: String,
@@ -128,7 +128,7 @@ private val VioletLight = lightColorScheme(
 )
 
 @Composable
-fun RustyPhoneRarTheme(
+fun RustyZipTheme(
     themeOption: AppThemeOption = AppThemeOption.RUSTY_COPPER,
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit

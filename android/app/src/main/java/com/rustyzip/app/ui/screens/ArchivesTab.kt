@@ -1,5 +1,6 @@
-package com.rpr.rustyphonerar.ui.screens
+package com.rustyzip.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,15 +17,20 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -33,6 +39,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -51,23 +58,27 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.rpr.rustyphonerar.R
-import com.rpr.rustyphonerar.core.ArchiveFormat
-import com.rpr.rustyphonerar.core.FolderSortBy
-import com.rpr.rustyphonerar.core.Formatters
-import com.rpr.rustyphonerar.core.SortBy
-import com.rpr.rustyphonerar.core.StorageModule
+import com.rustyzip.app.R
+import com.rustyzip.app.core.ArchiveFormat
+import com.rustyzip.app.core.FolderSortBy
+import com.rustyzip.app.core.Formatters
+import com.rustyzip.app.core.SortBy
+import com.rustyzip.app.core.StorageModule
 import java.io.File
 import java.util.Locale
 
@@ -76,15 +87,19 @@ import java.util.Locale
 fun ArchivesTab(
     archives: List<File>,
     isLoading: Boolean,
+    scrollToTopTrigger: Int = 0,
     onRefresh: () -> Unit,
     onOpenArchive: (File) -> Unit,
     onZipFromGallery: () -> Unit,
     onMoveSelected: (List<File>) -> Unit,
     onShareSelected: (List<File>) -> Unit,
     onExtractArchives: (List<File>) -> Unit,
+    onRenameArchive: (File) -> Unit,
+    onDetailsArchive: (File) -> Unit,
     onDeleteSelected: (List<File>) -> Unit,
     onOpenSettings: () -> Unit
 ) {
+    val haptics = LocalHapticFeedback.current
     var groupedByFolder by remember { mutableStateOf(true) }
     var searchQuery by remember { mutableStateOf("") }
     var showSearch by remember { mutableStateOf(false) }
@@ -92,6 +107,19 @@ fun ArchivesTab(
     var folderSortBy by remember { mutableStateOf(FolderSortBy.DATE) }
     var showSortMenu by remember { mutableStateOf(false) }
     var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    val groupedListState = rememberLazyListState()
+    val flatListState = rememberLazyListState()
+
+    LaunchedEffect(scrollToTopTrigger) {
+        if (scrollToTopTrigger > 0) {
+            if (groupedByFolder) {
+                groupedListState.animateScrollToItem(0)
+            } else {
+                flatListState.animateScrollToItem(0)
+            }
+        }
+    }
 
     val filtered = remember(archives, searchQuery, sortBy) {
         val base = if (searchQuery.isBlank()) {
@@ -126,6 +154,16 @@ fun ArchivesTab(
 
     val isMultiSelect = selectedPaths.isNotEmpty()
 
+    BackHandler(enabled = isMultiSelect || showSearch) {
+        when {
+            isMultiSelect -> selectedPaths = emptySet()
+            showSearch -> {
+                showSearch = false
+                searchQuery = ""
+            }
+        }
+    }
+
     Scaffold(
         topBar = {
             if (isMultiSelect) {
@@ -133,7 +171,7 @@ fun ArchivesTab(
                     title = { Text(stringResource(R.string.selected_count, selectedPaths.size)) },
                     navigationIcon = {
                         IconButton(onClick = { selectedPaths = emptySet() }) {
-                            Icon(Icons.Default.Close, contentDescription = "Batal")
+                            Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_cancel))
                         }
                     },
                     actions = {
@@ -144,7 +182,7 @@ fun ArchivesTab(
                                 filtered.map { it.absolutePath }.toSet()
                             }
                         }) {
-                            Icon(Icons.Default.SelectAll, contentDescription = "Pilih Semua")
+                            Icon(Icons.Default.SelectAll, contentDescription = stringResource(R.string.action_select_all))
                         }
                         IconButton(onClick = {
                             val chosen = filtered.filter { it.absolutePath in selectedPaths }
@@ -153,7 +191,7 @@ fun ArchivesTab(
                         }) {
                             Icon(
                                 Icons.AutoMirrored.Filled.DriveFileMove,
-                                contentDescription = "Pindah ke 1 Folder"
+                                contentDescription = stringResource(R.string.action_move)
                             )
                         }
                         IconButton(onClick = {
@@ -163,7 +201,7 @@ fun ArchivesTab(
                         }) {
                             Icon(
                                 Icons.Default.Share,
-                                contentDescription = "Bagikan"
+                                contentDescription = stringResource(R.string.action_share)
                             )
                         }
                         IconButton(onClick = {
@@ -178,7 +216,7 @@ fun ArchivesTab(
                             onDeleteSelected(chosen)
                             selectedPaths = emptySet()
                         }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Hapus")
+                            Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.action_delete))
                         }
                     }
                 )
@@ -195,12 +233,19 @@ fun ArchivesTab(
                         }
                     },
                     actions = {
-                        IconButton(onClick = { showSearch = !showSearch }) {
-                            Icon(Icons.Default.Search, contentDescription = "Cari")
+                        IconButton(onClick = {
+                            if (showSearch) {
+                                showSearch = false
+                                searchQuery = ""
+                            } else {
+                                showSearch = true
+                            }
+                        }) {
+                            Icon(Icons.Default.Search, contentDescription = stringResource(R.string.action_search))
                         }
                         Box {
                             IconButton(onClick = { showSortMenu = true }) {
-                                Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "Urutkan")
+                                Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = stringResource(R.string.action_sort))
                             }
                             DropdownMenu(
                                 expanded = showSortMenu,
@@ -268,10 +313,10 @@ fun ArchivesTab(
                             }
                         }
                         IconButton(onClick = onRefresh) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Pindai Ulang")
+                            Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.action_refresh))
                         }
                         IconButton(onClick = onOpenSettings) {
-                            Icon(Icons.Default.Settings, contentDescription = "Pengaturan")
+                            Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.action_settings))
                         }
                     }
                 )
@@ -301,7 +346,7 @@ fun ArchivesTab(
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
                             IconButton(onClick = { searchQuery = "" }) {
-                                Icon(Icons.Default.Close, contentDescription = "Hapus")
+                                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_close))
                             }
                         }
                     },
@@ -370,89 +415,155 @@ fun ArchivesTab(
                                 modifier = Modifier.size(18.dp)
                             )
                         },
-                        label = { Text("Pilih Semua") }
+                        label = { Text(stringResource(R.string.action_select_all)) }
                     )
                 }
             }
 
-            when {
-                isLoading -> {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            CircularProgressIndicator()
-                            Spacer(Modifier.height(12.dp))
-                            Text("Memindai arsip di perangkat...")
+            PullToRefreshBox(
+                isRefreshing = isLoading,
+                onRefresh = onRefresh,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                when {
+                    isLoading && archives.isEmpty() -> {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                CircularProgressIndicator()
+                                Spacer(Modifier.height(12.dp))
+                                Text(stringResource(R.string.scanning_archives))
+                            }
                         }
                     }
-                }
-                filtered.isEmpty() -> {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.padding(32.dp)
+                    filtered.isEmpty() -> {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (searchQuery.isNotBlank()) Icons.Default.Search else Icons.Default.FolderZip,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(56.dp),
+                                    tint = MaterialTheme.colorScheme.outline
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                Text(
+                                    text = if (searchQuery.isNotBlank()) {
+                                        stringResource(R.string.empty_search_results)
+                                    } else {
+                                        stringResource(R.string.empty_archives)
+                                    },
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Spacer(Modifier.height(14.dp))
+                                if (searchQuery.isNotBlank()) {
+                                    Button(onClick = {
+                                        searchQuery = ""
+                                        showSearch = false
+                                    }) {
+                                        Text(stringResource(R.string.action_reset_search))
+                                    }
+                                } else {
+                                    Button(onClick = onZipFromGallery) {
+                                        Icon(
+                                            imageVector = Icons.Default.PhotoLibrary,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(stringResource(R.string.zip_from_gallery))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    groupedByFolder -> {
+                        LazyColumn(
+                            state = groupedListState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 88.dp, start = 12.dp, end = 12.dp, top = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(
-                                Icons.Default.FolderZip,
-                                contentDescription = null,
-                                modifier = Modifier.size(56.dp),
-                                tint = MaterialTheme.colorScheme.outline
-                            )
-                            Spacer(Modifier.height(12.dp))
-                            Text(
-                                "Belum ada file arsip ditemukan",
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                "Gunakan \"Zip dari Galeri\" atau tab File untuk membuat arsip baru.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-                groupedByFolder -> {
-                    LazyColumn(
-                        contentPadding = PaddingValues(bottom = 88.dp, start = 12.dp, end = 12.dp, top = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        grouped.forEach { (_, folderFiles) ->
-                            val parentDir = folderFiles.first().parentFile ?: StorageModule.storageRoot
-                            item(key = "header_${parentDir.absolutePath}") {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 10.dp, bottom = 4.dp, start = 4.dp, end = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        Icons.Default.Folder,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = StorageModule.relativePath(parentDir),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Text(
-                                        text = "${folderFiles.size}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                            grouped.forEach { (_, folderFiles) ->
+                                val parentDir = folderFiles.first().parentFile ?: StorageModule.storageRoot
+                                item(key = "header_${parentDir.absolutePath}") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 10.dp, bottom = 4.dp, start = 4.dp, end = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Folder,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = StorageModule.relativePath(parentDir),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = "${folderFiles.size}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                items(folderFiles, key = { it.absolutePath }) { file ->
+                                    val isSelected = file.absolutePath in selectedPaths
+                                    ArchiveRowCard(
+                                        file = file,
+                                        selected = isSelected,
+                                        showParentPath = false,
+                                        showOverflowMenu = !isMultiSelect,
+                                        onClick = {
+                                            if (isMultiSelect) {
+                                                selectedPaths = if (isSelected) {
+                                                    selectedPaths - file.absolutePath
+                                                } else {
+                                                    selectedPaths + file.absolutePath
+                                                }
+                                            } else {
+                                                onOpenArchive(file)
+                                            }
+                                        },
+                                        onLongClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            selectedPaths = selectedPaths + file.absolutePath
+                                        },
+                                        onOpen = { onOpenArchive(file) },
+                                        onExtract = { onExtractArchives(listOf(file)) },
+                                        onShare = { onShareSelected(listOf(file)) },
+                                        onMove = { onMoveSelected(listOf(file)) },
+                                        onRename = { onRenameArchive(file) },
+                                        onDetails = { onDetailsArchive(file) },
+                                        onDelete = { onDeleteSelected(listOf(file)) }
                                     )
                                 }
                             }
-                            items(folderFiles, key = { it.absolutePath }) { file ->
+                        }
+                    }
+                    else -> {
+                        LazyColumn(
+                            state = flatListState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 88.dp, start = 12.dp, end = 12.dp, top = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(filtered, key = { it.absolutePath }) { file ->
                                 val isSelected = file.absolutePath in selectedPaths
                                 ArchiveRowCard(
                                     file = file,
                                     selected = isSelected,
-                                    showParentPath = false,
+                                    showParentPath = true,
+                                    showOverflowMenu = !isMultiSelect,
                                     onClick = {
                                         if (isMultiSelect) {
                                             selectedPaths = if (isSelected) {
@@ -465,41 +576,18 @@ fun ArchivesTab(
                                         }
                                     },
                                     onLongClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                         selectedPaths = selectedPaths + file.absolutePath
                                     },
-                                    onShareClick = if (!isMultiSelect) ({ onShareSelected(listOf(file)) }) else null
+                                    onOpen = { onOpenArchive(file) },
+                                    onExtract = { onExtractArchives(listOf(file)) },
+                                    onShare = { onShareSelected(listOf(file)) },
+                                    onMove = { onMoveSelected(listOf(file)) },
+                                    onRename = { onRenameArchive(file) },
+                                    onDetails = { onDetailsArchive(file) },
+                                    onDelete = { onDeleteSelected(listOf(file)) }
                                 )
                             }
-                        }
-                    }
-                }
-                else -> {
-                    LazyColumn(
-                        contentPadding = PaddingValues(bottom = 88.dp, start = 12.dp, end = 12.dp, top = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        items(filtered, key = { it.absolutePath }) { file ->
-                            val isSelected = file.absolutePath in selectedPaths
-                            ArchiveRowCard(
-                                file = file,
-                                selected = isSelected,
-                                showParentPath = true,
-                                onClick = {
-                                    if (isMultiSelect) {
-                                        selectedPaths = if (isSelected) {
-                                            selectedPaths - file.absolutePath
-                                        } else {
-                                            selectedPaths + file.absolutePath
-                                        }
-                                    } else {
-                                        onOpenArchive(file)
-                                    }
-                                },
-                                onLongClick = {
-                                    selectedPaths = selectedPaths + file.absolutePath
-                                },
-                                onShareClick = if (!isMultiSelect) ({ onShareSelected(listOf(file)) }) else null
-                            )
                         }
                     }
                 }
@@ -514,12 +602,21 @@ private fun ArchiveRowCard(
     file: File,
     selected: Boolean,
     showParentPath: Boolean,
+    showOverflowMenu: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onShareClick: (() -> Unit)? = null
+    onOpen: () -> Unit,
+    onExtract: () -> Unit,
+    onShare: () -> Unit,
+    onMove: () -> Unit,
+    onRename: () -> Unit,
+    onDetails: () -> Unit,
+    onDelete: () -> Unit
 ) {
     val extLabel = remember(file.name) { ArchiveFormat.extensionLabel(file.name) }
     val splitCount = remember(file.absolutePath) { StorageModule.findSplitParts(file).size }
+    var menuExpanded by remember(file.absolutePath) { mutableStateOf(false) }
+
     Card(
         colors = CardDefaults.cardColors(
             containerColor = if (selected) {
@@ -535,7 +632,7 @@ private fun ArchiveRowCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
@@ -605,14 +702,87 @@ private fun ArchiveRowCard(
                     )
                 }
             }
-            if (onShareClick != null) {
-                IconButton(onClick = onShareClick) {
-                    Icon(
-                        Icons.Default.Share,
-                        contentDescription = "Bagikan",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
+            if (showOverflowMenu) {
+                Box {
+                    IconButton(onClick = { menuExpanded = true }) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = stringResource(R.string.action_more),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_open)) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, null) },
+                            onClick = {
+                                menuExpanded = false
+                                onOpen()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_extract)) },
+                            leadingIcon = { Icon(Icons.Default.Unarchive, null) },
+                            onClick = {
+                                menuExpanded = false
+                                onExtract()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_share)) },
+                            leadingIcon = { Icon(Icons.Default.Share, null) },
+                            onClick = {
+                                menuExpanded = false
+                                onShare()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_move)) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.DriveFileMove, null) },
+                            onClick = {
+                                menuExpanded = false
+                                onMove()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_rename)) },
+                            leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, null) },
+                            onClick = {
+                                menuExpanded = false
+                                onRename()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_details)) },
+                            leadingIcon = { Icon(Icons.Default.Info, null) },
+                            onClick = {
+                                menuExpanded = false
+                                onDetails()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    stringResource(R.string.action_delete),
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    null,
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onDelete()
+                            }
+                        )
+                    }
                 }
             }
         }

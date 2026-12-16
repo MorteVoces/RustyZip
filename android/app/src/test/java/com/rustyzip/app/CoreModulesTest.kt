@@ -1,15 +1,18 @@
-package com.rpr.rustyphonerar
+package com.rustyzip.app
 
-import com.rpr.rustyphonerar.core.ArchiveEntry
-import com.rpr.rustyphonerar.core.ArchiveFormat
-import com.rpr.rustyphonerar.core.ArchiveJobState
-import com.rpr.rustyphonerar.core.CacheManager
-import com.rpr.rustyphonerar.core.CompressionMode
-import com.rpr.rustyphonerar.core.DefaultArchiveJobRunner
-import com.rpr.rustyphonerar.core.FakeArchiveEngine
-import com.rpr.rustyphonerar.core.Formatters
-import com.rpr.rustyphonerar.core.StorageModule
-import com.rpr.rustyphonerar.core.VaultCodec
+import com.rustyzip.app.core.ArchiveEngine
+import com.rustyzip.app.core.ArchiveEntry
+import com.rustyzip.app.core.ArchiveFormat
+import com.rustyzip.app.core.ArchiveJobState
+import com.rustyzip.app.core.BatchCompressPack
+import com.rustyzip.app.core.CacheManager
+import com.rustyzip.app.core.CompressResult
+import com.rustyzip.app.core.CompressionMode
+import com.rustyzip.app.core.DefaultArchiveJobRunner
+import com.rustyzip.app.core.FakeArchiveEngine
+import com.rustyzip.app.core.Formatters
+import com.rustyzip.app.core.StorageModule
+import com.rustyzip.app.core.VaultCodec
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -317,5 +320,88 @@ class CoreModulesTest {
 
         val afterRemove = VaultCodec.removeById(decoded, decoded[0].id)
         assertEquals(1, afterRemove.size)
+    }
+
+    @Test
+    fun batchCompressPro_sequentialMultiPackAndCancellation() = runTest {
+        val fake = FakeArchiveEngine()
+        val runner = DefaultArchiveJobRunner(fake)
+
+        val folderA = tempFolder.newFolder("batch_folder_a")
+        val folderB = tempFolder.newFolder("batch_folder_b")
+        val destDir = tempFolder.newFolder("batch_dest")
+
+        val f1 = File(folderA, "photo1.jpg").apply { writeBytes(ByteArray(1200)) }
+        val f2 = File(folderB, "doc1.pdf").apply { writeBytes(ByteArray(2400)) }
+        val f3 = File(folderB, "video1.mp4").apply { writeBytes(ByteArray(3600)) }
+
+        val packs = listOf(
+            BatchCompressPack(archiveName = "Foto_Bali", inputPaths = listOf(f1.absolutePath)),
+            BatchCompressPack(archiveName = "Dokumen_Kerja", inputPaths = listOf(f2.absolutePath, f3.absolutePath))
+        )
+
+        val res = runner.runBatchCompressPro(
+            context = null,
+            packs = packs,
+            destDir = destDir,
+            format = "zip",
+            mode = CompressionMode.FAST_SMART,
+            autoVerify = true,
+            deleteSourceAfterVerified = false
+        )
+
+        assertFalse(res.cancelled)
+        assertEquals(2, res.succeededCount)
+        assertEquals(0, res.failedCount)
+        assertEquals(2, res.createdFiles.size)
+        assertEquals("Foto_Bali.zip", res.createdFiles[0].name)
+        assertEquals("Dokumen_Kerja.zip", res.createdFiles[1].name)
+        assertTrue(runner.state.value is ArchiveJobState.Completed)
+
+        // Verify both archives were created in FakeArchiveEngine with expected entries
+        val listed1 = fake.listArchive(res.createdFiles[0].absolutePath)
+        val listed2 = fake.listArchive(res.createdFiles[1].absolutePath)
+        assertTrue(listed1.ok && listed2.ok)
+        assertEquals(1, listed1.entries.size)
+        assertEquals(2, listed2.entries.size)
+
+        // Verify mid-batch cancellation after pack 1
+        lateinit var cancellingRunner: DefaultArchiveJobRunner
+        val cancellingEngine = object : ArchiveEngine by FakeArchiveEngine() {
+            var calls = 0
+            override suspend fun compressPro(
+                inputPaths: List<String>,
+                outputPath: String,
+                format: String,
+                mode: CompressionMode,
+                password: String?,
+                splitSizeBytes: Long,
+                recoveryPercent: Int,
+                autoVerify: Boolean,
+                isCancelled: () -> Boolean,
+                onProgress: ((Long, Long, String) -> Unit)?
+            ): CompressResult {
+                calls++
+                if (calls == 2) {
+                    cancellingRunner.cancelCurrentJob()
+                }
+                return FakeArchiveEngine().compressPro(
+                    inputPaths, outputPath, format, mode, password,
+                    splitSizeBytes, recoveryPercent, autoVerify, isCancelled, onProgress
+                )
+            }
+        }
+        cancellingRunner = DefaultArchiveJobRunner(cancellingEngine)
+        val cancelRes = cancellingRunner.runBatchCompressPro(
+            context = null,
+            packs = packs,
+            destDir = destDir,
+            format = "zip",
+            mode = CompressionMode.FAST_SMART
+        )
+        assertTrue(cancelRes.cancelled)
+        assertEquals(1, cancelRes.succeededCount)
+        assertEquals(1, cancelRes.createdFiles.size)
+        assertTrue(cancellingRunner.state.value is ArchiveJobState.Cancelled)
     }
 }

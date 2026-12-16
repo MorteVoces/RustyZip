@@ -1,4 +1,4 @@
-package com.rpr.rustyphonerar.ui.screens
+package com.rustyzip.app.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -22,7 +22,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.rpr.rustyphonerar.R
+import com.rustyzip.app.R
 
 @Composable
 fun PermissionScreen(

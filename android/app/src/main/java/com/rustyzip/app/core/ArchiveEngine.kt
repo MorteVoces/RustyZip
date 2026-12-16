@@ -1,4 +1,4 @@
-package com.rpr.rustyphonerar.core
+package com.rustyzip.app.core
 
 import java.io.File
 

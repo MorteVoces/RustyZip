@@ -1,7 +1,7 @@
-package com.rpr.rustyphonerar.core
+package com.rustyzip.app.core
 
 import android.content.Context
-import com.rpr.rustyphonerar.ui.theme.AppThemeOption
+import com.rustyzip.app.ui.theme.AppThemeOption
 import java.io.File
 
 object RprPrefs {
@@ -12,7 +12,7 @@ object RprPrefs {
     private const val KEY_DEFAULT_AUTO_VERIFY = "default_auto_verify"
 
     fun defaultOutputDir(): File {
-        val dir = File(StorageModule.storageRoot, "Download/RustyPhoneRar")
+        val dir = File(StorageModule.storageRoot, "Download/RustyZip")
         if (!dir.exists()) dir.mkdirs()
         return dir
     }

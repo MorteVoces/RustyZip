@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to **RustyPhoneRar (RPR)** are documented in this file.
+All notable changes to **RustyZip** are documented in this file.
 
 ## [1.0.0] - 2026-12-16
 

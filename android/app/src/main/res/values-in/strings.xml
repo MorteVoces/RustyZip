@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">RustyPhoneRar</string>
+    <string name="app_name">RustyZip</string>
     <string name="quick_zip_label">Kompres</string>
 
     <!-- Navigation -->
@@ -98,11 +98,12 @@
     <string name="about_title">Tentang Aplikasi</string>
     <string name="about_version">Versi %1$s</string>
     <string name="about_description">Manajer arsip &amp; kompresor 100%% lossless yang cepat untuk Android, ditenagai mesin Rust dan Jetpack Compose.</string>
+    <string name="about_license_notice">Lisensi MIT. Ekstraksi RAR menggunakan kode UnRAR (Lisensi UnRAR; tidak digunakan untuk kompresi RAR). Tidak berafiliasi dengan RARLAB / WinRAR.</string>
     <string name="about_github_button">Lihat di GitHub</string>
 
     <!-- Permission Screen -->
     <string name="permission_title">Izin Akses Penyimpanan</string>
-    <string name="permission_desc">RustyPhoneRar memerlukan akses penyimpanan penuh agar bisa mendeteksi arsip (.rar, .zip, .7z), menjelajah file, serta kompres dan ekstrak di mana saja.</string>
+    <string name="permission_desc">RustyZip memerlukan akses penyimpanan penuh agar bisa mendeteksi arsip (.rar, .zip, .7z), menjelajah file, serta kompres dan ekstrak di mana saja.</string>
     <string name="permission_grant">Berikan Izin Penyimpanan</string>
 
     <!-- Progressive Disclosure & Pro Options -->
@@ -161,4 +162,35 @@
     <string name="preview_truncated">Menampilkan bagian awal dari file besar</string>
     <string name="zip_add_files">Tambah File</string>
     <string name="zip_modified_success">ZIP diperbarui (%1$d perubahan)</string>
+
+    <!-- UX Polish & Quick Actions -->
+    <string name="exit_press_back_again">Tekan sekali lagi untuk keluar</string>
+    <string name="choose_gallery_app">Pilih Aplikasi Galeri</string>
+    <string name="action_details">Detail</string>
+    <string name="action_more">Opsi lainnya</string>
+    <string name="action_reset_search">Reset Pencarian</string>
+    <string name="empty_search_results">Tidak ada hasil yang cocok</string>
+    <string name="details_title">Detail</string>
+    <string name="details_name">Nama</string>
+    <string name="details_path">Lokasi</string>
+    <string name="details_size">Ukuran</string>
+    <string name="details_modified">Diubah</string>
+    <string name="details_type">Tipe</string>
+    <string name="details_type_folder">Folder</string>
+    <string name="details_type_file">File</string>
+    <string name="details_items_count">%1$d item</string>
+
+    <!-- Multi-Zip Batch -->
+    <string name="multizip_mode_title">Mode Multi-Zip</string>
+    <string name="multizip_enter">Multi-Zip Batch</string>
+    <string name="multizip_pack_label">Paket %1$d</string>
+    <string name="multizip_pack_chip">Paket %1$d (%2$d)</string>
+    <string name="multizip_add_pack">Tambah Paket</string>
+    <string name="multizip_compress_all">Kompres Semua (%1$d Paket)</string>
+    <string name="multizip_sheet_title">Kompres Batch (%1$d Paket)</string>
+    <string name="multizip_start">Mulai Kompres</string>
+    <string name="multizip_pack_summary">%1$d item • %2$s</string>
+    <string name="multizip_remove_pack">Hapus paket</string>
+    <string name="multizip_empty_hint">Ketuk file di folder mana saja untuk menambahkan ke paket aktif</string>
+    <string name="multizip_archive_name">Nama arsip</string>
 </resources>

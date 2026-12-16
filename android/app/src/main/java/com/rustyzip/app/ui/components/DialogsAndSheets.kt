@@ -1,4 +1,4 @@
-package com.rpr.rustyphonerar.ui.components
+package com.rustyzip.app.ui.components
 
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -91,18 +91,19 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.rpr.rustyphonerar.R
-import com.rpr.rustyphonerar.core.ArchiveEngine
-import com.rpr.rustyphonerar.core.ArchiveJobState
-import com.rpr.rustyphonerar.core.BiometricAuthHelper
-import com.rpr.rustyphonerar.core.CompressionMode
-import com.rpr.rustyphonerar.core.Formatters
-import com.rpr.rustyphonerar.core.JniArchiveEngine
-import com.rpr.rustyphonerar.core.PasswordVault
-import com.rpr.rustyphonerar.core.RprPrefs
-import com.rpr.rustyphonerar.core.StorageModule
-import com.rpr.rustyphonerar.core.VaultEntry
-import com.rpr.rustyphonerar.ui.theme.AppThemeOption
+import com.rustyzip.app.R
+import com.rustyzip.app.core.ArchiveEngine
+import com.rustyzip.app.core.ArchiveFormat
+import com.rustyzip.app.core.ArchiveJobState
+import com.rustyzip.app.core.BiometricAuthHelper
+import com.rustyzip.app.core.CompressionMode
+import com.rustyzip.app.core.Formatters
+import com.rustyzip.app.core.JniArchiveEngine
+import com.rustyzip.app.core.PasswordVault
+import com.rustyzip.app.core.RprPrefs
+import com.rustyzip.app.core.StorageModule
+import com.rustyzip.app.core.VaultEntry
+import com.rustyzip.app.ui.theme.AppThemeOption
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -1049,7 +1050,7 @@ fun CompressSheetContent(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "100% Lossless • RustyPhoneRar Engine",
+                    text = "100% Lossless • RustyZip Engine",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1611,7 +1612,7 @@ fun SettingsDialog(
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "RustyPhoneRar (RPR)",
+                            text = "RustyZip",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
@@ -1626,13 +1627,19 @@ fun SettingsDialog(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = stringResource(R.string.about_license_notice),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         Spacer(Modifier.height(8.dp))
                         OutlinedButton(
                             onClick = {
                                 runCatching {
                                     val intent = Intent(
                                         Intent.ACTION_VIEW,
-                                        Uri.parse("https://github.com/MorteVoces/RustyPhoneRar")
+                                        Uri.parse("https://github.com/MorteVoces/RustyZip")
                                     )
                                     context.startActivity(intent)
                                 }
@@ -1938,4 +1945,508 @@ fun DuplicateArchivesDialog(
             }
         }
     )
+}
+
+@Composable
+fun FileDetailsDialog(
+    file: File,
+    onDismiss: () -> Unit
+) {
+    val isDir = file.isDirectory
+    val parentPath = remember(file.absolutePath) {
+        StorageModule.relativePath(file.parentFile ?: StorageModule.storageRoot)
+    }
+    val sizeText = remember(file.absolutePath, file.length()) {
+        if (isDir) {
+            val count = file.list()?.size ?: 0
+            "$count"
+        } else {
+            Formatters.formatSize(file.length())
+        }
+    }
+    val typeText = remember(file.name, isDir) {
+        when {
+            isDir -> null
+            ArchiveFormat.isArchiveFile(file.name) -> ArchiveFormat.extensionLabel(file.name)
+            file.extension.isNotBlank() -> file.extension.uppercase(Locale.ROOT)
+            else -> null
+        }
+    }
+    val displayType = when {
+        isDir -> stringResource(R.string.details_type_folder)
+        typeText != null -> typeText
+        else -> stringResource(R.string.details_type_file)
+    }
+    val displaySize = if (isDir) {
+        stringResource(R.string.details_items_count, sizeText.toIntOrNull() ?: 0)
+    } else {
+        sizeText
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Default.Info,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = { Text(stringResource(R.string.details_title)) },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                DetailRow(label = stringResource(R.string.details_name), value = file.name)
+                DetailRow(label = stringResource(R.string.details_type), value = displayType)
+                DetailRow(label = stringResource(R.string.details_size), value = displaySize)
+                DetailRow(
+                    label = stringResource(R.string.details_modified),
+                    value = Formatters.formatDate(file.lastModified())
+                )
+                DetailRow(label = stringResource(R.string.details_path), value = parentPath)
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) {
+                Text(stringResource(R.string.action_close))
+            }
+        }
+    )
+}
+
+@Composable
+private fun DetailRow(label: String, value: String) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.SemiBold
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+data class BatchPackDraft(
+    val id: Int,
+    val name: String,
+    val files: List<File>
+)
+
+data class BatchCompressConfig(
+    val packs: List<BatchPackDraft>,
+    val format: String,
+    val mode: CompressionMode,
+    val password: String?,
+    val destDir: File,
+    val splitSizeBytes: Long = 0L,
+    val autoSubfolderOnSplit: Boolean = true,
+    val recoveryPercent: Int = -1,
+    val autoVerify: Boolean = true,
+    val deleteSourceAfterVerified: Boolean = false,
+    val savePasswordToVault: Boolean = false
+)
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun BatchCompressConfirmSheet(
+    initialPacks: List<BatchPackDraft>,
+    defaultDestDir: File,
+    onDismiss: () -> Unit,
+    onStartBatchCompress: (BatchCompressConfig) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val context = LocalContext.current
+
+    var packs by remember(initialPacks) { mutableStateOf(initialPacks.filter { it.files.isNotEmpty() }) }
+    var selectedFormat by remember { mutableStateOf("zip") }
+    var selectedMode by remember { mutableStateOf(CompressionMode.FAST_SMART) }
+    var password by remember { mutableStateOf("") }
+    var savePasswordToVault by remember { mutableStateOf(false) }
+    var destDir by remember { mutableStateOf(defaultDestDir) }
+    var showFolderPicker by remember { mutableStateOf(false) }
+
+    var showAdvanced by remember { mutableStateOf(false) }
+    var splitPresetBytes by remember { mutableLongStateOf(0L) }
+    var customSplitMbText by remember { mutableStateOf("100") }
+    var autoSubfolderOnSplit by remember { mutableStateOf(true) }
+    var recoveryPercent by remember { mutableIntStateOf(RprPrefs.getDefaultRecoveryPercent(context)) }
+    var autoVerify by remember { mutableStateOf(RprPrefs.getDefaultAutoVerify(context)) }
+    var deleteSourceAfterVerified by remember { mutableStateOf(false) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.FolderZip,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.width(10.dp))
+                Column {
+                    Text(
+                        text = stringResource(R.string.multizip_sheet_title, packs.size),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "100% Lossless • RustyZip Engine",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            // Editable pack list
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                packs.forEachIndexed { idx, pack ->
+                    val packBytes = remember(pack.files) {
+                        pack.files.sumOf { f -> if (f.isFile) f.length() else 0L }
+                    }
+                    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = pack.name,
+                                    onValueChange = { updatedName ->
+                                        packs = packs.map {
+                                            if (it.id == pack.id) it.copy(name = updatedName) else it
+                                        }
+                                    },
+                                    label = { Text(stringResource(R.string.multizip_pack_label, idx + 1)) },
+                                    suffix = { Text(".$selectedFormat") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                IconButton(
+                                    onClick = {
+                                        packs = packs.filterNot { it.id == pack.id }
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = stringResource(R.string.multizip_remove_pack),
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = stringResource(
+                                    R.string.multizip_pack_summary,
+                                    pack.files.size,
+                                    Formatters.formatSize(packBytes)
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Text("Format Arsip", style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.height(6.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(
+                    "zip" to "ZIP",
+                    "7z" to "7Z",
+                    "tar.gz" to "TAR.GZ",
+                    "tar.zst" to "TAR.ZST"
+                ).forEach { (fmt, label) ->
+                    FilterChip(
+                        selected = selectedFormat == fmt,
+                        onClick = {
+                            selectedFormat = fmt
+                            selectedMode = when (fmt) {
+                                "7z" -> CompressionMode.MAX
+                                "zip" -> CompressionMode.FAST_SMART
+                                else -> CompressionMode.BALANCED
+                            }
+                        },
+                        label = { Text(label) }
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            Text("Folder Tujuan", style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.height(6.dp))
+            OutlinedCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showFolderPicker = true }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Folder,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = StorageModule.relativePath(destDir),
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "Ubah",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider()
+            AdvancedDisclosureHeader(
+                expanded = showAdvanced,
+                onToggle = { showAdvanced = !showAdvanced }
+            )
+
+            AnimatedVisibility(visible = showAdvanced) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text("Mode Kompresi", style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.height(4.dp))
+                    CompressionMode.entries.forEach { mode ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { selectedMode = mode }
+                                .padding(vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = selectedMode == mode,
+                                onClick = { selectedMode = mode }
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Column {
+                                Text(mode.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Text(
+                                    mode.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    if (selectedFormat == "zip" || selectedFormat == "7z") {
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = { password = it },
+                            label = { Text("Password AES-256 (Opsional)") },
+                            leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (password.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { savePasswordToVault = !savePasswordToVault },
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = savePasswordToVault,
+                                    onCheckedChange = { savePasswordToVault = it }
+                                )
+                                Text(
+                                    text = stringResource(R.string.compress_save_password_vault),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    Text(stringResource(R.string.compress_split_title), style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.height(6.dp))
+                    val splitOptions = listOf(
+                        0L to stringResource(R.string.compress_split_none),
+                        25L * 1024L * 1024L to "25 MB",
+                        100L * 1024L * 1024L to "100 MB",
+                        500L * 1024L * 1024L to "500 MB",
+                        2048L * 1024L * 1024L to "2 GB",
+                        -2L to stringResource(R.string.compress_split_custom)
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        splitOptions.forEach { (bytes, label) ->
+                            FilterChip(
+                                selected = splitPresetBytes == bytes,
+                                onClick = { splitPresetBytes = bytes },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+                    if (splitPresetBytes == -2L) {
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = customSplitMbText,
+                            onValueChange = { s -> customSplitMbText = s.filter { it.isDigit() } },
+                            label = { Text(stringResource(R.string.compress_split_custom_label)) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (splitPresetBytes != 0L) {
+                        CompactToggleRow(
+                            title = stringResource(R.string.compress_split_subfolder),
+                            subtitle = stringResource(R.string.compress_split_subfolder_sub),
+                            checked = autoSubfolderOnSplit,
+                            onCheckedChange = { autoSubfolderOnSplit = it }
+                        )
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    Text(stringResource(R.string.compress_recovery_title), style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.height(6.dp))
+                    val recOptions = listOf(
+                        -1 to stringResource(R.string.compress_recovery_auto),
+                        0 to stringResource(R.string.compress_recovery_off),
+                        5 to "5%",
+                        10 to "10%"
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        recOptions.forEach { (pct, label) ->
+                            FilterChip(
+                                selected = recoveryPercent == pct,
+                                onClick = { recoveryPercent = pct },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    CompactToggleRow(
+                        title = stringResource(R.string.compress_auto_verify),
+                        subtitle = stringResource(R.string.compress_auto_verify_sub),
+                        checked = autoVerify,
+                        onCheckedChange = { enabled ->
+                            autoVerify = enabled
+                            if (!enabled) deleteSourceAfterVerified = false
+                        }
+                    )
+                    CompactToggleRow(
+                        title = stringResource(R.string.compress_delete_source),
+                        subtitle = stringResource(R.string.compress_delete_source_sub),
+                        checked = deleteSourceAfterVerified,
+                        onCheckedChange = { enabled ->
+                            deleteSourceAfterVerified = enabled
+                            if (enabled) autoVerify = true
+                        }
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(18.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+                Button(
+                    enabled = packs.isNotEmpty(),
+                    onClick = {
+                        val resolvedSplitBytes = when (splitPresetBytes) {
+                            0L -> 0L
+                            -2L -> (customSplitMbText.toLongOrNull() ?: 0L).coerceAtLeast(1L) * 1024L * 1024L
+                            else -> splitPresetBytes
+                        }
+                        if (savePasswordToVault && password.isNotEmpty()) {
+                            PasswordVault.saveEntry(
+                                context,
+                                packs.firstOrNull()?.name?.trim()?.ifEmpty { "Batch" } ?: "Batch",
+                                password
+                            )
+                        }
+                        onStartBatchCompress(
+                            BatchCompressConfig(
+                                packs = packs.mapIndexed { idx, p ->
+                                    p.copy(name = p.name.trim().ifEmpty { "Paket_${idx + 1}" })
+                                },
+                                format = selectedFormat,
+                                mode = selectedMode,
+                                password = password.ifEmpty { null },
+                                destDir = destDir,
+                                splitSizeBytes = resolvedSplitBytes,
+                                autoSubfolderOnSplit = autoSubfolderOnSplit,
+                                recoveryPercent = recoveryPercent,
+                                autoVerify = autoVerify,
+                                deleteSourceAfterVerified = deleteSourceAfterVerified,
+                                savePasswordToVault = savePasswordToVault
+                            )
+                        )
+                    },
+                    modifier = Modifier.weight(1.3f)
+                ) {
+                    Text(stringResource(R.string.multizip_start))
+                }
+            }
+        }
+    }
+
+    if (showFolderPicker) {
+        FolderPickerDialog(
+            title = "Pilih Folder Tujuan",
+            initialDir = destDir,
+            confirmLabel = "Pilih Folder Ini",
+            onDismiss = { showFolderPicker = false },
+            onConfirm = { picked ->
+                destDir = picked
+                showFolderPicker = false
+            }
+        )
+    }
 }

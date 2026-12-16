@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">RustyPhoneRar</string>
+    <string name="app_name">RustyZip</string>
     <string name="quick_zip_label">Compress</string>
 
     <!-- Navigation -->
@@ -98,11 +98,12 @@
     <string name="about_title">About App</string>
     <string name="about_version">Version %1$s</string>
     <string name="about_description">Fast, 100%% lossless Android archive manager &amp; compressor powered by a Rust core engine and Jetpack Compose.</string>
+    <string name="about_license_notice">MIT License. RAR extraction uses UnRAR source code (UnRAR License; not used for RAR compression). Not affiliated with RARLAB / WinRAR.</string>
     <string name="about_github_button">View on GitHub</string>
 
     <!-- Permission Screen -->
     <string name="permission_title">Storage Access Required</string>
-    <string name="permission_desc">RustyPhoneRar needs full storage access to detect archives (.rar, .zip, .7z), browse files, and compress or extract anywhere on your device.</string>
+    <string name="permission_desc">RustyZip needs full storage access to detect archives (.rar, .zip, .7z), browse files, and compress or extract anywhere on your device.</string>
     <string name="permission_grant">Grant Storage Access</string>
 
     <!-- Progressive Disclosure & Pro Options -->
@@ -161,4 +162,35 @@
     <string name="preview_truncated">Showing first part of large file</string>
     <string name="zip_add_files">Add Files</string>
     <string name="zip_modified_success">ZIP updated (%1$d changes)</string>
+
+    <!-- UX Polish & Quick Actions -->
+    <string name="exit_press_back_again">Press back again to exit</string>
+    <string name="choose_gallery_app">Choose Gallery App</string>
+    <string name="action_details">Details</string>
+    <string name="action_more">More options</string>
+    <string name="action_reset_search">Reset Search</string>
+    <string name="empty_search_results">No matching items</string>
+    <string name="details_title">Details</string>
+    <string name="details_name">Name</string>
+    <string name="details_path">Location</string>
+    <string name="details_size">Size</string>
+    <string name="details_modified">Modified</string>
+    <string name="details_type">Type</string>
+    <string name="details_type_folder">Folder</string>
+    <string name="details_type_file">File</string>
+    <string name="details_items_count">%1$d items</string>
+
+    <!-- Multi-Zip Batch -->
+    <string name="multizip_mode_title">Multi-Zip Mode</string>
+    <string name="multizip_enter">Multi-Zip Batch</string>
+    <string name="multizip_pack_label">Pack %1$d</string>
+    <string name="multizip_pack_chip">Pack %1$d (%2$d)</string>
+    <string name="multizip_add_pack">Add Pack</string>
+    <string name="multizip_compress_all">Compress All (%1$d Packs)</string>
+    <string name="multizip_sheet_title">Batch Compress (%1$d Packs)</string>
+    <string name="multizip_start">Start Compress</string>
+    <string name="multizip_pack_summary">%1$d items • %2$s</string>
+    <string name="multizip_remove_pack">Remove pack</string>
+    <string name="multizip_empty_hint">Tap files across any folders to add to the active pack</string>
+    <string name="multizip_archive_name">Archive name</string>
 </resources>

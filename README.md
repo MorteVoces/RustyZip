@@ -1,12 +1,12 @@
 <div align="center">
 
-<img src="docs/logo.svg" alt="RustyPhoneRar Logo" width="112" height="112" />
+<img src="docs/logo.svg" alt="RustyZip Logo" width="112" height="112" />
 
-# RustyPhoneRar (RPR)
+# RustyZip
 
 **Blazing-fast, 100% lossless Android archive manager & self-healing compressor powered by Rust + Jetpack Compose.**
 
-[![Build APK](https://github.com/MorteVoces/RustyPhoneRar/actions/workflows/build-apk.yml/badge.svg)](https://github.com/MorteVoces/RustyPhoneRar/actions/workflows/build-apk.yml)
+[![Build APK](https://github.com/MorteVoces/RustyZip/actions/workflows/build-apk.yml/badge.svg)](https://github.com/MorteVoces/RustyZip/actions/workflows/build-apk.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-C44D1B.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Core-Rust-orange.svg?logo=rust)](rust-core/)
 [![Kotlin](https://img.shields.io/badge/UI-Jetpack%20Compose-7F52FF.svg?logo=kotlin)](android/)
@@ -18,13 +18,13 @@
 
 ---
 
-## Why RustyPhoneRar?
+## Why RustyZip?
 
 Most Android archive apps feel stuck in 2013—cluttered with ads, slow single-threaded Java loops, and clunky workflows when you just want to zip photos from Gallery or organize scattered `.rar`/`.zip` downloads.
 
-**RustyPhoneRar (RPR)** combines a **native Rust core engine** (`rpr_core`) with a **modern Material 3 / Jetpack Compose UI** designed around zero-clutter defaults and pro-grade power hidden cleanly under **Advanced (`Lanjutan ▾`)**.
+**RustyZip** combines a **native Rust core engine** (`rpr_core`) with a **modern Material 3 / Jetpack Compose UI** designed around zero-clutter defaults and pro-grade power hidden cleanly under **Advanced (`Lanjutan ▾`)**.
 
-| Capability | RustyPhoneRar (RPR) | Traditional Android Archivers |
+| Capability | RustyZip | Traditional Android Archivers |
 | --- | :---: | :---: |
 | **100% Lossless Engine** (`ZIP`, `7Z`, `TAR.ZST`, `TAR.GZ`, `RAR`, `ISO`, `XAPK`) | ✅ | Partial |
 | **Self-Healing Recovery** (Striped Reed-Solomon + BLAKE3) | ✅ Auto-Heal | Proprietary / None |
@@ -96,9 +96,9 @@ Read the full product & deep-module design docs in [SPEC.md](SPEC.md) and domain
 
 Every push to `main` automatically runs all Rust & Android tests and publishes a fresh APK via GitHub Actions:
 
-1. Open the [**Actions**](https://github.com/MorteVoces/RustyPhoneRar/actions/workflows/build-apk.yml) tab (or [**Releases**](https://github.com/MorteVoces/RustyPhoneRar/releases) for tagged builds).
-2. Select the latest green **Build RustyPhoneRar APK** run.
-3. Download **`RustyPhoneRar-debug-apk`** from **Artifacts** and install on Android 8.0+ (`arm64-v8a` / `x86_64`).
+1. Open the [**Actions**](https://github.com/MorteVoces/RustyZip/actions/workflows/build-apk.yml) tab (or [**Releases**](https://github.com/MorteVoces/RustyZip/releases) for tagged builds).
+2. Select the latest green **Build RustyZip APK** run.
+3. Download **`RustyZip-debug-apk`** from **Artifacts** and install on Android 8.0+ (`arm64-v8a` / `x86_64`).
 
 ---
 
@@ -130,6 +130,8 @@ cd ../android
 
 ---
 
-## 📄 License
+## 📄 License & Notices
 
-Released under the [MIT License](LICENSE).
+- **RustyZip** is released under the [MIT License](LICENSE).
+- Third-party components—including the **UnRAR License** (used strictly for `.rar` extraction, never for `.rar` compression)—are documented in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+- *RustyZip is an independent open-source project and is not affiliated with RARLAB / WinRAR.*

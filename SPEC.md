@@ -1,6 +1,6 @@
-# RustyPhoneRar (RPR) — Product & Architecture Spec
+# RustyZip — Product & Architecture Spec
 
-Dokumen ini menggabungkan **spesifikasi produk** (hasil `/grill-me`) dan **desain arsitektur deep-module** (hasil `/codebase-design`) sebagai satu sumber acuan (*single source of truth*) untuk **RustyPhoneRar (RPR)**.
+Dokumen ini menggabungkan **spesifikasi produk** (hasil `/grill-me`) dan **desain arsitektur deep-module** (hasil `/codebase-design`) sebagai satu sumber acuan (*single source of truth*) untuk **RustyZip**.
 
 ---
 
@@ -10,7 +10,7 @@ Dokumen ini menggabungkan **spesifikasi produk** (hasil `/grill-me`) dan **desai
    - Menerima `ACTION_SEND` & `ACTION_SEND_MULTIPLE` melalui `QuickZipActivity`.
    - Menampilkan Material 3 **Modal Bottom Sheet** ringkas di atas aplikasi pemanggil: nama arsip otomatis, pilih format, mode kompresi, folder tujuan, opsional password, dan 1 klik **Kompres**.
 2. **Folder Output Default:**
-   - Default ke `Download/RustyPhoneRar/`.
+   - Default ke `Download/RustyZip/`.
    - Bisa diubah kapan saja di *Bottom Sheet* / *Folder Picker* (termasuk membuat **Folder Baru** langsung di dalam picker), dan aplikasi otomatis mengingat folder terakhir yang dipilih.
 3. **Format & Kompresi 100% Lossless:**
    - Default **ZIP** dengan preset **Smart Lossless** (otomatis *Store* file yang sudah terkompresi seperti `.jpg`, `.heic`, `.png`, `.mp4`, `.mkv`, `.pdf`, `.zip`, `.rar`, `.7z` agar super cepat, sambil mengompres file lain secara lossless).

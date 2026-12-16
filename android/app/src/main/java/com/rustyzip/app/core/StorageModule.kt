@@ -1,4 +1,4 @@
-package com.rpr.rustyphonerar.core
+package com.rustyzip.app.core
 
 import android.content.Context
 import android.media.MediaScannerConnection

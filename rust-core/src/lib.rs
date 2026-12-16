@@ -78,7 +78,7 @@ fn emit_progress_and_check_cancel(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_rpr_rustyphonerar_core_NativeEngine_nativeListArchive(
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeListArchive(
     mut env: JNIEnv,
     _class: JClass,
     archive_path: JString,
@@ -127,7 +127,7 @@ pub extern "system" fn Java_com_rpr_rustyphonerar_core_NativeEngine_nativeListAr
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_rpr_rustyphonerar_core_NativeEngine_nativeExtractAll(
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeExtractAll(
     mut env: JNIEnv,
     _class: JClass,
     archive_path: JString,
@@ -222,7 +222,7 @@ pub extern "system" fn Java_com_rpr_rustyphonerar_core_NativeEngine_nativeExtrac
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_rpr_rustyphonerar_core_NativeEngine_nativeExtractEntry(
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeExtractEntry(
     mut env: JNIEnv,
     _class: JClass,
     archive_path: JString,
@@ -272,7 +272,7 @@ pub extern "system" fn Java_com_rpr_rustyphonerar_core_NativeEngine_nativeExtrac
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_rpr_rustyphonerar_core_NativeEngine_nativeCompress(
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeCompress(
     mut env: JNIEnv,
     _class: JClass,
     input_paths_json: JString,
@@ -370,7 +370,7 @@ pub extern "system" fn Java_com_rpr_rustyphonerar_core_NativeEngine_nativeCompre
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_rpr_rustyphonerar_core_NativeEngine_nativeTestArchive(
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeTestArchive(
     mut env: JNIEnv,
     _class: JClass,
     archive_path: JString,
@@ -408,7 +408,7 @@ pub extern "system" fn Java_com_rpr_rustyphonerar_core_NativeEngine_nativeTestAr
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_rpr_rustyphonerar_core_NativeEngine_nativeCompressPro(
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeCompressPro(
     mut env: JNIEnv,
     _class: JClass,
     input_paths_json: JString,
@@ -531,7 +531,7 @@ pub extern "system" fn Java_com_rpr_rustyphonerar_core_NativeEngine_nativeCompre
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_rpr_rustyphonerar_core_NativeEngine_nativeExtractAllPro(
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeExtractAllPro(
     mut env: JNIEnv,
     _class: JClass,
     archive_path: JString,
@@ -644,7 +644,7 @@ pub extern "system" fn Java_com_rpr_rustyphonerar_core_NativeEngine_nativeExtrac
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_rpr_rustyphonerar_core_NativeEngine_nativeModifyZip(
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeModifyZip(
     mut env: JNIEnv,
     _class: JClass,
     archive_path: JString,
@@ -749,7 +749,7 @@ pub extern "system" fn Java_com_rpr_rustyphonerar_core_NativeEngine_nativeModify
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_rpr_rustyphonerar_core_NativeEngine_nativeReadEntryText(
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeReadEntryText(
     mut env: JNIEnv,
     _class: JClass,
     archive_path: JString,
@@ -795,7 +795,7 @@ pub extern "system" fn Java_com_rpr_rustyphonerar_core_NativeEngine_nativeReadEn
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_rpr_rustyphonerar_core_NativeEngine_nativeHashFile(
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeHashFile(
     mut env: JNIEnv,
     _class: JClass,
     file_path: JString,

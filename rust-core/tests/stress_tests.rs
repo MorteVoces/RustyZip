@@ -80,7 +80,7 @@ fn write_compressible_file(path: &Path, size_bytes: usize) {
         fs::create_dir_all(p).unwrap();
     }
     let mut w = BufWriter::with_capacity(256 * 1024, File::create(path).unwrap());
-    let pattern = b"{\"app\":\"RustyPhoneRar\",\"engine\":\"Rust\",\"lossless\":true,\"status\":\"verified\"}\n";
+    let pattern = b"{\"app\":\"RustyZip\",\"engine\":\"Rust\",\"lossless\":true,\"status\":\"verified\"}\n";
     let mut remaining = size_bytes;
     while remaining > 0 {
         let n = remaining.min(pattern.len());
@@ -687,7 +687,7 @@ fn scenario_10_modify_zip_text_reader_blake3_hash_and_iso() {
     fs::write(&f_keep, b"Untouched entry payload\n").unwrap();
     fs::write(&f_del, b"Will be deleted\n").unwrap();
     fs::write(&f_ren, b"{\"status\":\"renamed\"}\n").unwrap();
-    let long_rust = "fn main() {\n    println!(\"Hello RustyPhoneRar!\");\n}\n".repeat(40);
+    let long_rust = "fn main() {\n    println!(\"Hello RustyZip!\");\n}\n".repeat(40);
     fs::write(&f_add, long_rust.as_bytes()).unwrap();
 
     let zip_path = ws.path().join("editable.zip");

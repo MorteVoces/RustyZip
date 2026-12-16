@@ -1,4 +1,4 @@
-package com.rpr.rustyphonerar.core
+package com.rustyzip.app.core
 
 import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,6 +38,20 @@ data class BatchExtractResult(
     val succeededCount: Int,
     val failedCount: Int,
     val totalFilesExtracted: Int,
+    val cancelled: Boolean = false
+)
+
+data class BatchCompressPack(
+    val archiveName: String,
+    val inputPaths: List<String>
+)
+
+data class BatchCompressResult(
+    val succeededCount: Int,
+    val failedCount: Int,
+    val createdFiles: List<File>,
+    val totalOriginalBytes: Long,
+    val totalOutputBytes: Long,
     val cancelled: Boolean = false
 )
 
@@ -99,6 +113,20 @@ interface ArchiveJobRunner {
         autoHeal: Boolean = true,
         overwrite: Boolean = false
     ): BatchExtractResult
+
+    suspend fun runBatchCompressPro(
+        context: Context?,
+        packs: List<BatchCompressPack>,
+        destDir: File,
+        format: String,
+        mode: CompressionMode,
+        password: String? = null,
+        splitSizeBytes: Long = 0L,
+        autoSubfolderOnSplit: Boolean = true,
+        recoveryPercent: Int = 0,
+        autoVerify: Boolean = true,
+        deleteSourceAfterVerified: Boolean = false
+    ): BatchCompressResult
 
     fun minimizeToBackground()
     fun restoreDialog()
@@ -497,6 +525,153 @@ class DefaultArchiveJobRunner(
             extraNote = extraNote
         )
         return BatchExtractResult(succeeded, failed, totalFilesExtracted, cancelled = false)
+    }
+
+    override suspend fun runBatchCompressPro(
+        context: Context?,
+        packs: List<BatchCompressPack>,
+        destDir: File,
+        format: String,
+        mode: CompressionMode,
+        password: String?,
+        splitSizeBytes: Long,
+        autoSubfolderOnSplit: Boolean,
+        recoveryPercent: Int,
+        autoVerify: Boolean,
+        deleteSourceAfterVerified: Boolean
+    ): BatchCompressResult {
+        cancelRequested.set(false)
+        minimizedFlag.set(false)
+        val nonEmptyPacks = packs.filter { it.inputPaths.isNotEmpty() }
+        val totalPacks = nonEmptyPacks.size
+        var succeeded = 0
+        var failed = 0
+        var totalOrigBytes = 0L
+        var totalOutBytes = 0L
+        var deletedSourcesTotal = 0
+        val createdFiles = mutableListOf<File>()
+        val scanTargets = mutableListOf<String>()
+
+        for ((idx, pack) in nonEmptyPacks.withIndex()) {
+            if (cancelRequested.get()) {
+                context?.let { ArchiveForegroundService.stop(it) }
+                _state.value = ArchiveJobState.Cancelled()
+                return BatchCompressResult(
+                    succeededCount = succeeded,
+                    failedCount = failed,
+                    createdFiles = createdFiles,
+                    totalOriginalBytes = totalOrigBytes,
+                    totalOutputBytes = totalOutBytes,
+                    cancelled = true
+                )
+            }
+
+            val cleanName = pack.archiveName.trim().ifEmpty { "Paket_${idx + 1}" }
+            val targetParent = if (splitSizeBytes > 0L && autoSubfolderOnSplit) {
+                File(destDir, cleanName).apply { mkdirs() }
+            } else {
+                destDir.apply { mkdirs() }
+            }
+            val outFile = StorageModule.uniqueTarget(targetParent, "$cleanName.$format")
+            val packOrigBytes = totalInputBytes(pack.inputPaths)
+
+            val batchTitle = "Kompres ${idx + 1}/$totalPacks: ${outFile.name}"
+            _state.value = ArchiveJobState.Running(
+                title = batchTitle,
+                current = idx.toLong(),
+                total = totalPacks.toLong(),
+                currentFile = outFile.name,
+                minimized = minimizedFlag.get()
+            )
+            context?.let {
+                ArchiveForegroundService.startOrUpdate(it, batchTitle, idx.toLong(), totalPacks.toLong(), outFile.name)
+            }
+
+            val res = engine.compressPro(
+                inputPaths = pack.inputPaths,
+                outputPath = outFile.absolutePath,
+                format = format,
+                mode = mode,
+                password = password,
+                splitSizeBytes = splitSizeBytes,
+                recoveryPercent = recoveryPercent,
+                autoVerify = autoVerify,
+                isCancelled = { cancelRequested.get() }
+            ) { cur, tot, name ->
+                val curFileLabel = if (tot > 0L) "$name ($cur/$tot)" else name
+                _state.value = ArchiveJobState.Running(
+                    title = batchTitle,
+                    current = idx.toLong(),
+                    total = totalPacks.toLong(),
+                    currentFile = curFileLabel,
+                    minimized = minimizedFlag.get()
+                )
+                context?.let {
+                    ArchiveForegroundService.startOrUpdate(it, batchTitle, idx.toLong(), totalPacks.toLong(), curFileLabel)
+                }
+            }
+
+            if (res.cancelled || cancelRequested.get()) {
+                context?.let { ArchiveForegroundService.stop(it) }
+                _state.value = ArchiveJobState.Cancelled()
+                return BatchCompressResult(
+                    succeededCount = succeeded,
+                    failedCount = failed,
+                    createdFiles = createdFiles,
+                    totalOriginalBytes = totalOrigBytes,
+                    totalOutputBytes = totalOutBytes,
+                    cancelled = true
+                )
+            }
+
+            if (res.ok) {
+                succeeded++
+                val actualOut = res.outputPath?.let { File(it) } ?: outFile
+                createdFiles.add(actualOut)
+                totalOrigBytes += packOrigBytes
+                totalOutBytes += res.outputSize
+                if (deleteSourceAfterVerified && res.verified) {
+                    deletedSourcesTotal += StorageModule.deleteFiles(pack.inputPaths.map { File(it) })
+                }
+                scanTargets.addAll(StorageModule.findSplitParts(actualOut).map { f -> f.absolutePath })
+            } else {
+                failed++
+            }
+        }
+
+        val summary = buildString {
+            append("$succeeded/$totalPacks paket dikompres (${Formatters.formatSize(totalOutBytes)})")
+            if (failed > 0) append(" • $failed gagal")
+        }
+        val extraNote = if (deletedSourcesTotal > 0) "$deletedSourcesTotal file asli dihapus" else null
+        context?.let {
+            if (scanTargets.isNotEmpty()) {
+                StorageModule.scanMediaFiles(it, scanTargets)
+            }
+            ArchiveForegroundService.notifyComplete(
+                it,
+                title = "Batch Kompresi Selesai",
+                message = if (extraNote != null) "$summary • $extraNote" else summary,
+                openArchivePath = createdFiles.singleOrNull()?.absolutePath
+            )
+        }
+        _state.value = ArchiveJobState.Completed(
+            title = "Batch Kompresi Selesai",
+            message = summary,
+            outputFile = createdFiles.singleOrNull() ?: destDir,
+            originalSize = totalOrigBytes,
+            outputSize = totalOutBytes,
+            isCompress = true,
+            extraNote = extraNote
+        )
+        return BatchCompressResult(
+            succeededCount = succeeded,
+            failedCount = failed,
+            createdFiles = createdFiles,
+            totalOriginalBytes = totalOrigBytes,
+            totalOutputBytes = totalOutBytes,
+            cancelled = false
+        )
     }
 
     override fun minimizeToBackground() {
