@@ -102,4 +102,9 @@ fn main() {
     }
 
     build.compile("libunrar.a");
+
+    if is_android_target {
+        println!("cargo:rustc-link-lib=c++_static");
+        println!("cargo:rustc-link-lib=c++abi");
+    }
 }

@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
@@ -77,6 +78,7 @@ fun ArchivesTab(
     onOpenArchive: (File) -> Unit,
     onZipFromGallery: () -> Unit,
     onMoveSelected: (List<File>) -> Unit,
+    onShareSelected: (List<File>) -> Unit,
     onExtractArchive: (File) -> Unit,
     onDeleteSelected: (List<File>) -> Unit,
     onOpenSettings: () -> Unit
@@ -150,6 +152,16 @@ fun ArchivesTab(
                             Icon(
                                 Icons.AutoMirrored.Filled.DriveFileMove,
                                 contentDescription = "Pindah ke 1 Folder"
+                            )
+                        }
+                        IconButton(onClick = {
+                            val chosen = filtered.filter { it.absolutePath in selectedPaths }
+                            onShareSelected(chosen)
+                            selectedPaths = emptySet()
+                        }) {
+                            Icon(
+                                Icons.Default.Share,
+                                contentDescription = "Bagikan"
                             )
                         }
                         if (selectedPaths.size == 1) {
@@ -443,7 +455,8 @@ fun ArchivesTab(
                                     },
                                     onLongClick = {
                                         selectedPaths = selectedPaths + file.absolutePath
-                                    }
+                                    },
+                                    onShareClick = if (!isMultiSelect) ({ onShareSelected(listOf(file)) }) else null
                                 )
                             }
                         }
@@ -473,7 +486,8 @@ fun ArchivesTab(
                                 },
                                 onLongClick = {
                                     selectedPaths = selectedPaths + file.absolutePath
-                                }
+                                },
+                                onShareClick = if (!isMultiSelect) ({ onShareSelected(listOf(file)) }) else null
                             )
                         }
                     }
@@ -490,7 +504,8 @@ private fun ArchiveRowCard(
     selected: Boolean,
     showParentPath: Boolean,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    onShareClick: (() -> Unit)? = null
 ) {
     val extLabel = remember(file.name) { ArchiveFormat.extensionLabel(file.name) }
     Card(
@@ -557,6 +572,16 @@ private fun ArchiveRowCard(
                         color = MaterialTheme.colorScheme.primary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (onShareClick != null) {
+                IconButton(onClick = onShareClick) {
+                    Icon(
+                        Icons.Default.Share,
+                        contentDescription = "Bagikan",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }

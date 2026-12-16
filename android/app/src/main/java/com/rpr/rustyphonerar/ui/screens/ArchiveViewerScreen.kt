@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.AssistChip
@@ -306,6 +307,56 @@ fun ArchiveViewerScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = {
+                        if (selectedEntryPaths.isNotEmpty()) {
+                            scope.launch {
+                                val previewDir = File(
+                                    CacheManager.previewRoot(context),
+                                    "${archiveFile.name.hashCode()}_${archiveFile.lastModified()}"
+                                )
+                                val targets = selectedEntryPaths.toList()
+                                progressTitle = "Menyiapkan File untuk Dibagikan..."
+                                progressCurrent = 0
+                                progressTotal = targets.size.toLong()
+                                val extracted = mutableListOf<File>()
+                                targets.forEachIndexed { idx, entryPath ->
+                                    progressCurrent = (idx + 1).toLong()
+                                    progressFile = entryPath
+                                    val res = engine.extractEntry(
+                                        archiveFile.absolutePath,
+                                        entryPath,
+                                        previewDir.absolutePath,
+                                        password
+                                    )
+                                    if (res.ok && res.extractedPath != null) {
+                                        val f = File(res.extractedPath)
+                                        if (f.exists() && f.isFile) {
+                                            CacheManager.touchAndEnforceLruLimit(context, f)
+                                            extracted.add(f)
+                                        }
+                                    }
+                                }
+                                progressTitle = null
+                                selectedEntryPaths = emptySet()
+                                if (extracted.isNotEmpty()) {
+                                    ExternalLauncher.shareFiles(context, extracted).onFailure {
+                                        Toast.makeText(context, it.message ?: "Gagal membagikan file", Toast.LENGTH_SHORT).show()
+                                    }
+                                } else {
+                                    Toast.makeText(context, "Gagal menyiapkan file untuk dibagikan", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        } else {
+                            ExternalLauncher.shareFile(context, archiveFile).onFailure {
+                                Toast.makeText(context, it.message ?: "Gagal membagikan arsip", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }) {
+                        Icon(
+                            Icons.Default.Share,
+                            contentDescription = if (selectedEntryPaths.isNotEmpty()) "Bagikan Terpilih" else "Bagikan Arsip"
+                        )
+                    }
                     IconButton(onClick = {
                         scope.launch {
                             progressTitle = "Menguji Integritas Arsip..."

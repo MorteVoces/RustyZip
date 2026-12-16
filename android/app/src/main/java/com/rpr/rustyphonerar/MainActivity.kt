@@ -284,6 +284,15 @@ class MainActivity : ComponentActivity() {
                             )
                         },
                         onMoveSelected = { pendingMoveFiles = it },
+                        onShareSelected = { files ->
+                            ExternalLauncher.shareFiles(this@MainActivity, files).onFailure {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    it.message ?: "Gagal membagikan file",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
                         onExtractArchive = { pendingExtractArchive = it },
                         onDeleteSelected = { pendingDeleteFiles = it },
                         onOpenSettings = {
@@ -314,6 +323,15 @@ class MainActivity : ComponentActivity() {
                         },
                         onMoveSelected = { pendingMoveFiles = it },
                         onCopySelected = { pendingCopyFiles = it },
+                        onShareSelected = { files ->
+                            ExternalLauncher.shareFiles(this@MainActivity, files).onFailure {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    it.message ?: "Gagal membagikan file",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
                         onRenameFile = { pendingRenameFile = it },
                         onDeleteSelected = { pendingDeleteFiles = it },
                         onNewFolder = { pendingNewFolderParent = it }

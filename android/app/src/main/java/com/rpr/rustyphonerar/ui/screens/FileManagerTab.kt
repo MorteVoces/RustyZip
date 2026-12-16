@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
@@ -85,6 +86,7 @@ fun FileManagerTab(
     onCompressSelected: (List<File>, File) -> Unit,
     onMoveSelected: (List<File>) -> Unit,
     onCopySelected: (List<File>) -> Unit,
+    onShareSelected: (List<File>) -> Unit,
     onRenameFile: (File) -> Unit,
     onDeleteSelected: (List<File>) -> Unit,
     onNewFolder: (File) -> Unit
@@ -167,6 +169,13 @@ fun FileManagerTab(
                             selectedPaths = emptySet()
                         }) {
                             Icon(Icons.Default.ContentCopy, contentDescription = "Salin")
+                        }
+                        IconButton(onClick = {
+                            val chosen = filtered.filter { it.absolutePath in selectedPaths }
+                            onShareSelected(chosen)
+                            selectedPaths = emptySet()
+                        }) {
+                            Icon(Icons.Default.Share, contentDescription = "Bagikan")
                         }
                         if (selectedPaths.size == 1) {
                             IconButton(onClick = {
