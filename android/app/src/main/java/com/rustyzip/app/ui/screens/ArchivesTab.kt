@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.CheckCircle
@@ -47,6 +48,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -62,6 +64,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -74,10 +77,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rustyzip.app.R
+import com.rustyzip.app.core.ArchiveEngine
 import com.rustyzip.app.core.ArchiveItem
+import com.rustyzip.app.core.ArchiveSearchMatch
 import com.rustyzip.app.core.FolderSortBy
 import com.rustyzip.app.core.Formatters
+import com.rustyzip.app.core.JniArchiveEngine
 import com.rustyzip.app.core.SortBy
+import kotlinx.coroutines.delay
 import java.io.File
 import java.util.Locale
 
@@ -87,6 +94,7 @@ fun ArchivesTab(
     archives: List<ArchiveItem>,
     isLoading: Boolean,
     scrollToTopTrigger: Int = 0,
+    engine: ArchiveEngine = JniArchiveEngine,
     onRefresh: () -> Unit,
     onOpenArchive: (File) -> Unit,
     onZipFromGallery: () -> Unit,
@@ -102,6 +110,10 @@ fun ArchivesTab(
     var groupedByFolder by remember { mutableStateOf(true) }
     var searchQuery by remember { mutableStateOf("") }
     var showSearch by remember { mutableStateOf(false) }
+    var searchInsideArchives by remember { mutableStateOf(false) }
+    var isSearchingInside by remember { mutableStateOf(false) }
+    var insideMatches by remember { mutableStateOf<List<ArchiveSearchMatch>>(emptyList()) }
+    var insideScannedCount by remember { mutableIntStateOf(0) }
     var sortBy by remember { mutableStateOf(SortBy.DATE) }
     var folderSortBy by remember { mutableStateOf(FolderSortBy.DATE) }
     var showSortMenu by remember { mutableStateOf(false) }
@@ -109,6 +121,26 @@ fun ArchivesTab(
 
     val groupedListState = rememberLazyListState()
     val flatListState = rememberLazyListState()
+
+    LaunchedEffect(showSearch, searchInsideArchives, searchQuery, archives) {
+        val trimmed = searchQuery.trim()
+        if (!showSearch || !searchInsideArchives || trimmed.length < 2) {
+            insideMatches = emptyList()
+            insideScannedCount = 0
+            isSearchingInside = false
+            return@LaunchedEffect
+        }
+        isSearchingInside = true
+        delay(300L)
+        val res = engine.searchInArchives(
+            archivePaths = archives.map { it.file.absolutePath },
+            query = trimmed,
+            maxResults = 200
+        )
+        insideMatches = if (res.ok) res.matches else emptyList()
+        insideScannedCount = res.scannedArchives
+        isSearchingInside = false
+    }
 
     LaunchedEffect(scrollToTopTrigger) {
         if (scrollToTopTrigger > 0) {
@@ -159,6 +191,7 @@ fun ArchivesTab(
             showSearch -> {
                 showSearch = false
                 searchQuery = ""
+                searchInsideArchives = false
             }
         }
     }
@@ -236,6 +269,7 @@ fun ArchivesTab(
                             if (showSearch) {
                                 showSearch = false
                                 searchQuery = ""
+                                searchInsideArchives = false
                             } else {
                                 showSearch = true
                             }
@@ -340,7 +374,14 @@ fun ArchivesTab(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text(stringResource(R.string.search_archives_hint)) },
+                    placeholder = {
+                        Text(
+                            stringResource(
+                                if (searchInsideArchives) R.string.search_inside_hint
+                                else R.string.search_archives_hint
+                            )
+                        )
+                    },
                     singleLine = true,
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
@@ -353,30 +394,51 @@ fun ArchivesTab(
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp)
                 )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(
+                        selected = searchInsideArchives,
+                        onClick = { searchInsideArchives = !searchInsideArchives },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.FolderZip,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = { Text(stringResource(R.string.search_inside_archives)) }
+                    )
+                }
             }
 
             // Segmented Toggle: Folder | Daftar (Folders | List)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    SegmentedButton(
-                        selected = groupedByFolder,
-                        onClick = { groupedByFolder = true },
-                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
-                    ) {
-                        Text(stringResource(R.string.view_folders))
-                    }
-                    SegmentedButton(
-                        selected = !groupedByFolder,
-                        onClick = { groupedByFolder = false },
-                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
-                    ) {
-                        Text(stringResource(R.string.view_list))
+            if (!(showSearch && searchInsideArchives)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        SegmentedButton(
+                            selected = groupedByFolder,
+                            onClick = { groupedByFolder = true },
+                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
+                        ) {
+                            Text(stringResource(R.string.view_folders))
+                        }
+                        SegmentedButton(
+                            selected = !groupedByFolder,
+                            onClick = { groupedByFolder = false },
+                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
+                        ) {
+                            Text(stringResource(R.string.view_list))
+                        }
                     }
                 }
             }
@@ -419,6 +481,98 @@ fun ArchivesTab(
                 }
             }
 
+            if (showSearch && searchInsideArchives) {
+                val trimmed = searchQuery.trim()
+                when {
+                    trimmed.length < 2 -> {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(48.dp),
+                                    tint = MaterialTheme.colorScheme.outline
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    text = stringResource(R.string.search_inside_min_chars),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    isSearchingInside -> {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                CircularProgressIndicator()
+                                Spacer(Modifier.height(12.dp))
+                                Text(stringResource(R.string.search_inside_scanning))
+                            }
+                        }
+                    }
+                    insideMatches.isEmpty() -> {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(56.dp),
+                                    tint = MaterialTheme.colorScheme.outline
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                Text(
+                                    text = stringResource(R.string.empty_search_results),
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Spacer(Modifier.height(14.dp))
+                                Button(onClick = {
+                                    searchQuery = ""
+                                    searchInsideArchives = false
+                                    showSearch = false
+                                }) {
+                                    Text(stringResource(R.string.action_reset_search))
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 88.dp, start = 12.dp, end = 12.dp, top = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            item(key = "inside_search_header") {
+                                Text(
+                                    text = stringResource(
+                                        R.string.search_inside_results_count,
+                                        insideMatches.size,
+                                        insideScannedCount
+                                    ),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                                )
+                            }
+                            items(
+                                items = insideMatches,
+                                key = { "${it.archivePath}::${it.entryPath}" }
+                            ) { match ->
+                                ArchiveSearchMatchCard(
+                                    match = match,
+                                    onClick = { onOpenArchive(File(match.archivePath)) }
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
             PullToRefreshBox(
                 isRefreshing = isLoading,
                 onRefresh = onRefresh,
@@ -592,6 +746,84 @@ fun ArchivesTab(
                         }
                     }
                 }
+            }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArchiveSearchMatchCard(
+    match: ArchiveSearchMatch,
+    onClick: () -> Unit
+) {
+    Card(
+        onClick = onClick,
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                color = if (match.isDir) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.secondaryContainer
+                },
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.size(40.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (match.isDir) {
+                            Icons.Default.Folder
+                        } else {
+                            Icons.AutoMirrored.Filled.InsertDriveFile
+                        },
+                        contentDescription = null,
+                        tint = if (match.isDir) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        }
+                    )
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = match.entryName.ifEmpty { match.entryPath },
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+                val inArchive = stringResource(R.string.search_inside_in_archive, match.archiveName)
+                val subtitle = buildString {
+                    append(inArchive)
+                    if (match.entryPath.isNotBlank()) {
+                        append(" • ")
+                        append(match.entryPath)
+                    }
+                    if (!match.isDir) {
+                        append(" • ")
+                        append(Formatters.formatSize(match.size))
+                    }
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

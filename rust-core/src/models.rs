@@ -150,6 +150,48 @@ pub enum CompressionMode {
     Max = 3,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveSearchMatch {
+    pub archive_path: String,
+    pub archive_name: String,
+    pub entry_path: String,
+    pub entry_name: String,
+    pub size: u64,
+    pub is_dir: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchInArchivesResponse {
+    pub ok: bool,
+    pub matches: Vec<ArchiveSearchMatch>,
+    pub scanned_archives: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShredFilesResponse {
+    pub ok: bool,
+    pub shredded_count: usize,
+    pub failed_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OptimizeMediaResponse {
+    pub ok: bool,
+    pub original_size: u64,
+    pub optimized_size: u64,
+    pub modified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 impl From<i32> for CompressionMode {
     fn from(v: i32) -> Self {
         match v {

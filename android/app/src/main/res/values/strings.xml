@@ -262,4 +262,29 @@
     <string name="update_downloading">Downloading %1$s / %2$s…</string>
     <string name="update_open_github">Open on GitHub</string>
     <string name="update_download_failed">Download failed: %1$s</string>
+
+    <!-- Superpowers: Global Archive Search, EXIF/PNG Optimizer & Secure Shredder -->
+    <string name="search_inside_archives">Search inside archives</string>
+    <string name="search_inside_hint">Search files inside all archives…</string>
+    <string name="search_inside_min_chars">Type at least 2 characters to search inside archives</string>
+    <string name="search_inside_scanning">Searching inside archives…</string>
+    <string name="search_inside_results_count">%1$d matches in %2$d archives</string>
+    <string name="search_inside_in_archive">in %1$s</string>
+
+    <string name="compress_strip_exif">Strip Privacy Metadata (EXIF/GPS)</string>
+    <string name="compress_strip_exif_sub">Removes camera &amp; GPS metadata from JPG/PNG before packing (100% lossless)</string>
+    <string name="compress_optimize_png">Lossless PNG Optimizer (oxipng)</string>
+    <string name="compress_optimize_png_sub">Shrinks PNG files 15–40% losslessly before packing</string>
+    <string name="compress_shred_source">Use Secure Delete (Shred)</string>
+    <string name="compress_shred_source_sub">Overwrites original files before deleting to prevent recovery</string>
+
+    <string name="action_shred_permanently">Shred Permanently</string>
+    <string name="action_shred">Shred</string>
+    <string name="delete_dialog_title">Delete %1$d Item(s)?</string>
+    <string name="delete_dialog_message">Deleted files or folders cannot be recovered.</string>
+    <string name="delete_shred_dialog_title">Shred %1$d Item(s) Permanently?</string>
+    <string name="delete_shred_warning">Files will be securely overwritten before deletion so they cannot be recovered by any recovery tool.</string>
+    <string name="delete_shred_checkbox">Shred permanently (anti-recovery)</string>
+    <string name="shred_success_toast">%1$d item(s) permanently shredded</string>
+    <string name="shred_failed_toast">Failed to shred files</string>
 </resources>

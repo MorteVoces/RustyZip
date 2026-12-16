@@ -262,4 +262,29 @@
     <string name="update_downloading">Mengunduh %1$s / %2$s…</string>
     <string name="update_open_github">Buka di GitHub</string>
     <string name="update_download_failed">Unduhan gagal: %1$s</string>
+
+    <!-- Superpowers: Global Archive Search, EXIF/PNG Optimizer & Secure Shredder -->
+    <string name="search_inside_archives">Cari di dalam isi arsip</string>
+    <string name="search_inside_hint">Cari file di dalam semua arsip…</string>
+    <string name="search_inside_min_chars">Ketik minimal 2 karakter untuk mencari di dalam isi arsip</string>
+    <string name="search_inside_scanning">Mencari di dalam isi arsip…</string>
+    <string name="search_inside_results_count">%1$d cocok di %2$d arsip</string>
+    <string name="search_inside_in_archive">di %1$s</string>
+
+    <string name="compress_strip_exif">Hapus Metadata Privasi (EXIF/GPS)</string>
+    <string name="compress_strip_exif_sub">Hapus data kamera &amp; lokasi GPS dari JPG/PNG sebelum dikemas (100% lossless)</string>
+    <string name="compress_optimize_png">Optimasi PNG Lossless (oxipng)</string>
+    <string name="compress_optimize_png_sub">Kecilkan ukuran PNG 15–40% secara lossless sebelum dikemas</string>
+    <string name="compress_shred_source">Gunakan Hapus Permanen (Shred)</string>
+    <string name="compress_shred_source_sub">Timpa data file asli sebelum dihapus agar tidak bisa dipulihkan</string>
+
+    <string name="action_shred_permanently">Hapus Permanen (Shred)</string>
+    <string name="action_shred">Hapus Permanen</string>
+    <string name="delete_dialog_title">Hapus %1$d Item?</string>
+    <string name="delete_dialog_message">File atau folder yang dihapus tidak dapat dikembalikan.</string>
+    <string name="delete_shred_dialog_title">Hapus Permanen (Shred) %1$d Item?</string>
+    <string name="delete_shred_warning">File akan ditimpa secara permanen sebelum dihapus sehingga tidak dapat dipulihkan lagi.</string>
+    <string name="delete_shred_checkbox">Hapus permanen (Shred — anti recovery)</string>
+    <string name="shred_success_toast">%1$d item dihapus permanen (Shred)</string>
+    <string name="shred_failed_toast">Gagal menghapus permanen file</string>
 </resources>

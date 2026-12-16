@@ -1,0 +1,5 @@
+# Allow Windows GNU host tests using NDK clang.exe + llvm-ar.exe to build
+# freestanding C crates (e.g. libdeflate-sys inside oxipng) without MSYS2/MinGW sysroot headers.
+[env]
+AR_x86_64_pc_windows_gnu = "llvm-ar.exe"
+CFLAGS_x86_64_pc_windows_gnu = "-D__STDC_NO_ATOMICS__"

@@ -20,8 +20,8 @@ use crate::models::{ArchiveEntry, ArchiveInfo, CompressionMode};
 use crate::recovery;
 use crate::stream_io::{
     adaptive_buf_for_path, adaptive_buf_size, advise_sequential, archive_total_size,
-    open_sequential, temp_path_for, thermal_safe_threads, ArchiveOutputWriter, ArchiveReader,
-    ZstdStreamDecoder, ZstdStreamEncoder, IO_BUF_NORMAL,
+    open_sequential, temp_path_for, thermal_safe_threads, try_mmap_unsplit, ArchiveOutputWriter,
+    ArchiveReader, ZstdStreamDecoder, ZstdStreamEncoder, IO_BUF_NORMAL,
 };
 
 pub const CANCELLED_ERR_MARKER: &str = "RPR_CANCELLED";
@@ -271,10 +271,7 @@ pub fn list_archive(
         ArchiveFormat::Zip => list_zip(archive_path)?,
         ArchiveFormat::SevenZ => list_7z(archive_path, password)?,
         ArchiveFormat::Rar => list_rar(archive_path, password)?,
-        ArchiveFormat::Iso => {
-            let (reader, _) = ArchiveReader::open(archive_path)?;
-            iso::list_iso(reader)?
-        }
+        ArchiveFormat::Iso => iso::list_iso_path(archive_path)?,
         ArchiveFormat::Tar => {
             let (reader, _) = ArchiveReader::open(archive_path)?;
             list_tar(reader)?
@@ -315,8 +312,7 @@ pub fn list_archive(
     Ok((info, entries))
 }
 
-fn list_zip(path: &Path) -> Result<Vec<ArchiveEntry>> {
-    let (reader, _) = ArchiveReader::open(path)?;
+fn list_zip_reader<R: Read + Seek>(reader: R) -> Result<Vec<ArchiveEntry>> {
     let mut archive = ZipArchive::new(reader)?;
     let mut entries = Vec::with_capacity(archive.len());
 
@@ -338,6 +334,14 @@ fn list_zip(path: &Path) -> Result<Vec<ArchiveEntry>> {
         });
     }
     Ok(entries)
+}
+
+fn list_zip(path: &Path) -> Result<Vec<ArchiveEntry>> {
+    if let Some(mmap) = try_mmap_unsplit(path) {
+        return list_zip_reader(io::Cursor::new(&mmap[..]));
+    }
+    let (reader, _) = ArchiveReader::open(path)?;
+    list_zip_reader(reader)
 }
 
 fn list_7z(path: &Path, password: Option<&str>) -> Result<Vec<ArchiveEntry>> {
@@ -547,12 +551,12 @@ fn extract_all_inner(
         ArchiveFormat::Zip => extract_zip_all(archive_path, dest_dir, password, overwrite, progress),
         ArchiveFormat::SevenZ => extract_7z_all(archive_path, dest_dir, password, overwrite, progress),
         ArchiveFormat::Rar => extract_rar_all(archive_path, dest_dir, password, overwrite, progress),
-        ArchiveFormat::Iso => {
-            let (reader, _) = ArchiveReader::open(archive_path)?;
-            iso::extract_iso_all(reader, dest_dir, overwrite, |cur, tot, name| {
-                check_progress(&mut progress, cur, tot, name)
-            })
-        }
+        ArchiveFormat::Iso => iso::extract_iso_all_path(
+            archive_path,
+            dest_dir,
+            overwrite,
+            |cur, tot, name| check_progress(&mut progress, cur, tot, name),
+        ),
         ArchiveFormat::Tar => {
             let (reader, size) = ArchiveReader::open(archive_path)?;
             extract_tar_all(reader, dest_dir, adaptive_buf_size(size), overwrite, progress)
@@ -1503,6 +1507,62 @@ fn salvage_zip(
     Ok(salvaged)
 }
 
+fn find_zip_entry_index<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    target_norm: &str,
+    entry_path: &str,
+) -> Result<usize> {
+    for i in 0..archive.len() {
+        let raw_name = {
+            let r = archive.by_index_raw(i)?;
+            normalize_entry_path(r.name())
+        };
+        if raw_name == target_norm {
+            return Ok(i);
+        }
+    }
+    Err(anyhow!("Entri tidak ditemukan: {}", entry_path))
+}
+
+fn extract_zip_single_reader<R: Read + Seek>(
+    reader: R,
+    target_norm: &str,
+    entry_path: &str,
+    dest_dir: &Path,
+    password: Option<&str>,
+) -> Result<PathBuf> {
+    let mut archive = ZipArchive::new(reader)?;
+    let idx = find_zip_entry_index(&mut archive, target_norm, entry_path)?;
+    let mut entry = match password {
+        Some(pw) if !pw.is_empty() => archive
+            .by_index_decrypt(idx, pw.as_bytes())
+            .map_err(|e| anyhow!("Password salah atau gagal dekripsi: {}", e))?,
+        _ => archive.by_index(idx)?,
+    };
+    let out_path = safe_join(dest_dir, target_norm)?;
+    let buf_sz = adaptive_buf_size(entry.size());
+    atomic_extract_stream(&mut entry, &out_path, buf_sz, true, None)?;
+    Ok(out_path)
+}
+
+fn read_zip_entry_text_reader<R: Read + Seek>(
+    reader: R,
+    target_norm: &str,
+    entry_path: &str,
+    password: Option<&str>,
+    cap: usize,
+) -> Result<(Vec<u8>, bool)> {
+    let mut archive = ZipArchive::new(reader)?;
+    let idx = find_zip_entry_index(&mut archive, target_norm, entry_path)?;
+    let entry = match password {
+        Some(pw) if !pw.is_empty() => archive
+            .by_index_decrypt(idx, pw.as_bytes())
+            .map_err(|e| anyhow!("Password salah atau gagal dekripsi: {}", e))?,
+        _ => archive.by_index(idx)?,
+    };
+    read_bytes_limited(entry, cap)
+}
+
 /// Extract a single entry from an archive to `dest_dir` (for instant "Open With").
 pub fn extract_single_entry(
     archive_path: &Path,
@@ -1517,27 +1577,17 @@ pub fn extract_single_entry(
 
     match format {
         ArchiveFormat::Zip => {
-            let (reader, _) = ArchiveReader::open(archive_path)?;
-            let mut archive = ZipArchive::new(reader)?;
-            for i in 0..archive.len() {
-                let raw_name = {
-                    let r = archive.by_index_raw(i)?;
-                    normalize_entry_path(r.name())
-                };
-                if raw_name == target_norm {
-                    let mut entry = match password {
-                        Some(pw) if !pw.is_empty() => archive
-                            .by_index_decrypt(i, pw.as_bytes())
-                            .map_err(|e| anyhow!("Password salah atau gagal dekripsi: {}", e))?,
-                        _ => archive.by_index(i)?,
-                    };
-                    let out_path = safe_join(dest_dir, &target_norm)?;
-                    let buf_sz = adaptive_buf_size(entry.size());
-                    atomic_extract_stream(&mut entry, &out_path, buf_sz, true, None)?;
-                    return Ok(out_path);
-                }
+            if let Some(mmap) = try_mmap_unsplit(archive_path) {
+                return extract_zip_single_reader(
+                    io::Cursor::new(&mmap[..]),
+                    &target_norm,
+                    entry_path,
+                    dest_dir,
+                    password,
+                );
             }
-            Err(anyhow!("Entri tidak ditemukan: {}", entry_path))
+            let (reader, _) = ArchiveReader::open(archive_path)?;
+            extract_zip_single_reader(reader, &target_norm, entry_path, dest_dir, password)
         }
         ArchiveFormat::SevenZ => {
             let pw = match password {
@@ -1607,10 +1657,7 @@ pub fn extract_single_entry(
         }
         #[cfg(not(feature = "rar"))]
         ArchiveFormat::Rar => Err(anyhow!("Fitur RAR tidak aktif pada build ini")),
-        ArchiveFormat::Iso => {
-            let (reader, _) = ArchiveReader::open(archive_path)?;
-            iso::extract_iso_entry(reader, &target_norm, dest_dir)
-        }
+        ArchiveFormat::Iso => iso::extract_iso_entry_path(archive_path, &target_norm, dest_dir),
         ArchiveFormat::Tar => {
             let (reader, _) = ArchiveReader::open(archive_path)?;
             extract_tar_single(reader, &target_norm, dest_dir)
@@ -1678,26 +1725,18 @@ pub fn read_entry_text(
 
     let (bytes, truncated): (Vec<u8>, bool) = match format {
         ArchiveFormat::Zip => {
-            let (reader, _) = ArchiveReader::open(archive_path)?;
-            let mut archive = ZipArchive::new(reader)?;
-            let mut result: Option<(Vec<u8>, bool)> = None;
-            for i in 0..archive.len() {
-                let raw_name = {
-                    let r = archive.by_index_raw(i)?;
-                    normalize_entry_path(r.name())
-                };
-                if raw_name == target_norm {
-                    let entry = match password {
-                        Some(pw) if !pw.is_empty() => archive
-                            .by_index_decrypt(i, pw.as_bytes())
-                            .map_err(|e| anyhow!("Password salah atau gagal dekripsi: {}", e))?,
-                        _ => archive.by_index(i)?,
-                    };
-                    result = Some(read_bytes_limited(entry, cap)?);
-                    break;
-                }
+            if let Some(mmap) = try_mmap_unsplit(archive_path) {
+                read_zip_entry_text_reader(
+                    io::Cursor::new(&mmap[..]),
+                    &target_norm,
+                    entry_path,
+                    password,
+                    cap,
+                )?
+            } else {
+                let (reader, _) = ArchiveReader::open(archive_path)?;
+                read_zip_entry_text_reader(reader, &target_norm, entry_path, password, cap)?
             }
-            result.ok_or_else(|| anyhow!("Entri tidak ditemukan: {}", entry_path))?
         }
         ArchiveFormat::SevenZ => {
             let pw = match password {
@@ -1726,10 +1765,7 @@ pub fn read_entry_text(
         ArchiveFormat::Rar => read_rar_entry_limited(archive_path, &target_norm, password, cap)?,
         #[cfg(not(feature = "rar"))]
         ArchiveFormat::Rar => anyhow::bail!("Fitur RAR tidak aktif pada build ini"),
-        ArchiveFormat::Iso => {
-            let (reader, _) = ArchiveReader::open(archive_path)?;
-            iso::read_iso_entry_bytes(reader, &target_norm, cap)?
-        }
+        ArchiveFormat::Iso => iso::read_iso_entry_bytes_path(archive_path, &target_norm, cap)?,
         ArchiveFormat::Tar => {
             let (reader, _) = ArchiveReader::open(archive_path)?;
             read_tar_entry_limited(reader, &target_norm, cap)?
@@ -2327,10 +2363,7 @@ pub fn test_archive(archive_path: &Path, password: Option<&str>) -> Result<usize
         }
         #[cfg(not(feature = "rar"))]
         ArchiveFormat::Rar => Err(anyhow!("Fitur RAR tidak aktif pada build ini")),
-        ArchiveFormat::Iso => {
-            let (reader, _) = ArchiveReader::open(archive_path)?;
-            iso::test_iso(reader)
-        }
+        ArchiveFormat::Iso => iso::test_iso_path(archive_path),
         ArchiveFormat::Zst => {
             let (reader, size) = ArchiveReader::open(archive_path)?;
             let mut dec = ZstdStreamDecoder::new(reader);

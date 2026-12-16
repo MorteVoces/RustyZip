@@ -329,6 +329,7 @@ class MainActivity : FragmentActivity() {
         var pendingMoveFiles by remember { mutableStateOf<List<File>?>(null) }
         var pendingCopyFiles by remember { mutableStateOf<List<File>?>(null) }
         var pendingDeleteFiles by remember { mutableStateOf<List<File>?>(null) }
+        var pendingDeleteInitialShred by remember { mutableStateOf(false) }
         var pendingRenameFile by remember { mutableStateOf<File?>(null) }
         var pendingDetailsFile by remember { mutableStateOf<File?>(null) }
         var pendingNewFolderParent by remember { mutableStateOf<File?>(null) }
@@ -638,7 +639,14 @@ class MainActivity : FragmentActivity() {
                                     onShareSelected = { files -> shareFilesWithToast(files, expandSplit = false) },
                                     onRenameFile = { pendingRenameFile = it },
                                     onDetailsFile = { pendingDetailsFile = it },
-                                    onDeleteSelected = { pendingDeleteFiles = it },
+                                    onDeleteSelected = {
+                                        pendingDeleteInitialShred = false
+                                        pendingDeleteFiles = it
+                                    },
+                                    onShredSelected = {
+                                        pendingDeleteInitialShred = true
+                                        pendingDeleteFiles = it
+                                    },
                                     onNewFolder = { pendingNewFolderParent = it }
                                 )
                             }
@@ -849,16 +857,35 @@ class MainActivity : FragmentActivity() {
             )
         }
 
-        // Delete confirmation
+        // Delete / Shred confirmation
         pendingDeleteFiles?.let { files ->
             ConfirmDeleteDialog(
                 itemCount = files.size,
-                onDismiss = { pendingDeleteFiles = null },
-                onConfirm = {
+                showShredOption = true,
+                initialShred = pendingDeleteInitialShred,
+                onDismiss = {
                     pendingDeleteFiles = null
+                    pendingDeleteInitialShred = false
+                },
+                onConfirmWithShred = { shred ->
+                    pendingDeleteFiles = null
+                    pendingDeleteInitialShred = false
                     scope.launch {
-                        val deleted = StorageModule.deleteFiles(files)
-                        Toast.makeText(this@MainActivity, "$deleted item dihapus", Toast.LENGTH_SHORT).show()
+                        val paths = files.map { it.absolutePath }
+                        if (shred) {
+                            val res = JniArchiveEngine.shredFiles(paths)
+                            StorageModule.scanMediaFiles(this@MainActivity, paths)
+                            val msg = if (res.ok || res.shreddedCount > 0) {
+                                getString(R.string.shred_success_toast, res.shreddedCount)
+                            } else {
+                                res.error ?: getString(R.string.shred_failed_toast)
+                            }
+                            Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                        } else {
+                            val deleted = StorageModule.deleteFiles(files)
+                            StorageModule.scanMediaFiles(this@MainActivity, paths)
+                            Toast.makeText(this@MainActivity, "$deleted item dihapus", Toast.LENGTH_SHORT).show()
+                        }
                         refreshAll()
                     }
                 }
@@ -931,7 +958,10 @@ class MainActivity : FragmentActivity() {
                             autoSubfolderOnSplit = cfg.autoSubfolderOnSplit,
                             recoveryPercent = cfg.recoveryPercent,
                             autoVerify = cfg.autoVerify,
-                            deleteSourceAfterVerified = cfg.deleteSourceAfterVerified
+                            deleteSourceAfterVerified = cfg.deleteSourceAfterVerified,
+                            stripExifMetadata = cfg.stripExifMetadata,
+                            optimizePngLossless = cfg.optimizePngLossless,
+                            shredSourceAfterVerified = cfg.shredSourceAfterVerified
                         )
                         if (batchRes.cancelled) {
                             AppArchiveJobRunner.clearState()
@@ -989,7 +1019,10 @@ class MainActivity : FragmentActivity() {
                             splitSizeBytes = cfg.splitSizeBytes,
                             recoveryPercent = cfg.recoveryPercent,
                             autoVerify = cfg.autoVerify,
-                            deleteSourceAfterVerified = cfg.deleteSourceAfterVerified
+                            deleteSourceAfterVerified = cfg.deleteSourceAfterVerified,
+                            stripExifMetadata = cfg.stripExifMetadata,
+                            optimizePngLossless = cfg.optimizePngLossless,
+                            shredSourceAfterVerified = cfg.shredSourceAfterVerified
                         )
                         when {
                             res.ok -> refreshAll()
@@ -1043,7 +1076,10 @@ class MainActivity : FragmentActivity() {
                             splitSizeBytes = cfg.splitSizeBytes,
                             recoveryPercent = cfg.recoveryPercent,
                             autoVerify = cfg.autoVerify,
-                            deleteSourceAfterVerified = cfg.deleteSourceAfterVerified
+                            deleteSourceAfterVerified = cfg.deleteSourceAfterVerified,
+                            stripExifMetadata = cfg.stripExifMetadata,
+                            optimizePngLossless = cfg.optimizePngLossless,
+                            shredSourceAfterVerified = cfg.shredSourceAfterVerified
                         )
                         stageDir?.deleteRecursively()
                         when {

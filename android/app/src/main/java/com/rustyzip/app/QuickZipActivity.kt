@@ -314,7 +314,10 @@ class QuickZipActivity : FragmentActivity() {
                                         splitSizeBytes = cfg.splitSizeBytes,
                                         recoveryPercent = cfg.recoveryPercent,
                                         autoVerify = cfg.autoVerify,
-                                        deleteSourceAfterVerified = cfg.deleteSourceAfterVerified
+                                        deleteSourceAfterVerified = cfg.deleteSourceAfterVerified,
+                                        stripExifMetadata = cfg.stripExifMetadata,
+                                        optimizePngLossless = cfg.optimizePngLossless,
+                                        shredSourceAfterVerified = cfg.shredSourceAfterVerified
                                     )
                                     stageDir?.deleteRecursively()
                                     AppArchiveJobRunner.clearState()

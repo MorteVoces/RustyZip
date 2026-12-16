@@ -9,7 +9,10 @@ use rpr_core::archive::{
     hash_file_fast, list_archive, modify_zip, read_entry_text, test_archive, CANCELLED_ERR_MARKER,
 };
 use rpr_core::format::ArchiveFormat;
+use rpr_core::media_opt::optimize_and_strip_media;
 use rpr_core::models::CompressionMode;
+use rpr_core::search::search_in_archives;
+use rpr_core::shred::shred_paths;
 use sha2::{Digest, Sha256};
 
 struct TempWorkspace(PathBuf);
@@ -299,6 +302,11 @@ fn scenario_4_large_1gb_streaming_sha256_and_cancel_cleanup() {
     assert!(out_size >= one_gb as u64);
 
     let out_dir = ws.path().join("out_1gb");
+    let t_list = Instant::now();
+    let (mmap_info, _) = list_archive(&zip_path, None).expect("mmap list 1GB");
+    let list_ms = t_list.elapsed().as_millis();
+    assert_eq!(mmap_info.file_count, 1);
+
     let t1 = Instant::now();
     let extracted = extract_all(&zip_path, &out_dir, None, None).expect("extract 1GB");
     let ext_sec = t1.elapsed().as_secs_f64();
@@ -306,9 +314,10 @@ fn scenario_4_large_1gb_streaming_sha256_and_cancel_cleanup() {
     assert_eq!(sha256_file(&out_dir.join("movie_1gb.mp4")), h_orig);
 
     println!(
-        "[Scenario 4 1GB Full] compress={:.2}s ({:.1} MB/s) | extract={:.2}s ({:.1} MB/s) | Cancel & Atomic OK | SHA-256 OK",
+        "[Scenario 4 1GB Full] compress={:.2}s ({:.1} MB/s) | mmap_list={}ms | extract={:.2}s ({:.1} MB/s) | Cancel & Atomic OK | SHA-256 OK",
         comp_sec,
         1024.0 / comp_sec.max(0.001),
+        list_ms,
         ext_sec,
         1024.0 / ext_sec.max(0.001),
     );
@@ -830,4 +839,292 @@ fn build_minimal_iso(path: &Path, iso_name: &str, content: &[u8]) {
     // Sector 19: File payload
     img[19 * 2048..19 * 2048 + content.len()].copy_from_slice(content);
     fs::write(path, &img).unwrap();
+}
+
+fn push_jpeg_segment(buf: &mut Vec<u8>, marker: u8, payload: &[u8]) {
+    buf.push(0xFF);
+    buf.push(marker);
+    let len = (payload.len() + 2) as u16;
+    buf.extend_from_slice(&len.to_be_bytes());
+    buf.extend_from_slice(payload);
+}
+
+fn push_png_chunk(buf: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
+    buf.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    buf.extend_from_slice(chunk_type);
+    buf.extend_from_slice(data);
+    let mut hasher = crc32fast::Hasher::new();
+    hasher.update(chunk_type);
+    hasher.update(data);
+    buf.extend_from_slice(&hasher.finalize().to_be_bytes());
+}
+
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+#[test]
+fn scenario_11_global_parallel_archive_search() {
+    let ws = TempWorkspace::new("parallel_search");
+
+    // Archive 1: ZIP with nested invoice
+    let src_zip = ws.path().join("src_zip");
+    let inv_zip = src_zip.join("nested/invoices/Invoice_2026_March.pdf");
+    let doc_zip = src_zip.join("docs/readme.md");
+    write_compressible_file(&inv_zip, 8 * 1024);
+    write_compressible_file(&doc_zip, 4 * 1024);
+    let arc_zip = ws.path().join("alpha.zip");
+    compress_files(&[src_zip], &arc_zip, "zip", CompressionMode::FastSmart, None, None)
+        .expect("create alpha.zip");
+
+    // Archive 2: 7Z with nested invoice
+    let src_7z = ws.path().join("src_7z");
+    let inv_7z = src_7z.join("photos/vacation/INVOICE_scan.png");
+    let code_7z = src_7z.join("src/main.rs");
+    write_compressible_file(&inv_7z, 6 * 1024);
+    write_compressible_file(&code_7z, 4 * 1024);
+    let arc_7z = ws.path().join("beta.7z");
+    compress_files(&[src_7z], &arc_7z, "7z", CompressionMode::Balanced, None, None)
+        .expect("create beta.7z");
+
+    // Archive 3: TAR.ZST with nested invoice
+    let src_zst = ws.path().join("src_zst");
+    let inv_zst = src_zst.join("backups/2026/invoice_archive.json");
+    let log_zst = src_zst.join("logs/app.log");
+    write_compressible_file(&inv_zst, 12 * 1024);
+    write_compressible_file(&log_zst, 4 * 1024);
+    let arc_zst = ws.path().join("gamma.tar.zst");
+    compress_files(&[src_zst], &arc_zst, "tar.zst", CompressionMode::Balanced, None, None)
+        .expect("create gamma.tar.zst");
+
+    // Corrupt ZIP + missing path to verify graceful skipping
+    let corrupt_zip = ws.path().join("corrupt.zip");
+    fs::write(&corrupt_zip, b"NOT_A_VALID_ZIP_HEADER_12345").unwrap();
+    let missing_arc = ws.path().join("does_not_exist.zip");
+
+    let all_archives = vec![
+        arc_zip.clone(),
+        arc_7z.clone(),
+        arc_zst.clone(),
+        corrupt_zip,
+        missing_arc,
+    ];
+
+    let t0 = Instant::now();
+    let (matches, scanned) = search_in_archives(&all_archives, "iNvOiCe", 200);
+    let search_ms = t0.elapsed().as_millis();
+
+    assert_eq!(scanned, 3, "Expected 3 valid archives scanned, skipping corrupt/missing");
+    let file_matches: Vec<_> = matches.iter().filter(|m| !m.is_dir).collect();
+    assert_eq!(
+        file_matches.len(),
+        3,
+        "Expected 3 invoice file matches across zip/7z/tar.zst, got {:?}",
+        matches
+    );
+    assert!(
+        matches.iter().any(|m| m.is_dir && m.entry_name == "invoices"),
+        "Expected directory match for nested/invoices/, got {:?}",
+        matches
+    );
+
+    let archive_names: Vec<&str> = file_matches.iter().map(|m| m.archive_name.as_str()).collect();
+    assert!(archive_names.contains(&"alpha.zip"));
+    assert!(archive_names.contains(&"beta.7z"));
+    assert!(archive_names.contains(&"gamma.tar.zst"));
+    assert!(file_matches.iter().any(|m| m.entry_name == "Invoice_2026_March.pdf" && m.size == 8 * 1024));
+    assert!(file_matches.iter().any(|m| m.entry_name == "INVOICE_scan.png" && m.size == 6 * 1024));
+    assert!(file_matches.iter().any(|m| m.entry_name == "invoice_archive.json" && m.size == 12 * 1024));
+
+    // Verify max_results cap stops collection accurately
+    let (capped, _) = search_in_archives(&all_archives, "iNvOiCe", 2);
+    assert_eq!(capped.len(), 2);
+
+    // Verify folder-segment match
+    let (folder_matches, _) = search_in_archives(&all_archives, "VACATION", 50);
+    assert!(folder_matches
+        .iter()
+        .any(|m| !m.is_dir && m.entry_path == "src_7z/photos/vacation/INVOICE_scan.png"));
+
+    println!(
+        "[Scenario 11 Parallel Search] scanned={} archives (corrupt skipped) | matches={} | time={}ms | OK",
+        scanned,
+        matches.len(),
+        search_ms
+    );
+}
+
+#[test]
+fn scenario_12_lossless_media_privacy_strip_and_oxipng() {
+    let ws = TempWorkspace::new("media_opt");
+
+    // 12a. Synthetic valid JPEG with APP0 (JFIF), APP1 (EXIF/GPS), APP13 (IPTC), COM, DQT, SOF0, DHT, SOS + entropy data + EOI
+    let mut jpg = Vec::new();
+    jpg.extend_from_slice(&[0xFF, 0xD8]); // SOI
+    push_jpeg_segment(&mut jpg, 0xE0, b"JFIF\0\x01\x01\x00\x00\x01\x00\x01\x00\x00"); // APP0
+    push_jpeg_segment(
+        &mut jpg,
+        0xE1,
+        b"Exif\0\0GPS_LAT=37.7749_LON=-122.4194_DEVICE_SERIAL_998877",
+    ); // APP1
+    push_jpeg_segment(&mut jpg, 0xED, b"Photoshop 3.0\0IPTC_AUTHOR_SECRET"); // APP13
+    push_jpeg_segment(&mut jpg, 0xFE, b"Sensitive camera comment"); // COM
+    let dqt_payload = [0x00u8; 65];
+    push_jpeg_segment(&mut jpg, 0xDB, &dqt_payload); // DQT
+    let sof0_payload = [8, 0, 16, 0, 16, 1, 1, 0x11, 0];
+    push_jpeg_segment(&mut jpg, 0xC0, &sof0_payload); // SOF0
+    let dht_payload = [0x00, 0x01, 0x00, 0x00, 0x00, 0x00];
+    push_jpeg_segment(&mut jpg, 0xC4, &dht_payload); // DHT
+    let sos_header = [1, 1, 0x00, 0, 63, 0];
+    push_jpeg_segment(&mut jpg, 0xDA, &sos_header); // SOS
+    // Raw entropy-coded scan stream including 0xFF 0x00 byte stuffing and 0xFF 0xD0 restart marker
+    let entropy_stream: Vec<u8> = vec![
+        0x12, 0x34, 0xFF, 0x00, 0x56, 0x78, 0xFF, 0xD0, 0x9A, 0xBC, 0xFF, 0x00, 0xDE, 0xF0,
+    ];
+    jpg.extend_from_slice(&entropy_stream);
+    jpg.extend_from_slice(&[0xFF, 0xD9]); // EOI
+
+    let jpg_in = ws.path().join("camera_gps.jpg");
+    let jpg_out = ws.path().join("camera_clean.jpg");
+    fs::write(&jpg_in, &jpg).unwrap();
+
+    let (jpg_orig, jpg_stripped_sz, jpg_mod) =
+        optimize_and_strip_media(&jpg_in, &jpg_out, true, false).expect("strip jpeg exif");
+    assert!(jpg_mod);
+    assert!(jpg_stripped_sz < jpg_orig);
+
+    let clean_jpg = fs::read(&jpg_out).unwrap();
+    assert!(clean_jpg.starts_with(&[0xFF, 0xD8]), "JPEG SOI must be intact");
+    assert!(clean_jpg.ends_with(&[0xFF, 0xD9]), "JPEG EOI must be intact");
+    assert!(contains_subslice(&clean_jpg, b"JFIF"), "APP0 JFIF must remain untouched");
+    assert!(contains_subslice(&clean_jpg, &entropy_stream), "Entropy scan data must be 100% bit-for-bit untouched");
+    assert!(!contains_subslice(&clean_jpg, b"GPS_LAT"), "APP1 EXIF/GPS must be stripped");
+    assert!(!contains_subslice(&clean_jpg, b"IPTC_AUTHOR_SECRET"), "APP13 IPTC must be stripped");
+    assert!(!contains_subslice(&clean_jpg, b"Sensitive camera comment"), "COM comment must be stripped");
+    assert!(!contains_subslice(&clean_jpg, &[0xFF, 0xE1]), "APP1 marker must be removed");
+    assert!(!contains_subslice(&clean_jpg, &[0xFF, 0xED]), "APP13 marker must be removed");
+    assert!(!contains_subslice(&clean_jpg, &[0xFF, 0xFE]), "COM marker must be removed");
+
+    // Re-running on already clean JPEG reports modified=false
+    let (_, _, jpg_mod_again) =
+        optimize_and_strip_media(&jpg_out, &jpg_out, true, false).expect("re-strip clean jpeg");
+    assert!(!jpg_mod_again);
+
+    // 12b. Valid 64x64 RGB PNG with uncompressed zlib IDAT + eXIf + tEXt + iTXt + sRGB
+    let width = 64u32;
+    let height = 64u32;
+    let mut raw_scanlines = Vec::with_capacity((1 + width as usize * 3) * height as usize);
+    for y in 0..height {
+        raw_scanlines.push(0u8); // filter None
+        for x in 0..width {
+            raw_scanlines.push(((x * 4) & 0xFF) as u8);
+            raw_scanlines.push(((y * 4) & 0xFF) as u8);
+            raw_scanlines.push(128);
+        }
+    }
+    let mut zlib_enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::none());
+    zlib_enc.write_all(&raw_scanlines).unwrap();
+    let idat_data = zlib_enc.finish().unwrap();
+
+    let mut png = Vec::new();
+    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]); // 8-bit RGB, non-interlaced
+    push_png_chunk(&mut png, b"IHDR", &ihdr);
+    push_png_chunk(&mut png, b"sRGB", &[0]);
+    push_png_chunk(&mut png, b"eXIf", b"II*\0GPS_SECRET_PNG_EXIF");
+    push_png_chunk(&mut png, b"tEXt", b"Author\0ConfidentialUser");
+    push_png_chunk(&mut png, b"iTXt", b"Comment\0\0\0\0PrivateNotes");
+    push_png_chunk(&mut png, b"IDAT", &idat_data);
+    push_png_chunk(&mut png, b"IEND", &[]);
+
+    let png_in = ws.path().join("raw_photo.png");
+    let png_stripped = ws.path().join("stripped_only.png");
+    let png_opt = ws.path().join("optimized.png");
+    fs::write(&png_in, &png).unwrap();
+
+    // Pure-Rust chunk strip without oxipng recompression
+    let (p_orig, p_strip_sz, p_strip_mod) =
+        optimize_and_strip_media(&png_in, &png_stripped, true, false).expect("pure-rust strip png");
+    assert!(p_strip_mod);
+    assert!(p_strip_sz < p_orig);
+    let stripped_bytes = fs::read(&png_stripped).unwrap();
+    assert!(stripped_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert!(contains_subslice(&stripped_bytes, b"sRGB"));
+    assert!(!contains_subslice(&stripped_bytes, b"eXIf"));
+    assert!(!contains_subslice(&stripped_bytes, b"tEXt"));
+    assert!(!contains_subslice(&stripped_bytes, b"iTXt"));
+
+    // Oxipng preset-2 lossless optimization + Safe strip
+    let t_png = Instant::now();
+    let (_, p_opt_sz, p_opt_mod) =
+        optimize_and_strip_media(&png_in, &png_opt, true, true).expect("oxipng optimize");
+    let png_ms = t_png.elapsed().as_millis();
+    assert!(p_opt_mod);
+    assert!(p_opt_sz < p_strip_sz, "oxipng should shrink uncompressed IDAT ({} < {})", p_opt_sz, p_strip_sz);
+    let opt_bytes = fs::read(&png_opt).unwrap();
+    assert!(opt_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert!(contains_subslice(&opt_bytes, b"IHDR"));
+    assert!(contains_subslice(&opt_bytes, b"IEND"));
+    assert!(!contains_subslice(&opt_bytes, b"GPS_SECRET_PNG_EXIF"));
+    assert!(!contains_subslice(&opt_bytes, b"ConfidentialUser"));
+
+    println!(
+        "[Scenario 12 Media Opt] JPEG {}B -> {}B (EXIF/GPS/IPTC/COM stripped) | PNG {}B -> strip={}B -> oxipng={}B in {}ms | OK",
+        jpg_orig, jpg_stripped_sz, p_orig, p_strip_sz, p_opt_sz, png_ms
+    );
+}
+
+#[test]
+fn scenario_13_secure_file_shredder() {
+    let ws = TempWorkspace::new("secure_shred");
+
+    // Multi-chunk file (> 2 * 256 KB) + nested directories + empty file
+    let big_secret = ws.path().join("secret_master.key");
+    write_incompressible_file(&big_secret, 650 * 1024, 1337);
+
+    let vault = ws.path().join("vault");
+    let sub1 = vault.join("layer1/layer2/key_a.dat");
+    let sub2 = vault.join("layer1/key_b.bin");
+    let empty_f = vault.join("layer1/layer2/empty.txt");
+    write_compressible_file(&sub1, 128 * 1024);
+    write_incompressible_file(&sub2, 300 * 1024, 4242);
+    fs::write(&empty_f, b"").unwrap();
+
+    assert!(big_secret.exists());
+    assert!(sub1.exists());
+    assert!(sub2.exists());
+    assert!(empty_f.exists());
+
+    let t0 = Instant::now();
+    let (shredded, failed) = shred_paths(&[big_secret.clone(), vault.clone()]);
+    let shred_ms = t0.elapsed().as_millis();
+
+    assert_eq!(failed, 0, "Expected 0 shred failures");
+    assert_eq!(shredded, 4, "Expected 4 files shredded");
+    assert!(!big_secret.exists(), "Target file must be permanently removed");
+    assert!(!vault.exists(), "Nested directory must be removed");
+
+    // Ensure no leftover .rprshred_* temporary names remain
+    let leftovers: Vec<_> = fs::read_dir(ws.path())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .collect();
+    assert!(leftovers.is_empty(), "No temp files should remain after shredding: {:?}", leftovers);
+
+    // Partial failure test: 1 valid file + 1 missing path
+    let extra = ws.path().join("extra.tmp");
+    fs::write(&extra, b"ephemeral secret").unwrap();
+    let missing = ws.path().join("nonexistent.dat");
+    let (s2, f2) = shred_paths(&[extra.clone(), missing]);
+    assert_eq!(s2, 1);
+    assert_eq!(f2, 1);
+    assert!(!extra.exists());
+
+    println!(
+        "[Scenario 13 Secure Shredder] shredded={} files + nested dirs in {}ms | partial error count OK",
+        shredded, shred_ms
+    );
 }

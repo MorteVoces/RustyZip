@@ -1,8 +1,11 @@
 pub mod archive;
 pub mod format;
 pub mod iso;
+pub mod media_opt;
 pub mod models;
 pub mod recovery;
+pub mod search;
+pub mod shred;
 pub mod stream_io;
 
 use std::collections::HashMap;
@@ -17,7 +20,8 @@ use jni::JNIEnv;
 use crate::archive::CANCELLED_ERR_MARKER;
 use crate::models::{
     CompressProResponse, CompressResponse, CompressionMode, ExtractProResponse, ExtractResponse,
-    HashFileResponse, ListResponse, ModifyZipResponse, ReadEntryTextResponse, TestResponse,
+    HashFileResponse, ListResponse, ModifyZipResponse, OptimizeMediaResponse,
+    ReadEntryTextResponse, SearchInArchivesResponse, ShredFilesResponse, TestResponse,
 };
 
 fn jstring_to_string(env: &mut JNIEnv, s: &JString) -> Option<String> {
@@ -835,6 +839,177 @@ pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeHashFile(
             hash: None,
             size: None,
             error: Some("Terjadi kesalahan internal saat menghitung hash file".to_string()),
+        },
+    };
+
+    to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeSearchInArchives(
+    mut env: JNIEnv,
+    _class: JClass,
+    archive_paths_json: JString,
+    query: JString,
+    max_results: jint,
+) -> jstring {
+    let paths_raw = jstring_to_string(&mut env, &archive_paths_json).unwrap_or_default();
+    let query_str = jstring_to_string(&mut env, &query).unwrap_or_default();
+    let limit = if max_results <= 0 {
+        200
+    } else {
+        max_results as usize
+    };
+
+    let path_strings: Vec<String> = match serde_json::from_str(&paths_raw) {
+        Ok(v) => v,
+        Err(e) => {
+            let resp = SearchInArchivesResponse {
+                ok: false,
+                matches: Vec::new(),
+                scanned_archives: 0,
+                error: Some(format!("Daftar path arsip tidak valid: {}", e)),
+            };
+            return to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default());
+        }
+    };
+    let archive_paths: Vec<PathBuf> = path_strings.into_iter().map(PathBuf::from).collect();
+
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        search::search_in_archives(&archive_paths, &query_str, limit)
+    }));
+
+    let resp = match result {
+        Ok((matches, scanned_archives)) => SearchInArchivesResponse {
+            ok: true,
+            matches,
+            scanned_archives,
+            error: None,
+        },
+        Err(_) => SearchInArchivesResponse {
+            ok: false,
+            matches: Vec::new(),
+            scanned_archives: 0,
+            error: Some("Terjadi kesalahan internal saat mencari di dalam arsip".to_string()),
+        },
+    };
+
+    to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeShredFiles(
+    mut env: JNIEnv,
+    _class: JClass,
+    paths_json: JString,
+) -> jstring {
+    let paths_raw = jstring_to_string(&mut env, &paths_json).unwrap_or_default();
+    let path_strings: Vec<String> = match serde_json::from_str(&paths_raw) {
+        Ok(v) => v,
+        Err(e) => {
+            let resp = ShredFilesResponse {
+                ok: false,
+                shredded_count: 0,
+                failed_count: 0,
+                error: Some(format!("Daftar path file tidak valid: {}", e)),
+            };
+            return to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default());
+        }
+    };
+    let paths: Vec<PathBuf> = path_strings.into_iter().map(PathBuf::from).collect();
+
+    let result = panic::catch_unwind(AssertUnwindSafe(|| shred::shred_paths(&paths)));
+
+    let resp = match result {
+        Ok((shredded_count, failed_count)) => ShredFilesResponse {
+            ok: failed_count == 0,
+            shredded_count,
+            failed_count,
+            error: if failed_count > 0 {
+                Some(format!("{} item gagal dihancurkan secara aman", failed_count))
+            } else {
+                None
+            },
+        },
+        Err(_) => ShredFilesResponse {
+            ok: false,
+            shredded_count: 0,
+            failed_count: 0,
+            error: Some("Terjadi kesalahan internal saat menghancurkan file".to_string()),
+        },
+    };
+
+    to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeOptimizeAndStripMedia(
+    mut env: JNIEnv,
+    _class: JClass,
+    input_path: JString,
+    output_path: JString,
+    strip_exif: jboolean,
+    optimize_png: jboolean,
+) -> jstring {
+    let in_str = match jstring_to_string(&mut env, &input_path) {
+        Some(s) if !s.is_empty() => s,
+        _ => {
+            let resp = OptimizeMediaResponse {
+                ok: false,
+                original_size: 0,
+                optimized_size: 0,
+                modified: false,
+                error: Some("Path file media input kosong".to_string()),
+            };
+            return to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default());
+        }
+    };
+    let out_str = match jstring_to_string(&mut env, &output_path) {
+        Some(s) if !s.is_empty() => s,
+        _ => {
+            let resp = OptimizeMediaResponse {
+                ok: false,
+                original_size: 0,
+                optimized_size: 0,
+                modified: false,
+                error: Some("Path file media output kosong".to_string()),
+            };
+            return to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default());
+        }
+    };
+    let do_strip = strip_exif != 0;
+    let do_optimize_png = optimize_png != 0;
+
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        media_opt::optimize_and_strip_media(
+            Path::new(&in_str),
+            Path::new(&out_str),
+            do_strip,
+            do_optimize_png,
+        )
+    }));
+
+    let resp = match result {
+        Ok(Ok((original_size, optimized_size, modified))) => OptimizeMediaResponse {
+            ok: true,
+            original_size,
+            optimized_size,
+            modified,
+            error: None,
+        },
+        Ok(Err(e)) => OptimizeMediaResponse {
+            ok: false,
+            original_size: 0,
+            optimized_size: 0,
+            modified: false,
+            error: Some(e.to_string()),
+        },
+        Err(_) => OptimizeMediaResponse {
+            ok: false,
+            original_size: 0,
+            optimized_size: 0,
+            modified: false,
+            error: Some("Terjadi kesalahan internal saat mengoptimasi media".to_string()),
         },
     };
 

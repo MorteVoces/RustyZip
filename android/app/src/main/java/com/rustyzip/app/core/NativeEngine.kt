@@ -92,6 +92,37 @@ data class HashFileResult(
     val error: String? = null
 )
 
+data class ArchiveSearchMatch(
+    val archivePath: String,
+    val archiveName: String,
+    val entryPath: String,
+    val entryName: String,
+    val size: Long,
+    val isDir: Boolean
+)
+
+data class ArchiveSearchResult(
+    val ok: Boolean,
+    val matches: List<ArchiveSearchMatch> = emptyList(),
+    val scannedArchives: Int = 0,
+    val error: String? = null
+)
+
+data class ShredResult(
+    val ok: Boolean,
+    val shreddedCount: Int = 0,
+    val failedCount: Int = 0,
+    val error: String? = null
+)
+
+data class MediaOptResult(
+    val ok: Boolean,
+    val originalSize: Long = 0L,
+    val optimizedSize: Long = 0L,
+    val modified: Boolean = false,
+    val error: String? = null
+)
+
 /**
  * Low-level JNI bridge to Rust `librpr_core.so`.
  * Prefer using the [ArchiveEngine] interface ([JniArchiveEngine]) in app code.
@@ -161,6 +192,21 @@ object NativeEngine {
     ): String
 
     private external fun nativeHashFile(filePath: String): String
+
+    private external fun nativeSearchInArchives(
+        archivePathsJson: String,
+        query: String,
+        maxResults: Int
+    ): String
+
+    private external fun nativeShredFiles(pathsJson: String): String
+
+    private external fun nativeOptimizeAndStripMedia(
+        inputPath: String,
+        outputPath: String,
+        stripExif: Boolean,
+        optimizePng: Boolean
+    ): String
 
     suspend fun listArchive(archivePath: String, password: String? = null): ListResult =
         withContext(Dispatchers.IO) {
@@ -477,6 +523,88 @@ object NativeEngine {
             )
         }.getOrElse {
             HashFileResult(ok = false, error = it.message ?: "Gagal menghitung hash file")
+        }
+    }
+
+    suspend fun searchInArchives(
+        archivePaths: List<String>,
+        query: String,
+        maxResults: Int = 200
+    ): ArchiveSearchResult = withContext(Dispatchers.IO) {
+        runCatching {
+            val jsonArr = JSONArray()
+            archivePaths.forEach { jsonArr.put(it) }
+            val raw = nativeSearchInArchives(jsonArr.toString(), query, maxResults)
+            val obj = JSONObject(raw)
+            val ok = obj.optBoolean("ok", false)
+            if (!ok) {
+                return@runCatching ArchiveSearchResult(
+                    ok = false,
+                    scannedArchives = obj.optInt("scannedArchives", 0),
+                    error = obj.optString("error", "Gagal mencari di dalam arsip").ifEmpty { null }
+                )
+            }
+            val arr = obj.optJSONArray("matches") ?: JSONArray()
+            val matches = buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val m = arr.getJSONObject(i)
+                    add(
+                        ArchiveSearchMatch(
+                            archivePath = m.optString("archivePath", ""),
+                            archiveName = m.optString("archiveName", ""),
+                            entryPath = m.optString("entryPath", ""),
+                            entryName = m.optString("entryName", ""),
+                            size = m.optLong("size", 0L),
+                            isDir = m.optBoolean("isDir", false)
+                        )
+                    )
+                }
+            }
+            ArchiveSearchResult(
+                ok = true,
+                matches = matches,
+                scannedArchives = obj.optInt("scannedArchives", 0)
+            )
+        }.getOrElse {
+            ArchiveSearchResult(ok = false, error = it.message ?: "Gagal mencari di dalam arsip")
+        }
+    }
+
+    suspend fun shredFiles(paths: List<String>): ShredResult = withContext(Dispatchers.IO) {
+        runCatching {
+            val jsonArr = JSONArray()
+            paths.forEach { jsonArr.put(it) }
+            val raw = nativeShredFiles(jsonArr.toString())
+            val obj = JSONObject(raw)
+            ShredResult(
+                ok = obj.optBoolean("ok", false),
+                shreddedCount = obj.optInt("shreddedCount", 0),
+                failedCount = obj.optInt("failedCount", 0),
+                error = obj.optString("error", "").ifEmpty { null }
+            )
+        }.getOrElse {
+            ShredResult(ok = false, failedCount = paths.size, error = it.message ?: "Gagal menghapus permanen file")
+        }
+    }
+
+    suspend fun optimizeAndStripMedia(
+        inputPath: String,
+        outputPath: String,
+        stripExif: Boolean,
+        optimizePng: Boolean
+    ): MediaOptResult = withContext(Dispatchers.IO) {
+        runCatching {
+            val raw = nativeOptimizeAndStripMedia(inputPath, outputPath, stripExif, optimizePng)
+            val obj = JSONObject(raw)
+            MediaOptResult(
+                ok = obj.optBoolean("ok", false),
+                originalSize = obj.optLong("originalSize", 0L),
+                optimizedSize = obj.optLong("optimizedSize", 0L),
+                modified = obj.optBoolean("modified", false),
+                error = obj.optString("error", "").ifEmpty { null }
+            )
+        }.getOrElse {
+            MediaOptResult(ok = false, error = it.message ?: "Gagal mengoptimasi media")
         }
     }
 }

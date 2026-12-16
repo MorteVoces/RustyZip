@@ -469,4 +469,137 @@ class CoreModulesTest {
         assertEquals("zeta.zip", bySize[1].name)
         assertEquals("alpha.txt", bySize[2].name)
     }
+
+    @Test
+    fun fakeArchiveEngine_searchShredAndOptimizeMedia() = runTest {
+        val fake = FakeArchiveEngine()
+
+        // 1. searchInArchives across multiple archives
+        fake.registerArchive(
+            "/storage/emulated/0/Download/work.zip",
+            listOf(
+                ArchiveEntry("docs/invoice_2026.pdf", "invoice_2026.pdf", false, 4096, 2048, false, 0),
+                ArchiveEntry("docs/notes.txt", "notes.txt", false, 512, 256, false, 0)
+            )
+        )
+        fake.registerArchive(
+            "/storage/emulated/0/Download/backup.7z",
+            listOf(
+                ArchiveEntry("finance/INVOICE_jan.xlsx", "INVOICE_jan.xlsx", false, 8192, 3000, false, 0),
+                ArchiveEntry("photos/beach.jpg", "beach.jpg", false, 12000, 12000, false, 0)
+            )
+        )
+
+        val searchRes = fake.searchInArchives(
+            archivePaths = listOf(
+                "/storage/emulated/0/Download/work.zip",
+                "/storage/emulated/0/Download/backup.7z"
+            ),
+            query = "invoice",
+            maxResults = 10
+        )
+        assertTrue(searchRes.ok)
+        assertEquals(2, searchRes.scannedArchives)
+        assertEquals(2, searchRes.matches.size)
+        assertEquals("work.zip", searchRes.matches[0].archiveName)
+        assertEquals("invoice_2026.pdf", searchRes.matches[0].entryName)
+        assertEquals("backup.7z", searchRes.matches[1].archiveName)
+
+        val limitedRes = fake.searchInArchives(
+            archivePaths = listOf(
+                "/storage/emulated/0/Download/work.zip",
+                "/storage/emulated/0/Download/backup.7z"
+            ),
+            query = "invoice",
+            maxResults = 1
+        )
+        assertTrue(limitedRes.ok)
+        assertEquals(1, limitedRes.matches.size)
+
+        // 2. optimizeAndStripMedia
+        val workDir = tempFolder.newFolder("media_opt_test")
+        val jpgIn = File(workDir, "camera.jpg").apply { writeBytes(ByteArray(128) { it.toByte() }) }
+        val jpgOut = File(workDir, "camera_clean.jpg")
+        val optRes = fake.optimizeAndStripMedia(
+            inputPath = jpgIn.absolutePath,
+            outputPath = jpgOut.absolutePath,
+            stripExif = true,
+            optimizePng = false
+        )
+        assertTrue(optRes.ok)
+        assertTrue(optRes.modified)
+        assertTrue(jpgOut.exists())
+        assertTrue(optRes.optimizedSize < optRes.originalSize)
+
+        // 3. shredFiles
+        val secretFile = File(workDir, "secret.pdf").apply { writeText("top-secret") }
+        val shredRes = fake.shredFiles(listOf(secretFile.absolutePath))
+        assertTrue(shredRes.ok)
+        assertEquals(1, shredRes.shreddedCount)
+        assertEquals(0, shredRes.failedCount)
+        assertFalse(secretFile.exists())
+        assertTrue(secretFile.absolutePath in fake.shreddedPaths)
+    }
+
+    @Test
+    fun archiveJobRunner_stripExifOptimizePngAndShredSourceAfterVerified() = runTest {
+        val fake = FakeArchiveEngine()
+        val runner = DefaultArchiveJobRunner(fake)
+
+        val srcDir = tempFolder.newFolder("superpowers_src")
+        val destDir = tempFolder.newFolder("superpowers_dest")
+        val photoJpg = File(srcDir, "vacation.jpg").apply { writeBytes(ByteArray(256) { 1 }) }
+        val iconPng = File(srcDir, "logo.png").apply { writeBytes(ByteArray(256) { 2 }) }
+        val docTxt = File(srcDir, "readme.txt").apply { writeText("plain text") }
+        val outZip = File(destDir, "clean_pack.zip")
+
+        val compRes = runner.runCompressPro(
+            context = null,
+            title = "Superpowers Compress",
+            inputPaths = listOf(photoJpg.absolutePath, iconPng.absolutePath, docTxt.absolutePath),
+            outputPath = outZip.absolutePath,
+            format = "zip",
+            mode = CompressionMode.FAST_SMART,
+            autoVerify = true,
+            deleteSourceAfterVerified = true,
+            stripExifMetadata = true,
+            optimizePngLossless = true,
+            shredSourceAfterVerified = true
+        )
+
+        assertTrue(compRes.ok)
+        assertTrue(compRes.verified)
+        assertEquals(3, compRes.fileCount)
+        // Only jpg and png should have been processed through optimizeAndStripMedia
+        assertTrue(photoJpg.absolutePath in fake.optimizedInputs)
+        assertTrue(iconPng.absolutePath in fake.optimizedInputs)
+        assertFalse(docTxt.absolutePath in fake.optimizedInputs)
+        // Original sources should be shredded via engine.shredFiles
+        assertFalse(photoJpg.exists())
+        assertFalse(iconPng.exists())
+        assertFalse(docTxt.exists())
+        assertEquals(
+            setOf(photoJpg.absolutePath, iconPng.absolutePath, docTxt.absolutePath),
+            fake.shreddedPaths.toSet()
+        )
+
+        // Batch compress with stripExif + shredSourceAfterVerified
+        val batchPhoto = File(srcDir, "batch.jpg").apply { writeBytes(ByteArray(128) { 3 }) }
+        val batchRes = runner.runBatchCompressPro(
+            context = null,
+            packs = listOf(BatchCompressPack("BatchClean", listOf(batchPhoto.absolutePath))),
+            destDir = destDir,
+            format = "zip",
+            mode = CompressionMode.FAST_SMART,
+            autoVerify = true,
+            deleteSourceAfterVerified = true,
+            stripExifMetadata = true,
+            optimizePngLossless = false,
+            shredSourceAfterVerified = true
+        )
+        assertTrue(batchRes.succeededCount == 1)
+        assertTrue(batchPhoto.absolutePath in fake.optimizedInputs)
+        assertFalse(batchPhoto.exists())
+        assertTrue(batchPhoto.absolutePath in fake.shreddedPaths)
+    }
 }

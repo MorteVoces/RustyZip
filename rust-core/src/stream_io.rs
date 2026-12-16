@@ -9,6 +9,7 @@ pub const IO_BUF_LARGE: usize = 1024 * 1024; // 1 MB for files >= 512 MB
 pub const IO_BUF_HUGE: usize = 2 * 1024 * 1024; // 2 MB for files >= 2 GiB
 pub const LARGE_FILE_THRESHOLD: u64 = 512 * 1024 * 1024;
 pub const HUGE_FILE_THRESHOLD: u64 = 2 * 1024 * 1024 * 1024;
+pub const MMAP_THRESHOLD: u64 = 64 * 1024 * 1024; // 64 MB random-access mmap fast path
 
 /// Choose adaptive I/O buffer size based on file/archive size (256 KB normal, 1-2 MB for >= 512 MB).
 pub fn adaptive_buf_size(size_bytes: u64) -> usize {
@@ -118,6 +119,25 @@ pub fn archive_total_size(archive_path: &Path) -> u64 {
     } else {
         fs::metadata(archive_path).map(|m| m.len()).unwrap_or(0)
     }
+}
+
+/// Attempt read-only memory mapping for unsplit single archive files >= 64 MB.
+/// Returns `None` for smaller files, split archives, or if `mmap` fails (triggering `BufReader` fallback).
+pub fn try_mmap_unsplit(path: &Path) -> Option<memmap2::Mmap> {
+    if matches!(collect_split_parts(path), Ok(Some(_))) {
+        return None;
+    }
+    let file = File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() < MMAP_THRESHOLD {
+        return None;
+    }
+    // SAFETY: Mapped read-only for the duration of a single archive read operation;
+    // any OS mapping failure returns `Err` and falls back to `BufReader<File>`.
+    let mmap = unsafe { memmap2::Mmap::map(&file) }.ok()?;
+    #[cfg(unix)]
+    let _ = mmap.advise(memmap2::Advice::Random);
+    Some(mmap)
 }
 
 /// Zero-copy-on-disk `Read + Seek` over split volumes (`.001`, `.002`, ...).

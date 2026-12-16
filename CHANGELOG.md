@@ -2,6 +2,18 @@
 
 All notable changes to **RustyZip** are documented in this file.
 
+## [1.2.0] - 2026-12-16
+
+### Added
+- **Global Parallel Search Inside All Archives (`rayon` + `memchr`):** Search for any filename across all `.zip`, `.rar`, `.7z`, `.tar`, `.tar.zst`, and `.iso` archives simultaneously in milliseconds from the Archives tab search bar (*Search inside archives* toggle).
+- **Lossless EXIF/GPS Privacy Stripper & PNG Optimizer (`oxipng`):**
+  - Pure-Rust lossless JPEG segment stripper (`APP1`/EXIF/GPS/XMP, `APP13`/IPTC, `COM`) with zero pixel re-encoding and PNG metadata chunk stripping.
+  - Multi-core pure-Rust `oxipng` lossless PNG optimization (15–40% smaller PNGs), cleanly accessible under **Advanced (`Lanjutan ▾`)** in Compress, Quick-Zip, and Multi-Zip Batch sheets.
+- **Secure File Shredder (`getrandom`):** Permanently overwrite sensitive files with cryptographically random bytes + `sync_all` + random filename obfuscation before unlinking. Available in the File Manager `⋮` menu, Delete confirmation dialog, and as an optional mode for *Delete source files after verified*.
+
+### Performance
+- **Memory-Mapped I/O (`memmap2`):** Instant `< 10 ms` random-access listing and single-entry extraction for large `.zip` and `.iso` archives (`>= 64 MB`) with minimal RAM usage.
+
 ## [1.1.0] - 2026-12-16
 
 ### Performance

@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
@@ -128,6 +129,7 @@ fun FileManagerTab(
     onRenameFile: (File) -> Unit,
     onDetailsFile: (File) -> Unit,
     onDeleteSelected: (List<File>) -> Unit,
+    onShredSelected: (List<File>) -> Unit = {},
     onNewFolder: (File) -> Unit
 ) {
     val haptics = LocalHapticFeedback.current
@@ -668,7 +670,8 @@ fun FileManagerTab(
                                 onCopy = { onCopySelected(listOf(file)) },
                                 onRename = { onRenameFile(file) },
                                 onDetails = { onDetailsFile(file) },
-                                onDelete = { onDeleteSelected(listOf(file)) }
+                                onDelete = { onDeleteSelected(listOf(file)) },
+                                onShred = { onShredSelected(listOf(file)) }
                             )
                         }
                     }
@@ -706,7 +709,8 @@ private fun FileRowCard(
     onCopy: () -> Unit,
     onRename: () -> Unit,
     onDetails: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onShred: () -> Unit = {}
 ) {
     val file = item.file
     val ext = remember(item.name) { item.name.substringAfterLast('.', "").lowercase(Locale.ROOT) }
@@ -930,6 +934,25 @@ private fun FileRowCard(
                             onClick = {
                                 menuExpanded = false
                                 onDelete()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    stringResource(R.string.action_shred_permanently),
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.DeleteForever,
+                                    null,
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onShred()
                             }
                         )
                     }

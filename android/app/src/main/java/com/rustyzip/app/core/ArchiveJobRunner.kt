@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 sealed interface ArchiveJobState {
@@ -92,7 +93,10 @@ interface ArchiveJobRunner {
         splitSizeBytes: Long = 0L,
         recoveryPercent: Int = 0,
         autoVerify: Boolean = true,
-        deleteSourceAfterVerified: Boolean = false
+        deleteSourceAfterVerified: Boolean = false,
+        stripExifMetadata: Boolean = false,
+        optimizePngLossless: Boolean = false,
+        shredSourceAfterVerified: Boolean = false
     ): CompressResult
 
     suspend fun runExtractAllPro(
@@ -125,7 +129,10 @@ interface ArchiveJobRunner {
         autoSubfolderOnSplit: Boolean = true,
         recoveryPercent: Int = 0,
         autoVerify: Boolean = true,
-        deleteSourceAfterVerified: Boolean = false
+        deleteSourceAfterVerified: Boolean = false,
+        stripExifMetadata: Boolean = false,
+        optimizePngLossless: Boolean = false,
+        shredSourceAfterVerified: Boolean = false
     ): BatchCompressResult
 
     fun minimizeToBackground()
@@ -274,6 +281,113 @@ class DefaultArchiveJobRunner(
         return res
     }
 
+    private fun shouldProcessMediaFile(
+        file: File,
+        stripExifMetadata: Boolean,
+        optimizePngLossless: Boolean
+    ): Boolean {
+        if (!file.isFile) return false
+        val ext = file.extension.lowercase(Locale.ROOT)
+        val isJpg = ext == "jpg" || ext == "jpeg"
+        val isPng = ext == "png"
+        return (stripExifMetadata && (isJpg || isPng)) || (optimizePngLossless && isPng)
+    }
+
+    private suspend fun stageOptimizedMediaIfNeeded(
+        context: Context?,
+        inputPaths: List<String>,
+        stripExifMetadata: Boolean,
+        optimizePngLossless: Boolean,
+        onStageFile: (String) -> Unit
+    ): Pair<File?, List<String>> {
+        if (!stripExifMetadata && !optimizePngLossless) return null to inputPaths
+
+        var stageDir: File? = null
+        fun ensureStageDir(): File {
+            return stageDir ?: run {
+                val base = context?.cacheDir ?: File(System.getProperty("java.io.tmpdir") ?: ".")
+                File(base, "rz_media_opt_${System.nanoTime()}").apply { mkdirs() }.also { stageDir = it }
+            }
+        }
+
+        val resolvedPaths = mutableListOf<String>()
+        val usedTopNames = mutableSetOf<String>()
+
+        inputPaths.forEachIndexed { idx, rawPath ->
+            if (cancelRequested.get()) {
+                resolvedPaths.add(rawPath)
+                return@forEachIndexed
+            }
+            val src = File(rawPath)
+            when {
+                src.isFile && shouldProcessMediaFile(src, stripExifMetadata, optimizePngLossless) -> {
+                    onStageFile(src.name)
+                    val root = ensureStageDir()
+                    val outFile = if (usedTopNames.add(src.name)) {
+                        File(root, src.name)
+                    } else {
+                        File(File(root, "f_$idx").apply { mkdirs() }, src.name)
+                    }
+                    val opt = engine.optimizeAndStripMedia(
+                        inputPath = src.absolutePath,
+                        outputPath = outFile.absolutePath,
+                        stripExif = stripExifMetadata,
+                        optimizePng = optimizePngLossless
+                    )
+                    if (opt.ok && outFile.exists()) {
+                        resolvedPaths.add(outFile.absolutePath)
+                    } else {
+                        resolvedPaths.add(rawPath)
+                    }
+                }
+                src.isDirectory -> {
+                    val hasMatchingMedia = src.walkTopDown().any {
+                        shouldProcessMediaFile(it, stripExifMetadata, optimizePngLossless)
+                    }
+                    if (!hasMatchingMedia) {
+                        resolvedPaths.add(rawPath)
+                    } else {
+                        val root = ensureStageDir()
+                        val stagedSubDir = if (usedTopNames.add(src.name)) {
+                            File(root, src.name)
+                        } else {
+                            File(File(root, "d_$idx").apply { mkdirs() }, src.name)
+                        }
+                        stagedSubDir.mkdirs()
+                        src.walkTopDown().forEach { child ->
+                            if (cancelRequested.get()) return@forEach
+                            val rel = child.relativeTo(src).path
+                            if (rel.isEmpty()) return@forEach
+                            val target = File(stagedSubDir, rel)
+                            if (child.isDirectory) {
+                                target.mkdirs()
+                            } else if (shouldProcessMediaFile(child, stripExifMetadata, optimizePngLossless)) {
+                                onStageFile(child.name)
+                                target.parentFile?.mkdirs()
+                                val opt = engine.optimizeAndStripMedia(
+                                    inputPath = child.absolutePath,
+                                    outputPath = target.absolutePath,
+                                    stripExif = stripExifMetadata,
+                                    optimizePng = optimizePngLossless
+                                )
+                                if (!opt.ok || !target.exists()) {
+                                    child.copyTo(target, overwrite = true)
+                                }
+                            } else {
+                                target.parentFile?.mkdirs()
+                                child.copyTo(target, overwrite = true)
+                            }
+                        }
+                        resolvedPaths.add(stagedSubDir.absolutePath)
+                    }
+                }
+                else -> resolvedPaths.add(rawPath)
+            }
+        }
+
+        return stageDir to resolvedPaths
+    }
+
     override suspend fun runCompressPro(
         context: Context?,
         title: String,
@@ -285,7 +399,10 @@ class DefaultArchiveJobRunner(
         splitSizeBytes: Long,
         recoveryPercent: Int,
         autoVerify: Boolean,
-        deleteSourceAfterVerified: Boolean
+        deleteSourceAfterVerified: Boolean,
+        stripExifMetadata: Boolean,
+        optimizePngLossless: Boolean,
+        shredSourceAfterVerified: Boolean
     ): CompressResult {
         cancelRequested.set(false)
         minimizedFlag.set(false)
@@ -296,33 +413,60 @@ class DefaultArchiveJobRunner(
         _state.value = ArchiveJobState.Running(title, 0, inputPaths.size.toLong(), outFile.name, minimized = false)
         context?.let { ArchiveForegroundService.startOrUpdate(it, title, 0, inputPaths.size.toLong(), outFile.name) }
 
-        val res = engine.compressPro(
-            inputPaths = inputPaths,
-            outputPath = outputPath,
-            format = format,
-            mode = mode,
-            password = password,
-            splitSizeBytes = splitSizeBytes,
-            recoveryPercent = recoveryPercent,
-            autoVerify = autoVerify,
-            isCancelled = { cancelRequested.get() }
-        ) { cur, tot, name ->
-            _state.value = ArchiveJobState.Running(title, cur, tot, name, minimized = minimizedFlag.get())
-            context?.let { ArchiveForegroundService.startOrUpdate(it, title, cur, tot, name) }
+        var stageDir: File? = null
+        val res = try {
+            val (dir, effectiveInputs) = stageOptimizedMediaIfNeeded(
+                context = context,
+                inputPaths = inputPaths,
+                stripExifMetadata = stripExifMetadata,
+                optimizePngLossless = optimizePngLossless
+            ) { name ->
+                val label = "Optimasi media: $name"
+                _state.value = ArchiveJobState.Running(title, 0, inputPaths.size.toLong(), label, minimized = minimizedFlag.get())
+                context?.let { ArchiveForegroundService.startOrUpdate(it, title, 0, inputPaths.size.toLong(), label) }
+            }
+            stageDir = dir
+
+            engine.compressPro(
+                inputPaths = effectiveInputs,
+                outputPath = outputPath,
+                format = format,
+                mode = mode,
+                password = password,
+                splitSizeBytes = splitSizeBytes,
+                recoveryPercent = recoveryPercent,
+                autoVerify = autoVerify,
+                isCancelled = { cancelRequested.get() }
+            ) { cur, tot, name ->
+                _state.value = ArchiveJobState.Running(title, cur, tot, name, minimized = minimizedFlag.get())
+                context?.let { ArchiveForegroundService.startOrUpdate(it, title, cur, tot, name) }
+            }
+        } finally {
+            stageDir?.deleteRecursively()
         }
 
         if (res.ok) {
             val actualOut = res.outputPath?.let { File(it) } ?: outFile
             var deletedSources = 0
-            if (deleteSourceAfterVerified && res.verified) {
-                deletedSources = StorageModule.deleteFiles(inputPaths.map { File(it) })
+            if (deleteSourceAfterVerified && res.verified && !res.cancelled) {
+                deletedSources = if (shredSourceAfterVerified) {
+                    engine.shredFiles(inputPaths).shreddedCount
+                } else {
+                    StorageModule.deleteFiles(inputPaths.map { File(it) })
+                }
+                context?.let { StorageModule.scanMediaFiles(it, inputPaths) }
             }
 
             val notes = buildList {
                 if (res.verified) add("Terverifikasi ✓")
                 if (res.splitCount > 1) add("${res.splitCount} part")
                 if (!res.recoveryPath.isNullOrBlank()) add("Recovery ✓")
-                if (deletedSources > 0) add("$deletedSources file asli dihapus")
+                if (deletedSources > 0) {
+                    add(
+                        if (shredSourceAfterVerified) "$deletedSources file asli di-shred"
+                        else "$deletedSources file asli dihapus"
+                    )
+                }
             }
             val extraNote = notes.takeIf { it.isNotEmpty() }?.joinToString(" • ")
             val summary = "${actualOut.name} (${Formatters.formatSize(res.outputSize)})"
@@ -538,7 +682,10 @@ class DefaultArchiveJobRunner(
         autoSubfolderOnSplit: Boolean,
         recoveryPercent: Int,
         autoVerify: Boolean,
-        deleteSourceAfterVerified: Boolean
+        deleteSourceAfterVerified: Boolean,
+        stripExifMetadata: Boolean,
+        optimizePngLossless: Boolean,
+        shredSourceAfterVerified: Boolean
     ): BatchCompressResult {
         cancelRequested.set(false)
         minimizedFlag.set(false)
@@ -588,28 +735,53 @@ class DefaultArchiveJobRunner(
             }
 
             val engineFormat = if (format.equals("apks", ignoreCase = true)) "zip" else format
-            val res = engine.compressPro(
-                inputPaths = pack.inputPaths,
-                outputPath = outFile.absolutePath,
-                format = engineFormat,
-                mode = mode,
-                password = password,
-                splitSizeBytes = splitSizeBytes,
-                recoveryPercent = recoveryPercent,
-                autoVerify = autoVerify,
-                isCancelled = { cancelRequested.get() }
-            ) { cur, tot, name ->
-                val curFileLabel = if (tot > 0L) "$name ($cur/$tot)" else name
-                _state.value = ArchiveJobState.Running(
-                    title = batchTitle,
-                    current = idx.toLong(),
-                    total = totalPacks.toLong(),
-                    currentFile = curFileLabel,
-                    minimized = minimizedFlag.get()
-                )
-                context?.let {
-                    ArchiveForegroundService.startOrUpdate(it, batchTitle, idx.toLong(), totalPacks.toLong(), curFileLabel)
+            var stageDir: File? = null
+            val res = try {
+                val (dir, effectiveInputs) = stageOptimizedMediaIfNeeded(
+                    context = context,
+                    inputPaths = pack.inputPaths,
+                    stripExifMetadata = stripExifMetadata,
+                    optimizePngLossless = optimizePngLossless
+                ) { name ->
+                    val label = "Optimasi media: $name"
+                    _state.value = ArchiveJobState.Running(
+                        title = batchTitle,
+                        current = idx.toLong(),
+                        total = totalPacks.toLong(),
+                        currentFile = label,
+                        minimized = minimizedFlag.get()
+                    )
+                    context?.let {
+                        ArchiveForegroundService.startOrUpdate(it, batchTitle, idx.toLong(), totalPacks.toLong(), label)
+                    }
                 }
+                stageDir = dir
+
+                engine.compressPro(
+                    inputPaths = effectiveInputs,
+                    outputPath = outFile.absolutePath,
+                    format = engineFormat,
+                    mode = mode,
+                    password = password,
+                    splitSizeBytes = splitSizeBytes,
+                    recoveryPercent = recoveryPercent,
+                    autoVerify = autoVerify,
+                    isCancelled = { cancelRequested.get() }
+                ) { cur, tot, name ->
+                    val curFileLabel = if (tot > 0L) "$name ($cur/$tot)" else name
+                    _state.value = ArchiveJobState.Running(
+                        title = batchTitle,
+                        current = idx.toLong(),
+                        total = totalPacks.toLong(),
+                        currentFile = curFileLabel,
+                        minimized = minimizedFlag.get()
+                    )
+                    context?.let {
+                        ArchiveForegroundService.startOrUpdate(it, batchTitle, idx.toLong(), totalPacks.toLong(), curFileLabel)
+                    }
+                }
+            } finally {
+                stageDir?.deleteRecursively()
             }
 
             if (res.cancelled || cancelRequested.get()) {
@@ -631,8 +803,13 @@ class DefaultArchiveJobRunner(
                 createdFiles.add(actualOut)
                 totalOrigBytes += packOrigBytes
                 totalOutBytes += res.outputSize
-                if (deleteSourceAfterVerified && res.verified) {
-                    deletedSourcesTotal += StorageModule.deleteFiles(pack.inputPaths.map { File(it) })
+                if (deleteSourceAfterVerified && res.verified && !res.cancelled) {
+                    deletedSourcesTotal += if (shredSourceAfterVerified) {
+                        engine.shredFiles(pack.inputPaths).shreddedCount
+                    } else {
+                        StorageModule.deleteFiles(pack.inputPaths.map { File(it) })
+                    }
+                    context?.let { StorageModule.scanMediaFiles(it, pack.inputPaths) }
                 }
                 scanTargets.addAll(StorageModule.findSplitParts(actualOut).map { f -> f.absolutePath })
             } else {
@@ -644,7 +821,10 @@ class DefaultArchiveJobRunner(
             append("$succeeded/$totalPacks paket dikompres (${Formatters.formatSize(totalOutBytes)})")
             if (failed > 0) append(" • $failed gagal")
         }
-        val extraNote = if (deletedSourcesTotal > 0) "$deletedSourcesTotal file asli dihapus" else null
+        val extraNote = if (deletedSourcesTotal > 0) {
+            if (shredSourceAfterVerified) "$deletedSourcesTotal file asli di-shred"
+            else "$deletedSourcesTotal file asli dihapus"
+        } else null
         context?.let {
             if (scanTargets.isNotEmpty()) {
                 StorageModule.scanMediaFiles(it, scanTargets)

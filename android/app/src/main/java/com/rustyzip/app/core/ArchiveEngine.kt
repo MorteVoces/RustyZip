@@ -76,6 +76,21 @@ interface ArchiveEngine {
     ): ReadTextResult
 
     suspend fun hashFile(filePath: String): HashFileResult
+
+    suspend fun searchInArchives(
+        archivePaths: List<String>,
+        query: String,
+        maxResults: Int = 200
+    ): ArchiveSearchResult
+
+    suspend fun shredFiles(paths: List<String>): ShredResult
+
+    suspend fun optimizeAndStripMedia(
+        inputPath: String,
+        outputPath: String,
+        stripExif: Boolean,
+        optimizePng: Boolean
+    ): MediaOptResult
 }
 
 /**
@@ -186,6 +201,22 @@ object JniArchiveEngine : ArchiveEngine {
 
     override suspend fun hashFile(filePath: String): HashFileResult =
         NativeEngine.hashFile(filePath)
+
+    override suspend fun searchInArchives(
+        archivePaths: List<String>,
+        query: String,
+        maxResults: Int
+    ): ArchiveSearchResult = NativeEngine.searchInArchives(archivePaths, query, maxResults)
+
+    override suspend fun shredFiles(paths: List<String>): ShredResult =
+        NativeEngine.shredFiles(paths)
+
+    override suspend fun optimizeAndStripMedia(
+        inputPath: String,
+        outputPath: String,
+        stripExif: Boolean,
+        optimizePng: Boolean
+    ): MediaOptResult = NativeEngine.optimizeAndStripMedia(inputPath, outputPath, stripExif, optimizePng)
 }
 
 /**
@@ -196,6 +227,9 @@ class FakeArchiveEngine(
     private val entryTexts: MutableMap<Pair<String, String>, String> = mutableMapOf(),
     private val fileHashes: MutableMap<String, String> = mutableMapOf()
 ) : ArchiveEngine {
+
+    val shreddedPaths: MutableList<String> = mutableListOf()
+    val optimizedInputs: MutableList<String> = mutableListOf()
 
     fun registerArchive(archivePath: String, entries: List<ArchiveEntry>) {
         entriesByArchive[archivePath] = entries
@@ -406,5 +440,90 @@ class FakeArchiveEngine(
         }
         val contentHash = f.readBytes().contentHashCode().toUInt().toString(16).padStart(8, '0')
         return HashFileResult(ok = true, hash = "fake_blake3_$contentHash", size = f.length())
+    }
+
+    override suspend fun searchInArchives(
+        archivePaths: List<String>,
+        query: String,
+        maxResults: Int
+    ): ArchiveSearchResult {
+        val q = query.trim()
+        if (q.isEmpty()) return ArchiveSearchResult(ok = true, matches = emptyList(), scannedArchives = 0)
+        val matches = mutableListOf<ArchiveSearchMatch>()
+        var scanned = 0
+        for (path in archivePaths) {
+            val entries = entriesByArchive[path] ?: continue
+            scanned++
+            val archiveName = File(path).name
+            for (entry in entries) {
+                if (entry.name.contains(q, ignoreCase = true) || entry.path.contains(q, ignoreCase = true)) {
+                    matches.add(
+                        ArchiveSearchMatch(
+                            archivePath = path,
+                            archiveName = archiveName,
+                            entryPath = entry.path,
+                            entryName = entry.name,
+                            size = entry.size,
+                            isDir = entry.isDir
+                        )
+                    )
+                    if (matches.size >= maxResults) {
+                        return ArchiveSearchResult(ok = true, matches = matches, scannedArchives = scanned)
+                    }
+                }
+            }
+        }
+        return ArchiveSearchResult(ok = true, matches = matches, scannedArchives = scanned)
+    }
+
+    override suspend fun shredFiles(paths: List<String>): ShredResult {
+        var shredded = 0
+        var failed = 0
+        paths.forEach { p ->
+            val f = File(p)
+            if (f.exists() && f.deleteRecursively()) {
+                shredded++
+                shreddedPaths.add(p)
+            } else {
+                failed++
+            }
+        }
+        return ShredResult(
+            ok = failed == 0,
+            shreddedCount = shredded,
+            failedCount = failed,
+            error = if (failed > 0) "$failed file gagal di-shred" else null
+        )
+    }
+
+    override suspend fun optimizeAndStripMedia(
+        inputPath: String,
+        outputPath: String,
+        stripExif: Boolean,
+        optimizePng: Boolean
+    ): MediaOptResult {
+        val inFile = File(inputPath)
+        if (!inFile.exists() || !inFile.isFile) {
+            return MediaOptResult(ok = false, error = "File tidak ditemukan: $inputPath")
+        }
+        val origBytes = inFile.readBytes()
+        val outFile = File(outputPath)
+        outFile.parentFile?.mkdirs()
+        val ext = inFile.extension.lowercase()
+        val shouldModify = (stripExif && (ext == "jpg" || ext == "jpeg" || ext == "png")) ||
+            (optimizePng && ext == "png")
+        val outBytes = if (shouldModify && origBytes.size > 8) {
+            origBytes.copyOf(origBytes.size - 4)
+        } else {
+            origBytes
+        }
+        outFile.writeBytes(outBytes)
+        optimizedInputs.add(inputPath)
+        return MediaOptResult(
+            ok = true,
+            originalSize = origBytes.size.toLong(),
+            optimizedSize = outBytes.size.toLong(),
+            modified = shouldModify
+        )
     }
 }

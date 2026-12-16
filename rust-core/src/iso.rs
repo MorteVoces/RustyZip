@@ -7,7 +7,9 @@ use anyhow::{anyhow, Result};
 
 use crate::format::{normalize_entry_path, safe_join};
 use crate::models::ArchiveEntry;
-use crate::stream_io::{adaptive_buf_size, advise_sequential, temp_path_for};
+use crate::stream_io::{
+    adaptive_buf_size, advise_sequential, temp_path_for, try_mmap_unsplit, ArchiveReader,
+};
 
 const ISO_SECTOR_SIZE: usize = 2048;
 const ISO_PVD_SECTOR: u64 = 16;
@@ -510,4 +512,62 @@ pub fn test_iso<R: Read + Seek>(mut reader: R) -> Result<usize> {
         checked += 1;
     }
     Ok(checked)
+}
+
+pub fn list_iso_path(path: &Path) -> Result<Vec<ArchiveEntry>> {
+    if let Some(mmap) = try_mmap_unsplit(path) {
+        return list_iso(io::Cursor::new(&mmap[..]));
+    }
+    let (reader, _) = ArchiveReader::open(path)?;
+    list_iso(reader)
+}
+
+pub fn extract_iso_all_path(
+    path: &Path,
+    dest_dir: &Path,
+    overwrite: bool,
+    mut progress: impl FnMut(u64, u64, &str) -> Result<()>,
+) -> Result<usize> {
+    if let Some(mmap) = try_mmap_unsplit(path) {
+        return extract_iso_all(
+            io::Cursor::new(&mmap[..]),
+            dest_dir,
+            overwrite,
+            &mut progress,
+        );
+    }
+    let (reader, _) = ArchiveReader::open(path)?;
+    extract_iso_all(reader, dest_dir, overwrite, progress)
+}
+
+pub fn extract_iso_entry_path(
+    path: &Path,
+    target_norm: &str,
+    dest_dir: &Path,
+) -> Result<PathBuf> {
+    if let Some(mmap) = try_mmap_unsplit(path) {
+        return extract_iso_entry(io::Cursor::new(&mmap[..]), target_norm, dest_dir);
+    }
+    let (reader, _) = ArchiveReader::open(path)?;
+    extract_iso_entry(reader, target_norm, dest_dir)
+}
+
+pub fn read_iso_entry_bytes_path(
+    path: &Path,
+    target_norm: &str,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, bool)> {
+    if let Some(mmap) = try_mmap_unsplit(path) {
+        return read_iso_entry_bytes(io::Cursor::new(&mmap[..]), target_norm, max_bytes);
+    }
+    let (reader, _) = ArchiveReader::open(path)?;
+    read_iso_entry_bytes(reader, target_norm, max_bytes)
+}
+
+pub fn test_iso_path(path: &Path) -> Result<usize> {
+    if let Some(mmap) = try_mmap_unsplit(path) {
+        return test_iso(io::Cursor::new(&mmap[..]));
+    }
+    let (reader, _) = ArchiveReader::open(path)?;
+    test_iso(reader)
 }

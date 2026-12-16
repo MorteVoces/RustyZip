@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -120,7 +121,10 @@ data class CompressConfig(
     val recoveryPercent: Int = -1,
     val autoVerify: Boolean = true,
     val deleteSourceAfterVerified: Boolean = false,
-    val savePasswordToVault: Boolean = false
+    val savePasswordToVault: Boolean = false,
+    val stripExifMetadata: Boolean = false,
+    val optimizePngLossless: Boolean = false,
+    val shredSourceAfterVerified: Boolean = false
 )
 
 data class ExtractConfig(
@@ -619,15 +623,83 @@ fun RenameDialog(
 @Composable
 fun ConfirmDeleteDialog(
     itemCount: Int,
+    showShredOption: Boolean = false,
+    initialShred: Boolean = false,
     onDismiss: () -> Unit,
-    onConfirm: () -> Unit
+    onConfirm: () -> Unit = {},
+    onConfirmWithShred: ((Boolean) -> Unit)? = null
 ) {
+    var shredPermanently by remember(showShredOption, initialShred) {
+        mutableStateOf(showShredOption && initialShred)
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Hapus $itemCount Item?") },
-        text = { Text("File atau folder yang dihapus tidak dapat dikembalikan.") },
+        title = {
+            Text(
+                text = if (shredPermanently) {
+                    stringResource(R.string.delete_shred_dialog_title, itemCount)
+                } else {
+                    stringResource(R.string.delete_dialog_title, itemCount)
+                },
+                color = if (shredPermanently) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+            )
+        },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = if (shredPermanently) {
+                        stringResource(R.string.delete_shred_warning)
+                    } else {
+                        stringResource(R.string.delete_dialog_message)
+                    }
+                )
+                if (showShredOption) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { shredPermanently = !shredPermanently },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = shredPermanently,
+                            onCheckedChange = { shredPermanently = it }
+                        )
+                        Text(
+                            text = stringResource(R.string.delete_shred_checkbox),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+        },
         confirmButton = {
-            Button(onClick = onConfirm) { Text(stringResource(R.string.action_delete)) }
+            Button(
+                onClick = {
+                    if (onConfirmWithShred != null) {
+                        onConfirmWithShred(shredPermanently)
+                    } else {
+                        onConfirm()
+                    }
+                },
+                colors = if (shredPermanently) {
+                    ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                } else {
+                    ButtonDefaults.buttonColors()
+                }
+            ) {
+                Text(
+                    stringResource(
+                        if (shredPermanently) R.string.action_shred else R.string.action_delete
+                    )
+                )
+            }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
@@ -1028,6 +1100,9 @@ fun CompressSheetContent(
     var recoveryPercent by remember { mutableIntStateOf(RprPrefs.getDefaultRecoveryPercent(context)) }
     var autoVerify by remember { mutableStateOf(RprPrefs.getDefaultAutoVerify(context)) }
     var deleteSourceAfterVerified by remember { mutableStateOf(false) }
+    var stripExifMetadata by remember { mutableStateOf(false) }
+    var optimizePngLossless by remember { mutableStateOf(false) }
+    var shredSourceAfterVerified by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -1289,15 +1364,33 @@ fun CompressSheetContent(
                     }
                 }
 
-                // 5. Auto-Verify & Delete Source After Verified
+                // 5. Privacy Media & Lossless PNG Optimization
                 Spacer(Modifier.height(8.dp))
+                CompactToggleRow(
+                    title = stringResource(R.string.compress_strip_exif),
+                    subtitle = stringResource(R.string.compress_strip_exif_sub),
+                    checked = stripExifMetadata,
+                    onCheckedChange = { stripExifMetadata = it }
+                )
+                CompactToggleRow(
+                    title = stringResource(R.string.compress_optimize_png),
+                    subtitle = stringResource(R.string.compress_optimize_png_sub),
+                    checked = optimizePngLossless,
+                    onCheckedChange = { optimizePngLossless = it }
+                )
+
+                // 6. Auto-Verify & Delete Source After Verified
+                Spacer(Modifier.height(4.dp))
                 CompactToggleRow(
                     title = stringResource(R.string.compress_auto_verify),
                     subtitle = stringResource(R.string.compress_auto_verify_sub),
                     checked = autoVerify,
                     onCheckedChange = { enabled ->
                         autoVerify = enabled
-                        if (!enabled) deleteSourceAfterVerified = false
+                        if (!enabled) {
+                            deleteSourceAfterVerified = false
+                            shredSourceAfterVerified = false
+                        }
                     }
                 )
                 CompactToggleRow(
@@ -1306,9 +1399,17 @@ fun CompressSheetContent(
                     checked = deleteSourceAfterVerified,
                     onCheckedChange = { enabled ->
                         deleteSourceAfterVerified = enabled
-                        if (enabled) autoVerify = true
+                        if (enabled) autoVerify = true else shredSourceAfterVerified = false
                     }
                 )
+                AnimatedVisibility(visible = deleteSourceAfterVerified) {
+                    CompactToggleRow(
+                        title = stringResource(R.string.compress_shred_source),
+                        subtitle = stringResource(R.string.compress_shred_source_sub),
+                        checked = shredSourceAfterVerified,
+                        onCheckedChange = { shredSourceAfterVerified = it }
+                    )
+                }
             }
         }
 
@@ -1346,7 +1447,10 @@ fun CompressSheetContent(
                             recoveryPercent = recoveryPercent,
                             autoVerify = autoVerify,
                             deleteSourceAfterVerified = deleteSourceAfterVerified,
-                            savePasswordToVault = savePasswordToVault
+                            savePasswordToVault = savePasswordToVault,
+                            stripExifMetadata = stripExifMetadata,
+                            optimizePngLossless = optimizePngLossless,
+                            shredSourceAfterVerified = deleteSourceAfterVerified && shredSourceAfterVerified
                         )
                     )
                 },
@@ -2050,7 +2154,10 @@ data class BatchCompressConfig(
     val recoveryPercent: Int = -1,
     val autoVerify: Boolean = true,
     val deleteSourceAfterVerified: Boolean = false,
-    val savePasswordToVault: Boolean = false
+    val savePasswordToVault: Boolean = false,
+    val stripExifMetadata: Boolean = false,
+    val optimizePngLossless: Boolean = false,
+    val shredSourceAfterVerified: Boolean = false
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -2079,6 +2186,9 @@ fun BatchCompressConfirmSheet(
     var recoveryPercent by remember { mutableIntStateOf(RprPrefs.getDefaultRecoveryPercent(context)) }
     var autoVerify by remember { mutableStateOf(RprPrefs.getDefaultAutoVerify(context)) }
     var deleteSourceAfterVerified by remember { mutableStateOf(false) }
+    var stripExifMetadata by remember { mutableStateOf(false) }
+    var optimizePngLossless by remember { mutableStateOf(false) }
+    var shredSourceAfterVerified by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -2365,12 +2475,29 @@ fun BatchCompressConfirmSheet(
 
                     Spacer(Modifier.height(8.dp))
                     CompactToggleRow(
+                        title = stringResource(R.string.compress_strip_exif),
+                        subtitle = stringResource(R.string.compress_strip_exif_sub),
+                        checked = stripExifMetadata,
+                        onCheckedChange = { stripExifMetadata = it }
+                    )
+                    CompactToggleRow(
+                        title = stringResource(R.string.compress_optimize_png),
+                        subtitle = stringResource(R.string.compress_optimize_png_sub),
+                        checked = optimizePngLossless,
+                        onCheckedChange = { optimizePngLossless = it }
+                    )
+
+                    Spacer(Modifier.height(4.dp))
+                    CompactToggleRow(
                         title = stringResource(R.string.compress_auto_verify),
                         subtitle = stringResource(R.string.compress_auto_verify_sub),
                         checked = autoVerify,
                         onCheckedChange = { enabled ->
                             autoVerify = enabled
-                            if (!enabled) deleteSourceAfterVerified = false
+                            if (!enabled) {
+                                deleteSourceAfterVerified = false
+                                shredSourceAfterVerified = false
+                            }
                         }
                     )
                     CompactToggleRow(
@@ -2379,9 +2506,17 @@ fun BatchCompressConfirmSheet(
                         checked = deleteSourceAfterVerified,
                         onCheckedChange = { enabled ->
                             deleteSourceAfterVerified = enabled
-                            if (enabled) autoVerify = true
+                            if (enabled) autoVerify = true else shredSourceAfterVerified = false
                         }
                     )
+                    AnimatedVisibility(visible = deleteSourceAfterVerified) {
+                        CompactToggleRow(
+                            title = stringResource(R.string.compress_shred_source),
+                            subtitle = stringResource(R.string.compress_shred_source_sub),
+                            checked = shredSourceAfterVerified,
+                            onCheckedChange = { shredSourceAfterVerified = it }
+                        )
+                    }
                 }
             }
 
@@ -2425,7 +2560,10 @@ fun BatchCompressConfirmSheet(
                                 recoveryPercent = recoveryPercent,
                                 autoVerify = autoVerify,
                                 deleteSourceAfterVerified = deleteSourceAfterVerified,
-                                savePasswordToVault = savePasswordToVault
+                                savePasswordToVault = savePasswordToVault,
+                                stripExifMetadata = stripExifMetadata,
+                                optimizePngLossless = optimizePngLossless,
+                                shredSourceAfterVerified = deleteSourceAfterVerified && shredSourceAfterVerified
                             )
                         )
                     },
