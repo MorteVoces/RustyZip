@@ -25,6 +25,13 @@ android/app/src/main/jniLibs/**/*.so
 *.dex
 *.class
 
+# Secrets & signing keys
+.env
+.env.*
+*.jks
+*.keystore
+keystore.properties
+
 # OS / Editor
 .DS_Store
 Thumbs.db
