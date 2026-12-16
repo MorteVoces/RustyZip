@@ -1,0 +1,31 @@
+# Supporting local toolchains & caches (keep tools/scripts/)
+tools/bin/
+tools/cargo/
+tools/rustup/
+tools/gradle/
+tools/gradle-home/
+
+# Rust build artifacts
+rust-core/target/
+**/*.rs.bk
+
+# Android / Gradle build artifacts
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+android/*.iml
+android/app/src/main/jniLibs/**/*.so
+
+# Compiled binaries & APKs
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.log

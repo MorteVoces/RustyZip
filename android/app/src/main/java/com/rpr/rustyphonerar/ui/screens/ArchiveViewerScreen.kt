@@ -1,0 +1,595 @@
+package com.rpr.rustyphonerar.ui.screens
+
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Unarchive
+import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.rpr.rustyphonerar.core.AppArchiveJobRunner
+import com.rpr.rustyphonerar.core.ArchiveEngine
+import com.rpr.rustyphonerar.core.ArchiveEntry
+import com.rpr.rustyphonerar.core.ArchiveInfo
+import com.rpr.rustyphonerar.core.ArchiveJobRunner
+import com.rpr.rustyphonerar.core.ArchiveJobState
+import com.rpr.rustyphonerar.core.CacheManager
+import com.rpr.rustyphonerar.core.ExternalLauncher
+import com.rpr.rustyphonerar.core.Formatters
+import com.rpr.rustyphonerar.core.JniArchiveEngine
+import com.rpr.rustyphonerar.core.StorageModule
+import com.rpr.rustyphonerar.ui.components.FolderPickerDialog
+import com.rpr.rustyphonerar.ui.components.PasswordDialog
+import com.rpr.rustyphonerar.ui.components.ProgressDialog
+import kotlinx.coroutines.launch
+import java.io.File
+
+private data class VirtualNode(
+    val name: String,
+    val fullPath: String,
+    val isDir: Boolean,
+    val entry: ArchiveEntry? = null
+)
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+fun ArchiveViewerScreen(
+    archiveFile: File,
+    engine: ArchiveEngine = JniArchiveEngine,
+    jobRunner: ArchiveJobRunner = AppArchiveJobRunner,
+    onClose: () -> Unit,
+    onExtracted: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val jobState by jobRunner.state.collectAsState()
+
+    var isLoading by remember { mutableStateOf(true) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var info by remember { mutableStateOf<ArchiveInfo?>(null) }
+    var allEntries by remember { mutableStateOf<List<ArchiveEntry>>(emptyList()) }
+    var currentPrefix by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf<String?>(null) }
+    var showPasswordDialog by remember { mutableStateOf(false) }
+    var pendingActionAfterPassword by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var selectedEntryPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showExtractFolderPicker by remember { mutableStateOf(false) }
+    var extractSelectedOnly by remember { mutableStateOf(false) }
+
+    var progressTitle by remember { mutableStateOf<String?>(null) }
+    var progressCurrent by remember { mutableStateOf(0L) }
+    var progressTotal by remember { mutableStateOf(0L) }
+    var progressFile by remember { mutableStateOf("") }
+
+    fun loadArchive(pw: String? = password) {
+        scope.launch {
+            isLoading = true
+            errorMsg = null
+            val res = engine.listArchive(archiveFile.absolutePath, pw)
+            isLoading = false
+            if (res.ok) {
+                info = res.info
+                allEntries = res.entries
+            } else {
+                errorMsg = res.error ?: "Gagal membuka arsip"
+            }
+        }
+    }
+
+    LaunchedEffect(archiveFile.absolutePath) {
+        loadArchive(null)
+    }
+
+    BackHandler {
+        when {
+            selectedEntryPaths.isNotEmpty() -> selectedEntryPaths = emptySet()
+            currentPrefix.isNotEmpty() -> {
+                val trimmed = currentPrefix.trimEnd('/')
+                val lastSlash = trimmed.lastIndexOf('/')
+                currentPrefix = if (lastSlash >= 0) trimmed.substring(0, lastSlash + 1) else ""
+            }
+            else -> onClose()
+        }
+    }
+
+    val visibleNodes = remember(allEntries, currentPrefix) {
+        val dirs = linkedMapOf<String, VirtualNode>()
+        val files = mutableListOf<VirtualNode>()
+
+        for (entry in allEntries) {
+            val clean = entry.path.trimEnd('/')
+            if (clean.isEmpty()) continue
+            if (currentPrefix.isNotEmpty() && !clean.startsWith(currentPrefix)) continue
+            val remainder = if (currentPrefix.isEmpty()) clean else clean.removePrefix(currentPrefix)
+            if (remainder.isEmpty()) continue
+
+            val slashIdx = remainder.indexOf('/')
+            if (slashIdx >= 0) {
+                val dirName = remainder.substring(0, slashIdx)
+                val fullDirPath = "$currentPrefix$dirName/"
+                dirs.putIfAbsent(dirName, VirtualNode(dirName, fullDirPath, isDir = true))
+            } else if (entry.isDir) {
+                val fullDirPath = "$currentPrefix$remainder/"
+                dirs.putIfAbsent(remainder, VirtualNode(remainder, fullDirPath, isDir = true, entry = entry))
+            } else {
+                files.add(VirtualNode(remainder, entry.path, isDir = false, entry = entry))
+            }
+        }
+        dirs.values.sortedBy { it.name.lowercase() } + files.sortedBy { it.name.lowercase() }
+    }
+
+    fun openSingleEntryExternally(entry: ArchiveEntry, pw: String? = password) {
+        if (entry.encrypted && pw.isNullOrEmpty()) {
+            pendingActionAfterPassword = { openSingleEntryExternally(entry, password) }
+            showPasswordDialog = true
+            return
+        }
+        scope.launch {
+            val previewDir = File(CacheManager.previewRoot(context), "${archiveFile.name.hashCode()}_${archiveFile.lastModified()}")
+            val cachedCandidate = File(previewDir, entry.path.trimStart('/'))
+            if (cachedCandidate.exists() && cachedCandidate.isFile && cachedCandidate.length() == entry.size && entry.size > 0) {
+                CacheManager.touchAndEnforceLruLimit(context, cachedCandidate)
+                ExternalLauncher.openFileExternally(context, cachedCandidate).onFailure {
+                    Toast.makeText(context, "Tidak ada aplikasi untuk membuka ${cachedCandidate.name}", Toast.LENGTH_SHORT).show()
+                }
+                return@launch
+            }
+
+            progressTitle = "Menyiapkan File..."
+            progressCurrent = 0
+            progressTotal = 0
+            progressFile = entry.name
+
+            val res = engine.extractEntry(
+                archivePath = archiveFile.absolutePath,
+                entryPath = entry.path,
+                destDir = previewDir.absolutePath,
+                password = pw
+            )
+            progressTitle = null
+
+            if (res.ok && res.extractedPath != null) {
+                val extractedFile = File(res.extractedPath)
+                CacheManager.touchAndEnforceLruLimit(context, extractedFile)
+                ExternalLauncher.openFileExternally(context, extractedFile).onFailure {
+                    Toast.makeText(context, "Tidak ada aplikasi untuk membuka ${extractedFile.name}", Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                val err = res.error ?: "Gagal mengekstrak file"
+                if (err.contains("password", ignoreCase = true) || err.contains("dekripsi", ignoreCase = true)) {
+                    pendingActionAfterPassword = { openSingleEntryExternally(entry, password) }
+                    showPasswordDialog = true
+                } else {
+                    Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    fun runExtract(destDir: File, onlySelected: Boolean) {
+        scope.launch {
+            progressTitle = if (onlySelected) "Mengekstrak File Terpilih..." else "Mengekstrak Arsip..."
+            progressCurrent = 0
+            progressTotal = 0
+            progressFile = archiveFile.name
+
+            if (onlySelected) {
+                val targets = selectedEntryPaths.toList()
+                progressTotal = targets.size.toLong()
+                var okCount = 0
+                var lastErr: String? = null
+                targets.forEachIndexed { idx, entryPath ->
+                    progressCurrent = (idx + 1).toLong()
+                    progressFile = entryPath
+                    val res = engine.extractEntry(
+                        archiveFile.absolutePath,
+                        entryPath,
+                        destDir.absolutePath,
+                        password
+                    )
+                    if (res.ok) okCount++ else lastErr = res.error
+                }
+                progressTitle = null
+                selectedEntryPaths = emptySet()
+                if (okCount > 0) {
+                    Toast.makeText(context, "$okCount file diekstrak ke ${destDir.name}", Toast.LENGTH_LONG).show()
+                    onExtracted()
+                } else {
+                    Toast.makeText(context, lastErr ?: "Gagal ekstrak", Toast.LENGTH_LONG).show()
+                }
+            } else {
+                val res = jobRunner.runExtractAll(
+                    context = context,
+                    title = "Mengekstrak ${archiveFile.name}",
+                    archivePath = archiveFile.absolutePath,
+                    destDir = destDir.absolutePath,
+                    password = password
+                )
+                jobRunner.clearState()
+                if (res.ok) {
+                    Toast.makeText(
+                        context,
+                        "Berhasil mengekstrak ${res.extractedCount} file ke ${destDir.name}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    onExtracted()
+                } else if (res.cancelled) {
+                    Toast.makeText(context, "Ekstraksi dibatalkan", Toast.LENGTH_SHORT).show()
+                } else {
+                    val err = res.error ?: "Gagal mengekstrak"
+                    if (err.contains("password", ignoreCase = true) || err.contains("dekripsi", ignoreCase = true)) {
+                        pendingActionAfterPassword = { runExtract(destDir, false) }
+                        showPasswordDialog = true
+                    } else {
+                        Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(
+                            text = archiveFile.name,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontWeight = FontWeight.Bold
+                        )
+                        info?.let {
+                            Text(
+                                text = "${it.format} • ${it.fileCount} file • ${Formatters.formatSize(it.totalSize)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                },
+                navigationIcon = {
+                    IconButton(onClick = onClose) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = {
+                        scope.launch {
+                            progressTitle = "Menguji Integritas Arsip..."
+                            progressTotal = 0
+                            progressFile = archiveFile.name
+                            val res = engine.testArchive(archiveFile.absolutePath, password)
+                            progressTitle = null
+                            if (res.ok && res.valid) {
+                                Toast.makeText(
+                                    context,
+                                    "Arsip valid! (${res.checkedFiles} file diperiksa)",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    "Uji integritas gagal: ${res.error}",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    }) {
+                        Icon(Icons.Default.Verified, contentDescription = "Uji Integritas")
+                    }
+                    if (info?.encrypted == true) {
+                        IconButton(onClick = { showPasswordDialog = true }) {
+                            Icon(Icons.Default.Lock, contentDescription = "Password")
+                        }
+                    }
+                }
+            )
+        },
+        floatingActionButton = {
+            ExtendedFloatingActionButton(
+                onClick = {
+                    extractSelectedOnly = selectedEntryPaths.isNotEmpty()
+                    showExtractFolderPicker = true
+                },
+                icon = { Icon(Icons.Default.Unarchive, contentDescription = null) },
+                text = {
+                    Text(
+                        if (selectedEntryPaths.isNotEmpty()) {
+                            "Ekstrak (${selectedEntryPaths.size})"
+                        } else {
+                            "Ekstrak Semua"
+                        }
+                    )
+                }
+            )
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            // Virtual path breadcrumb inside archive
+            val segments = remember(currentPrefix) {
+                currentPrefix.trimEnd('/').split('/').filter { it.isNotEmpty() }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Akar Arsip",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (segments.isEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = if (segments.isEmpty()) FontWeight.Bold else FontWeight.Normal,
+                    modifier = Modifier
+                        .clickable { currentPrefix = "" }
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                )
+                var built = ""
+                segments.forEachIndexed { idx, seg ->
+                    built += "$seg/"
+                    val targetPrefix = built
+                    Icon(
+                        Icons.Default.ChevronRight,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = seg,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (idx == segments.lastIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (idx == segments.lastIndex) FontWeight.Bold else FontWeight.Normal,
+                        modifier = Modifier
+                            .clickable { currentPrefix = targetPrefix }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                    )
+                }
+            }
+            HorizontalDivider()
+
+            when {
+                isLoading -> {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator()
+                            Spacer(Modifier.height(12.dp))
+                            Text("Membaca isi arsip...")
+                        }
+                    }
+                }
+                errorMsg != null -> {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(24.dp)
+                        ) {
+                            Text(
+                                text = errorMsg ?: "Gagal membaca arsip",
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            AssistChip(
+                                onClick = {
+                                    pendingActionAfterPassword = { loadArchive(password) }
+                                    showPasswordDialog = true
+                                },
+                                leadingIcon = { Icon(Icons.Default.Lock, null, Modifier.size(18.dp)) },
+                                label = { Text("Masukkan Password") }
+                            )
+                        }
+                    }
+                }
+                visibleNodes.isEmpty() -> {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("Arsip kosong", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                else -> {
+                    LazyColumn(
+                        contentPadding = PaddingValues(bottom = 88.dp, start = 12.dp, end = 12.dp, top = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(visibleNodes, key = { it.fullPath }) { node ->
+                            val isSelected = !node.isDir && node.fullPath in selectedEntryPaths
+                            Card(
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isSelected) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerLow
+                                    }
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .combinedClickable(
+                                        onClick = {
+                                            if (node.isDir) {
+                                                currentPrefix = node.fullPath
+                                            } else if (selectedEntryPaths.isNotEmpty()) {
+                                                selectedEntryPaths = if (isSelected) {
+                                                    selectedEntryPaths - node.fullPath
+                                                } else {
+                                                    selectedEntryPaths + node.fullPath
+                                                }
+                                            } else {
+                                                node.entry?.let { openSingleEntryExternally(it) }
+                                            }
+                                        },
+                                        onLongClick = {
+                                            if (!node.isDir) {
+                                                selectedEntryPaths = selectedEntryPaths + node.fullPath
+                                            }
+                                        }
+                                    )
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Surface(
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary
+                                        else if (node.isDir) MaterialTheme.colorScheme.primaryContainer
+                                        else MaterialTheme.colorScheme.secondaryContainer,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.size(40.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = when {
+                                                    isSelected -> Icons.Default.CheckCircle
+                                                    node.isDir -> Icons.Default.Folder
+                                                    else -> Icons.AutoMirrored.Filled.InsertDriveFile
+                                                },
+                                                contentDescription = null,
+                                                tint = if (isSelected) MaterialTheme.colorScheme.onPrimary
+                                                else MaterialTheme.colorScheme.onSecondaryContainer
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = node.name,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (!node.isDir && node.entry != null) {
+                                            Text(
+                                                text = "${Formatters.formatSize(node.entry.size)} • Ketuk untuk buka",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    if (node.entry?.encrypted == true) {
+                                        Icon(
+                                            Icons.Default.Lock,
+                                            contentDescription = "Terenkripsi",
+                                            modifier = Modifier.size(18.dp),
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showPasswordDialog) {
+        PasswordDialog(
+            onDismiss = {
+                showPasswordDialog = false
+                pendingActionAfterPassword = null
+            },
+            onConfirm = { pw ->
+                password = pw
+                showPasswordDialog = false
+                val action = pendingActionAfterPassword
+                pendingActionAfterPassword = null
+                if (action != null) action() else loadArchive(pw)
+            }
+        )
+    }
+
+    if (showExtractFolderPicker) {
+        val defaultDest = archiveFile.parentFile ?: StorageModule.storageRoot
+        FolderPickerDialog(
+            title = "Ekstrak ke Folder",
+            initialDir = defaultDest,
+            confirmLabel = "Ekstrak di Sini",
+            onDismiss = { showExtractFolderPicker = false },
+            onConfirm = { picked ->
+                showExtractFolderPicker = false
+                val subDirName = archiveFile.nameWithoutExtension
+                val targetDir = File(picked, subDirName)
+                runExtract(targetDir, extractSelectedOnly)
+            }
+        )
+    }
+
+    val runningJob = jobState as? ArchiveJobState.Running
+    if (runningJob != null) {
+        ProgressDialog(
+            title = runningJob.title,
+            current = runningJob.current,
+            total = runningJob.total,
+            currentFile = runningJob.currentFile,
+            onCancel = { jobRunner.cancelCurrentJob() }
+        )
+    } else {
+        progressTitle?.let { title ->
+            ProgressDialog(
+                title = title,
+                current = progressCurrent,
+                total = progressTotal,
+                currentFile = progressFile
+            )
+        }
+    }
+}

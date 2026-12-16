@@ -1,0 +1,94 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveEntry {
+    pub path: String,
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub compressed_size: u64,
+    pub encrypted: bool,
+    pub modified: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveInfo {
+    pub format: String,
+    pub file_count: usize,
+    pub dir_count: usize,
+    pub total_size: u64,
+    pub compressed_size: u64,
+    pub encrypted: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListResponse {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub info: Option<ArchiveInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entries: Option<Vec<ArchiveEntry>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtractResponse {
+    pub ok: bool,
+    pub cancelled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extracted_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extracted_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompressResponse {
+    pub ok: bool,
+    pub cancelled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_size: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestResponse {
+    pub ok: bool,
+    pub valid: bool,
+    pub checked_files: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompressionMode {
+    Store = 0,
+    FastSmart = 1,
+    Balanced = 2,
+    Max = 3,
+}
+
+impl From<i32> for CompressionMode {
+    fn from(v: i32) -> Self {
+        match v {
+            0 => CompressionMode::Store,
+            1 => CompressionMode::FastSmart,
+            2 => CompressionMode::Balanced,
+            3 => CompressionMode::Max,
+            _ => CompressionMode::FastSmart,
+        }
+    }
+}

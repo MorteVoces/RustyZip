@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Stacked archive books / zipper badge -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M30,30 h48 a6,6 0 0 1 6,6 v10 h-60 v-10 a6,6 0 0 1 6,-6 z" />
+    <path
+        android:fillColor="#FFE0B2"
+        android:pathData="M24,49 h60 v12 h-60 z" />
+    <path
+        android:fillColor="#FFCC80"
+        android:pathData="M24,64 h60 v10 a6,6 0 0 1 -6,6 h-48 a6,6 0 0 1 -6,-6 z" />
+    <!-- Vertical zipper clasp -->
+    <path
+        android:fillColor="#3E2723"
+        android:pathData="M48,26 h12 v56 h-12 z" />
+    <path
+        android:fillColor="#FFD54F"
+        android:pathData="M51,33 h6 v5 h-6 z M51,43 h6 v5 h-6 z M51,53 h6 v5 h-6 z M50,64 h8 v10 h-8 z" />
+</vector>

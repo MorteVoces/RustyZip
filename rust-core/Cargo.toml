@@ -1,0 +1,31 @@
+[package]
+name = "rpr_core"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "rpr_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+jni = "0.21"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+zip = { version = "2.2", default-features = false, features = ["deflate", "aes-crypto", "time", "bzip2"] }
+sevenz-rust2 = { version = "0.14", default-features = false, features = ["compress", "aes256", "bzip2", "deflate"] }
+tar = "0.4"
+flate2 = { version = "1.0", default-features = false, features = ["rust_backend"] }
+bzip2-rs = "0.1"
+lzma-rs = "0.3"
+unrar = "0.5"
+walkdir = "2.5"
+anyhow = "1.0"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = "symbols"
+
+[patch.crates-io]
+unrar_sys = { path = "vendor/unrar_sys" }
