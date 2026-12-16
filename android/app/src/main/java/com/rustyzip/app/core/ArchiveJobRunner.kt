@@ -587,10 +587,11 @@ class DefaultArchiveJobRunner(
                 ArchiveForegroundService.startOrUpdate(it, batchTitle, idx.toLong(), totalPacks.toLong(), outFile.name)
             }
 
+            val engineFormat = if (format.equals("apks", ignoreCase = true)) "zip" else format
             val res = engine.compressPro(
                 inputPaths = pack.inputPaths,
                 outputPath = outFile.absolutePath,
-                format = format,
+                format = engineFormat,
                 mode = mode,
                 password = password,
                 splitSizeBytes = splitSizeBytes,

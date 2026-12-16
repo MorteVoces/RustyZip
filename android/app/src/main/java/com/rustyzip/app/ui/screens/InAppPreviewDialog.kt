@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -110,6 +111,130 @@ private suspend fun decodeSampledBitmap(file: File, maxDim: Int = 2048): Bitmap?
             BitmapFactory.decodeFile(file.absolutePath, opts)
         }.getOrNull()
     }
+
+private val thumbnailCache = LruCache<String, Bitmap>(160)
+
+suspend fun loadLocalThumbnail(file: File, maxDim: Int = 160): Bitmap? {
+    val key = "${file.absolutePath}_${file.lastModified()}_$maxDim"
+    thumbnailCache.get(key)?.let { return it }
+    val bmp = decodeSampledBitmap(file, maxDim)
+    if (bmp != null) {
+        thumbnailCache.put(key, bmp)
+    }
+    return bmp
+}
+
+@Composable
+fun LocalImageGalleryDialog(
+    imageFiles: List<File>,
+    initialIndex: Int,
+    onDismiss: () -> Unit
+) {
+    if (imageFiles.isEmpty()) {
+        onDismiss()
+        return
+    }
+    val context = LocalContext.current
+    val safeInitial = initialIndex.coerceIn(0, (imageFiles.size - 1).coerceAtLeast(0))
+    val pagerState = rememberPagerState(initialPage = safeInitial, pageCount = { imageFiles.size })
+    val loadedBitmaps = remember { mutableStateMapOf<String, Bitmap?>() }
+    val loadingKeys = remember { mutableStateMapOf<String, Boolean>() }
+    val currentFile = imageFiles.getOrNull(pagerState.currentPage)
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFF0E0E10))
+        ) {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize()
+            ) { page ->
+                val file = imageFiles[page]
+                LaunchedEffect(file.absolutePath) {
+                    if (loadedBitmaps[file.absolutePath] == null && loadingKeys[file.absolutePath] != true) {
+                        loadingKeys[file.absolutePath] = true
+                        loadedBitmaps[file.absolutePath] = decodeSampledBitmap(file, maxDim = 2048)
+                        loadingKeys[file.absolutePath] = false
+                    }
+                }
+                val bmp = loadedBitmaps[file.absolutePath]
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    when {
+                        bmp != null -> {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = file.name,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        loadingKeys[file.absolutePath] == true -> {
+                            CircularProgressIndicator(color = Color.White)
+                        }
+                        else -> {
+                            Text(
+                                text = "Gagal memuat gambar",
+                                color = Color.White.copy(alpha = 0.7f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Top overlay bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .padding(horizontal = 8.dp, vertical = 12.dp)
+                    .align(Alignment.TopCenter),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_close), tint = Color.White)
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = currentFile?.name ?: "",
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${pagerState.currentPage + 1} / ${imageFiles.size} • ${Formatters.formatSize(currentFile?.length() ?: 0L)}",
+                        color = Color.White.copy(alpha = 0.75f),
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+                if (currentFile != null) {
+                    IconButton(onClick = {
+                        ExternalLauncher.shareFile(context, currentFile).onFailure {
+                            Toast.makeText(context, it.message ?: "Gagal membagikan", Toast.LENGTH_SHORT).show()
+                        }
+                    }) {
+                        Icon(Icons.Default.Share, contentDescription = stringResource(R.string.action_share), tint = Color.White)
+                    }
+                    IconButton(onClick = {
+                        ExternalLauncher.openFileExternally(context, currentFile).onFailure {
+                            Toast.makeText(context, "Tidak ada aplikasi untuk membuka ${currentFile.name}", Toast.LENGTH_SHORT).show()
+                        }
+                    }) {
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = stringResource(R.string.action_open), tint = Color.White)
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 fun InAppImageGalleryDialog(

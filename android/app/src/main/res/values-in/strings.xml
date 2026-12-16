@@ -193,4 +193,34 @@
     <string name="multizip_remove_pack">Hapus paket</string>
     <string name="multizip_empty_hint">Ketuk file di folder mana saja untuk menambahkan ke paket aktif</string>
     <string name="multizip_archive_name">Nama arsip</string>
+
+    <!-- App Backup & APK Installer -->
+    <string name="home_action_app_backup">Backup Aplikasi</string>
+    <string name="home_action_app_backup_sub">Zip aplikasi terinstall</string>
+    <string name="app_backup_title">Backup Aplikasi</string>
+    <string name="app_backup_search_hint">Cari aplikasi terinstall…</string>
+    <string name="app_backup_filter_user">Aplikasi Pengguna</string>
+    <string name="app_backup_filter_all">Semua</string>
+    <string name="app_backup_loading">Memuat daftar aplikasi…</string>
+    <string name="app_backup_empty">Tidak ada aplikasi ditemukan</string>
+    <string name="app_backup_split_badge">Split APK</string>
+    <string name="app_backup_fab">Backup &amp; Zip (%1$d)</string>
+    <string name="app_backup_confirm_title">Backup %1$d Aplikasi</string>
+    <string name="app_backup_format_label">Format Arsip</string>
+    <string name="app_backup_output_label">Folder Output</string>
+    <string name="app_backup_store_note">Menggunakan mode Store (tanpa kompresi ulang) untuk kecepatan penuh.</string>
+    <string name="app_backup_start">Mulai Backup</string>
+    <string name="app_backup_count_sub">%1$d aplikasi</string>
+    <string name="apk_install_action">Install Aplikasi</string>
+    <string name="apk_install_banner_title">Paket Aplikasi Android</string>
+    <string name="apk_install_banner_sub">Install langsung (direct streaming) tanpa ekstrak ke disk</string>
+    <string name="apk_install_dialog_title">Paket Aplikasi Android</string>
+    <string name="apk_install_dialog_message">Install %1$s langsung atau lihat isi arsipnya?</string>
+    <string name="apk_install_inspect">Lihat Isi Arsip</string>
+    <string name="apk_install_permission_needed">Izinkan install aplikasi tidak dikenal di Pengaturan, lalu coba lagi</string>
+    <string name="apk_install_preparing">Menyiapkan instalasi…</string>
+    <string name="apk_install_streaming">Memproses %1$s…</string>
+    <string name="apk_install_success">Aplikasi berhasil diinstall!</string>
+    <string name="apk_install_failed">Instalasi gagal: %1$s</string>
+    <string name="apk_install_no_apk">Tidak ada file APK ditemukan di dalam arsip</string>
 </resources>

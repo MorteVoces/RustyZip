@@ -193,4 +193,34 @@
     <string name="multizip_remove_pack">Remove pack</string>
     <string name="multizip_empty_hint">Tap files across any folders to add to the active pack</string>
     <string name="multizip_archive_name">Archive name</string>
+
+    <!-- App Backup & APK Installer -->
+    <string name="home_action_app_backup">Backup Apps</string>
+    <string name="home_action_app_backup_sub">Zip installed apps</string>
+    <string name="app_backup_title">Backup Apps</string>
+    <string name="app_backup_search_hint">Search installed apps…</string>
+    <string name="app_backup_filter_user">User Apps</string>
+    <string name="app_backup_filter_all">All</string>
+    <string name="app_backup_loading">Loading installed apps…</string>
+    <string name="app_backup_empty">No apps found</string>
+    <string name="app_backup_split_badge">Split APK</string>
+    <string name="app_backup_fab">Backup &amp; Zip (%1$d)</string>
+    <string name="app_backup_confirm_title">Backup %1$d App(s)</string>
+    <string name="app_backup_format_label">Archive Format</string>
+    <string name="app_backup_output_label">Output Folder</string>
+    <string name="app_backup_store_note">Uses Store mode (no re-compression) for full flash speed.</string>
+    <string name="app_backup_start">Start Backup</string>
+    <string name="app_backup_count_sub">%1$d apps</string>
+    <string name="apk_install_action">Install App</string>
+    <string name="apk_install_banner_title">Installable Android Package</string>
+    <string name="apk_install_banner_sub">Direct streaming install without extracting to disk</string>
+    <string name="apk_install_dialog_title">Android App Package</string>
+    <string name="apk_install_dialog_message">Install %1$s directly or inspect its archive contents?</string>
+    <string name="apk_install_inspect">Inspect Archive</string>
+    <string name="apk_install_permission_needed">Allow installing unknown apps in Settings, then try again</string>
+    <string name="apk_install_preparing">Preparing installation…</string>
+    <string name="apk_install_streaming">Streaming %1$s…</string>
+    <string name="apk_install_success">App installed successfully!</string>
+    <string name="apk_install_failed">Installation failed: %1$s</string>
+    <string name="apk_install_no_apk">No APK files found inside this archive</string>
 </resources>

@@ -1,8 +1,11 @@
 package com.rustyzip.app.ui.screens
 
+import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -70,13 +73,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -129,6 +135,7 @@ fun FileManagerTab(
     var sortBy by remember { mutableStateOf(SortBy.NAME) }
     var showSortMenu by remember { mutableStateOf(false) }
     var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var previewImagesState by remember { mutableStateOf<Pair<List<File>, Int>?>(null) }
 
     LaunchedEffect(scrollToTopTrigger) {
         if (scrollToTopTrigger > 0) {
@@ -593,11 +600,23 @@ fun FileManagerTab(
                                             when {
                                                 file.isDirectory -> onNavigateDir(file)
                                                 ArchiveFormat.isArchiveFile(file.name) -> onOpenArchive(file)
+                                                PreviewHelper.isImageEntry(file.name) -> {
+                                                    val imgs = filtered.filter { it.isFile && PreviewHelper.isImageEntry(it.name) }
+                                                    val idx = imgs.indexOfFirst { it.absolutePath == file.absolutePath }.coerceAtLeast(0)
+                                                    previewImagesState = imgs to idx
+                                                }
                                                 else -> onOpenRegularFile(file)
                                             }
                                         }
                                     }
                                 },
+                                onThumbnailClick = if (!file.isDirectory && PreviewHelper.isImageEntry(file.name)) {
+                                    {
+                                        val imgs = filtered.filter { it.isFile && PreviewHelper.isImageEntry(it.name) }
+                                        val idx = imgs.indexOfFirst { it.absolutePath == file.absolutePath }.coerceAtLeast(0)
+                                        previewImagesState = imgs to idx
+                                    }
+                                } else null,
                                 onLongClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     if (isMultiZipMode) {
@@ -630,6 +649,14 @@ fun FileManagerTab(
             }
         }
     }
+
+    previewImagesState?.let { (imgs, idx) ->
+        LocalImageGalleryDialog(
+            imageFiles = imgs,
+            initialIndex = idx,
+            onDismiss = { previewImagesState = null }
+        )
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -643,6 +670,7 @@ private fun FileRowCard(
     showOverflowMenu: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onThumbnailClick: (() -> Unit)? = null,
     onTogglePackBadge: () -> Unit,
     onOpen: () -> Unit,
     onCompress: () -> Unit,
@@ -681,21 +709,50 @@ private fun FileRowCard(
                 .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = if (showOverflowMenu) 4.dp else 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val isImage = !file.isDirectory && PreviewHelper.isImageEntry(file.name)
+            val thumbnail by produceState<Bitmap?>(initialValue = null, key1 = file.absolutePath, key2 = file.lastModified()) {
+                value = if (isImage) loadLocalThumbnail(file, maxDim = 160) else null
+            }
             Surface(
                 color = if (selected) MaterialTheme.colorScheme.primary
                 else if (file.isDirectory) MaterialTheme.colorScheme.primaryContainer
                 else MaterialTheme.colorScheme.secondaryContainer,
                 shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.size(42.dp)
+                modifier = Modifier
+                    .size(44.dp)
+                    .then(if (onThumbnailClick != null) Modifier.clickable(onClick = onThumbnailClick) else Modifier)
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = if (selected && !isMultiZipMode) Icons.Default.CheckCircle else icon,
-                        contentDescription = null,
-                        tint = if (selected) MaterialTheme.colorScheme.onPrimary
-                        else if (file.isDirectory) MaterialTheme.colorScheme.onPrimaryContainer
-                        else MaterialTheme.colorScheme.onSecondaryContainer
-                    )
+                    if (thumbnail != null) {
+                        Image(
+                            bitmap = thumbnail!!.asImageBitmap(),
+                            contentDescription = file.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        if (selected && !isMultiZipMode) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimary
+                                )
+                            }
+                        }
+                    } else {
+                        Icon(
+                            imageVector = if (selected && !isMultiZipMode) Icons.Default.CheckCircle else icon,
+                            contentDescription = null,
+                            tint = if (selected) MaterialTheme.colorScheme.onPrimary
+                            else if (file.isDirectory) MaterialTheme.colorScheme.onPrimaryContainer
+                            else MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
                 }
             }
             Spacer(Modifier.width(12.dp))

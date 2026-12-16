@@ -33,11 +33,13 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -69,6 +71,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rustyzip.app.R
+import com.rustyzip.app.core.ApkInstaller
 import com.rustyzip.app.core.AppArchiveJobRunner
 import com.rustyzip.app.core.ArchiveEngine
 import com.rustyzip.app.core.ArchiveEntry
@@ -130,6 +133,10 @@ fun ArchiveViewerScreen(
     // In-place ZIP editing state
     val isEditableZip = remember(archiveFile.name) {
         archiveFile.extension.equals("zip", ignoreCase = true)
+    }
+    val hasInstallableApk = remember(archiveFile.name, allEntries) {
+        archiveFile.extension.equals("apk", ignoreCase = true) ||
+            allEntries.any { !it.isDir && ApkInstaller.isApkEntryName(it.path) }
     }
     var pendingZipRenamePath by remember { mutableStateOf<String?>(null) }
     var showZipDeleteConfirm by remember { mutableStateOf(false) }
@@ -574,6 +581,99 @@ fun ArchiveViewerScreen(
                 }
             }
             HorizontalDivider()
+
+            if (!isLoading && hasInstallableApk) {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.InstallMobile,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.apk_install_banner_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                text = stringResource(R.string.apk_install_banner_sub),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                if (!ApkInstaller.canInstallPackages(context)) {
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(R.string.apk_install_permission_needed),
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    ApkInstaller.openInstallPermissionSettings(context)
+                                    return@Button
+                                }
+                                scope.launch {
+                                    progressTitle = context.getString(R.string.apk_install_preparing)
+                                    progressCurrent = 0
+                                    progressTotal = 0
+                                    progressFile = archiveFile.name
+                                    val result = ApkInstaller.installFromArchive(
+                                        context = context,
+                                        archiveFile = archiveFile,
+                                        engine = engine,
+                                        password = password,
+                                        onProgress = { msg -> progressFile = msg }
+                                    )
+                                    progressTitle = null
+                                    result.onFailure { err ->
+                                        val msg = err.message ?: "Error"
+                                        if (msg.contains("password", ignoreCase = true) ||
+                                            msg.contains("encrypt", ignoreCase = true) ||
+                                            msg.contains("dekripsi", ignoreCase = true)
+                                        ) {
+                                            showPasswordDialog = true
+                                        } else {
+                                            Toast.makeText(
+                                                context,
+                                                context.getString(R.string.apk_install_failed, msg),
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.InstallMobile,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.apk_install_action))
+                        }
+                    }
+                }
+            }
 
             when {
                 isLoading -> {

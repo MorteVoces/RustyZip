@@ -30,11 +30,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.InstallMobile
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -51,6 +55,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.rustyzip.app.R
 import com.rustyzip.app.ui.theme.AppThemeOption
+import com.rustyzip.app.core.ApkInstaller
 import com.rustyzip.app.core.AppArchiveJobRunner
 import com.rustyzip.app.core.ArchiveFormat
 import com.rustyzip.app.core.ArchiveJobState
@@ -77,6 +82,7 @@ import com.rustyzip.app.ui.components.PasswordVaultDialog
 import com.rustyzip.app.ui.components.ProgressDialog
 import com.rustyzip.app.ui.components.RenameDialog
 import com.rustyzip.app.ui.components.SettingsDialog
+import com.rustyzip.app.ui.screens.AppBackupScreen
 import com.rustyzip.app.ui.screens.ArchiveViewerScreen
 import com.rustyzip.app.ui.screens.ArchivesTab
 import com.rustyzip.app.ui.screens.FileManagerTab
@@ -284,6 +290,9 @@ class MainActivity : FragmentActivity() {
         var showDefaultDirPicker by remember { mutableStateOf(false) }
         var showPasswordVault by remember { mutableStateOf(false) }
         var showDuplicateFinder by remember { mutableStateOf(false) }
+        var showAppBackupScreen by remember { mutableStateOf(false) }
+        var pendingInstallPackageFile by remember { mutableStateOf<File?>(null) }
+        var apkInstallStatus by remember { mutableStateOf<String?>(null) }
         var cacheSizeBytes by remember { mutableStateOf(0L) }
         var defaultDestDir by remember { mutableStateOf(RprPrefs.getLastDestDir(this@MainActivity)) }
 
@@ -340,9 +349,9 @@ class MainActivity : FragmentActivity() {
         }
 
         // Natural Back Button Hierarchy:
-        // Child screens (ArchiveViewerScreen, FileManagerTab, ArchivesTab) handle inner states first.
+        // Child screens (ArchiveViewerScreen, AppBackupScreen, FileManagerTab, ArchivesTab) handle inner states first.
         // Here: Tab 1/2 -> Tab 0 (Home), Tab 0 -> Double-Back within 2s to exit.
-        BackHandler(enabled = openedArchiveFile == null) {
+        BackHandler(enabled = openedArchiveFile == null && !showAppBackupScreen) {
             if (selectedTab != 0) {
                 selectedTab = 0
             } else {
@@ -430,6 +439,7 @@ class MainActivity : FragmentActivity() {
                                     onGoToCompressFiles = { selectedTab = 2 },
                                     onGoToAllArchives = { selectedTab = 1 },
                                     onGoToFileManager = { selectedTab = 2 },
+                                    onOpenAppBackup = { showAppBackupScreen = true },
                                     onOpenArchive = { openedArchiveFile = it },
                                     onExtractArchive = { pendingExtractArchives = listOf(it) },
                                     onShareArchive = { file -> shareFilesWithToast(listOf(file), expandSplit = true) },
@@ -494,7 +504,13 @@ class MainActivity : FragmentActivity() {
                                         }
                                     },
                                     onNavigateDir = { currentFileDir = it },
-                                    onOpenArchive = { openedArchiveFile = it },
+                                    onOpenArchive = { file ->
+                                        if (ApkInstaller.isInstallablePackageFile(file)) {
+                                            pendingInstallPackageFile = file
+                                        } else {
+                                            openedArchiveFile = file
+                                        }
+                                    },
                                     onOpenRegularFile = { file ->
                                         ExternalLauncher.openFileExternally(this@MainActivity, file).onFailure {
                                             Toast.makeText(
@@ -519,6 +535,18 @@ class MainActivity : FragmentActivity() {
                         }
                     }
                 }
+            }
+
+            // Full-screen App Backup overlay with smooth fade + slide transition
+            AnimatedVisibility(
+                visible = showAppBackupScreen,
+                enter = fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 12 },
+                exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { it / 12 }
+            ) {
+                AppBackupScreen(
+                    onClose = { showAppBackupScreen = false },
+                    onBackupCompleted = { refreshAll() }
+                )
             }
 
             // Full-screen Archive Viewer overlay with smooth fade + slide transition
@@ -955,6 +983,69 @@ class MainActivity : FragmentActivity() {
                         Toast.LENGTH_SHORT
                     ).show()
                 }
+            )
+        }
+
+        // Direct-streaming APK/APKS/XAPK install prompt when tapped in File Manager
+        pendingInstallPackageFile?.let { pkgFile ->
+            AlertDialog(
+                onDismissRequest = { pendingInstallPackageFile = null },
+                icon = { Icon(Icons.Default.InstallMobile, contentDescription = null) },
+                title = { Text(stringResource(R.string.apk_install_dialog_title)) },
+                text = { Text(stringResource(R.string.apk_install_dialog_message, pkgFile.name)) },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            pendingInstallPackageFile = null
+                            if (!ApkInstaller.canInstallPackages(this@MainActivity)) {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    getString(R.string.apk_install_permission_needed),
+                                    Toast.LENGTH_LONG
+                                ).show()
+                                ApkInstaller.openInstallPermissionSettings(this@MainActivity)
+                                return@Button
+                            }
+                            scope.launch {
+                                apkInstallStatus = pkgFile.name
+                                val res = ApkInstaller.installFromArchive(
+                                    context = this@MainActivity,
+                                    archiveFile = pkgFile,
+                                    onProgress = { msg -> apkInstallStatus = msg }
+                                )
+                                apkInstallStatus = null
+                                res.onFailure { err ->
+                                    Toast.makeText(
+                                        this@MainActivity,
+                                        getString(R.string.apk_install_failed, err.message ?: "Error"),
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                        }
+                    ) {
+                        Text(stringResource(R.string.apk_install_action))
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            pendingInstallPackageFile = null
+                            openedArchiveFile = pkgFile
+                        }
+                    ) {
+                        Text(stringResource(R.string.apk_install_inspect))
+                    }
+                }
+            )
+        }
+
+        apkInstallStatus?.let { statusText ->
+            ProgressDialog(
+                title = stringResource(R.string.apk_install_preparing),
+                current = 0L,
+                total = 0L,
+                currentFile = statusText
             )
         }
 

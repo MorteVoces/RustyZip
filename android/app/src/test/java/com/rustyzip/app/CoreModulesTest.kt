@@ -1,5 +1,7 @@
 package com.rustyzip.app
 
+import com.rustyzip.app.core.ApkInstaller
+import com.rustyzip.app.core.AppBackupManager
 import com.rustyzip.app.core.ArchiveEngine
 import com.rustyzip.app.core.ArchiveEntry
 import com.rustyzip.app.core.ArchiveFormat
@@ -403,5 +405,26 @@ class CoreModulesTest {
         assertEquals(1, cancelRes.succeededCount)
         assertEquals(1, cancelRes.createdFiles.size)
         assertTrue(cancellingRunner.state.value is ArchiveJobState.Cancelled)
+    }
+
+    @Test
+    fun appBackupManager_sanitizeAppArchiveName_producesCleanFilenames() {
+        assertEquals("WhatsApp_v2.26.1", AppBackupManager.sanitizeAppArchiveName("WhatsApp", "2.26.1"))
+        assertEquals("WhatsApp_v2.26.1", AppBackupManager.sanitizeAppArchiveName("WhatsApp", "v2.26.1"))
+        assertEquals("My_App_Pro_Max_v1.0.0", AppBackupManager.sanitizeAppArchiveName("  My App: Pro/Max* ", "V1.0.0"))
+        assertEquals("RustyZip", AppBackupManager.sanitizeAppArchiveName("RustyZip", ""))
+        assertEquals("App_v3.2", AppBackupManager.sanitizeAppArchiveName("   ", "3.2"))
+    }
+
+    @Test
+    fun apkInstaller_isApkEntryName_filtersValidApksAndIgnoresMacOsMetadata() {
+        assertTrue(ApkInstaller.isApkEntryName("base.apk"))
+        assertTrue(ApkInstaller.isApkEntryName("splits/config.arm64_v8a.APK"))
+        assertTrue(ApkInstaller.isApkEntryName("nested\\split_config.en.apk"))
+        assertFalse(ApkInstaller.isApkEntryName("__MACOSX/base.apk"))
+        assertFalse(ApkInstaller.isApkEntryName("folder/__MACOSX/split.apk"))
+        assertFalse(ApkInstaller.isApkEntryName("._base.apk"))
+        assertFalse(ApkInstaller.isApkEntryName("manifest.json"))
+        assertFalse(ApkInstaller.isApkEntryName(""))
     }
 }
