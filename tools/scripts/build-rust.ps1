@@ -6,7 +6,17 @@ $env:CARGO_HOME  = Join-Path $Root 'tools\cargo'
 $env:PATH        = "$(Join-Path $Root 'tools\cargo\bin');$env:PATH"
 
 if (-not $env:ANDROID_NDK_HOME) {
-    $env:ANDROID_NDK_HOME = Join-Path $env:LOCALAPPDATA 'Android\Sdk\ndk\28.2.13676358'
+    $SdkRoot = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { Join-Path $env:LOCALAPPDATA 'Android\Sdk' }
+    $NdkDir = Join-Path $SdkRoot 'ndk'
+    if (Test-Path $NdkDir) {
+        $LatestNdk = Get-ChildItem $NdkDir -Directory | Sort-Object Name -Descending | Select-Object -First 1
+        if ($LatestNdk) {
+            $env:ANDROID_NDK_HOME = $LatestNdk.FullName
+        }
+    }
+}
+if (-not $env:ANDROID_NDK_HOME -or -not (Test-Path $env:ANDROID_NDK_HOME)) {
+    throw "ANDROID_NDK_HOME not found. Set ANDROID_NDK_HOME or install Android NDK under ANDROID_HOME/ndk."
 }
 
 $RustCoreDir = Join-Path $Root 'rust-core'

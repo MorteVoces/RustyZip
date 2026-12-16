@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 108 108">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2C1812"/>
+      <stop offset="100%" stop-color="#16100E"/>
+    </linearGradient>
+    <linearGradient id="front" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FF7A3D"/>
+      <stop offset="100%" stop-color="#C44D1B"/>
+    </linearGradient>
+  </defs>
+  <rect width="108" height="108" rx="24" fill="url(#bg)"/>
+  <circle cx="54" cy="54" r="40" fill="#FF8A50" fill-opacity="0.10"/>
+  <path fill="#9E3A12" d="M30,30 L48,30 L53,36 L78,36 C81.3,36 84,38.7 84,42 L84,72 C84,75.3 81.3,78 78,78 L30,78 C26.7,78 24,75.3 24,72 L24,36 C24,32.7 26.7,30 30,30 Z"/>
+  <path fill="url(#front)" d="M24,42 L84,42 L84,73 C84,76.8 80.8,80 77,80 L31,80 C27.2,80 24,76.8 24,73 Z"/>
+  <rect x="50" y="42" width="8" height="22" fill="#1C1210"/>
+  <path fill="#FFE5D9" d="M50,45 H54 V48 H50 Z M54,49 H58 V52 H54 Z M50,53 H54 V56 H50 Z M54,57 H58 V60 H54 Z"/>
+  <rect x="46" y="62" width="16" height="12" rx="2" fill="#FFFFFF"/>
+  <rect x="51" y="66" width="6" height="4" fill="#C44D1B"/>
+</svg>
