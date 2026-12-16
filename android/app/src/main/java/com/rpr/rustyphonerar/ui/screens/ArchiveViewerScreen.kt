@@ -57,9 +57,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.rpr.rustyphonerar.R
 import com.rpr.rustyphonerar.core.AppArchiveJobRunner
 import com.rpr.rustyphonerar.core.ArchiveEngine
 import com.rpr.rustyphonerar.core.ArchiveEntry
@@ -399,9 +401,9 @@ fun ArchiveViewerScreen(
                 text = {
                     Text(
                         if (selectedEntryPaths.isNotEmpty()) {
-                            "Ekstrak (${selectedEntryPaths.size})"
+                            stringResource(R.string.action_extract_count, selectedEntryPaths.size)
                         } else {
-                            "Ekstrak Semua"
+                            stringResource(R.string.action_extract_all)
                         }
                     )
                 }
@@ -425,7 +427,7 @@ fun ArchiveViewerScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Akar Arsip",
+                    text = stringResource(R.string.archive_root),
                     style = MaterialTheme.typography.labelLarge,
                     color = if (segments.isEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     fontWeight = if (segments.isEmpty()) FontWeight.Bold else FontWeight.Normal,
@@ -462,7 +464,7 @@ fun ArchiveViewerScreen(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             CircularProgressIndicator()
                             Spacer(Modifier.height(12.dp))
-                            Text("Membaca isi arsip...")
+                            Text(stringResource(R.string.reading_archive))
                         }
                     }
                 }
@@ -484,14 +486,14 @@ fun ArchiveViewerScreen(
                                     showPasswordDialog = true
                                 },
                                 leadingIcon = { Icon(Icons.Default.Lock, null, Modifier.size(18.dp)) },
-                                label = { Text("Masukkan Password") }
+                                label = { Text(stringResource(R.string.action_enter_password)) }
                             )
                         }
                     }
                 }
                 visibleNodes.isEmpty() -> {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("Arsip kosong", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(stringResource(R.string.empty_archive), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 else -> {

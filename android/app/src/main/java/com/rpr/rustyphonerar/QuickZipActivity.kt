@@ -76,7 +76,8 @@ class QuickZipActivity : ComponentActivity() {
         }
 
         setContent {
-            RustyPhoneRarTheme {
+            val themeOption = remember { RprPrefs.getTheme(this@QuickZipActivity) }
+            RustyPhoneRarTheme(themeOption = themeOption) {
                 QuickZipSheetHost(uris = sharedUris)
             }
         }

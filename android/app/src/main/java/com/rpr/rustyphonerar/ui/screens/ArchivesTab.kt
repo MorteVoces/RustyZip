@@ -58,9 +58,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.rpr.rustyphonerar.R
 import com.rpr.rustyphonerar.core.ArchiveFormat
 import com.rpr.rustyphonerar.core.FolderSortBy
 import com.rpr.rustyphonerar.core.Formatters
@@ -128,7 +130,7 @@ fun ArchivesTab(
         topBar = {
             if (isMultiSelect) {
                 TopAppBar(
-                    title = { Text("${selectedPaths.size} dipilih") },
+                    title = { Text(stringResource(R.string.selected_count, selectedPaths.size)) },
                     navigationIcon = {
                         IconButton(onClick = { selectedPaths = emptySet() }) {
                             Icon(Icons.Default.Close, contentDescription = "Batal")
@@ -186,9 +188,9 @@ fun ArchivesTab(
                 TopAppBar(
                     title = {
                         Column {
-                            Text("RustyPhoneRar", fontWeight = FontWeight.Bold)
+                            Text(stringResource(R.string.app_name), fontWeight = FontWeight.Bold)
                             Text(
-                                text = "${filtered.size} arsip terdeteksi",
+                                text = stringResource(R.string.archives_count, filtered.size),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -210,7 +212,7 @@ fun ArchivesTab(
                                     DropdownMenuItem(
                                         text = {
                                             Text(
-                                                "Urutkan Folder",
+                                                stringResource(R.string.sort_folders_header),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.primary
                                             )
@@ -219,9 +221,14 @@ fun ArchivesTab(
                                         enabled = false
                                     )
                                     FolderSortBy.entries.forEach { option ->
+                                        val label = when (option) {
+                                            FolderSortBy.COUNT -> stringResource(R.string.sort_folder_count)
+                                            FolderSortBy.DATE -> stringResource(R.string.sort_date)
+                                            FolderSortBy.NAME -> stringResource(R.string.sort_folder_name)
+                                        }
                                         DropdownMenuItem(
                                             text = {
-                                                Text(if (option == folderSortBy) "✓ ${option.label}" else option.label)
+                                                Text(if (option == folderSortBy) "✓ $label" else label)
                                             },
                                             onClick = {
                                                 folderSortBy = option
@@ -232,7 +239,7 @@ fun ArchivesTab(
                                     DropdownMenuItem(
                                         text = {
                                             Text(
-                                                "Urutkan Arsip",
+                                                stringResource(R.string.sort_archives_header),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.primary
                                             )
@@ -242,10 +249,16 @@ fun ArchivesTab(
                                     )
                                 }
                                 SortBy.entries.forEach { option ->
+                                    val label = when (option) {
+                                        SortBy.DATE -> stringResource(R.string.sort_date)
+                                        SortBy.NAME -> stringResource(R.string.sort_name)
+                                        SortBy.SIZE -> stringResource(R.string.sort_size)
+                                        SortBy.TYPE -> stringResource(R.string.sort_type)
+                                    }
                                     DropdownMenuItem(
                                         text = {
                                             Text(
-                                                text = if (option == sortBy) "✓ ${option.label}" else option.label
+                                                text = if (option == sortBy) "✓ $label" else label
                                             )
                                         },
                                         onClick = {
@@ -271,7 +284,7 @@ fun ArchivesTab(
                 ExtendedFloatingActionButton(
                     onClick = onZipFromGallery,
                     icon = { Icon(Icons.Default.PhotoLibrary, contentDescription = null) },
-                    text = { Text("Zip dari Galeri") }
+                    text = { Text(stringResource(R.string.zip_from_gallery)) }
                 )
             }
         }
@@ -285,7 +298,7 @@ fun ArchivesTab(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Cari file arsip (.rar, .zip, .7z)...") },
+                    placeholder = { Text(stringResource(R.string.search_archives_hint)) },
                     singleLine = true,
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
@@ -300,7 +313,7 @@ fun ArchivesTab(
                 )
             }
 
-            // Segmented Toggle: Per Folder Asal vs Semua (1 List)
+            // Segmented Toggle: Folder | Daftar (Folders | List)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -314,14 +327,14 @@ fun ArchivesTab(
                         onClick = { groupedByFolder = true },
                         shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
                     ) {
-                        Text("Per Folder Asal")
+                        Text(stringResource(R.string.view_folders))
                     }
                     SegmentedButton(
                         selected = !groupedByFolder,
                         onClick = { groupedByFolder = false },
                         shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
                     ) {
-                        Text("Semua (1 List)")
+                        Text(stringResource(R.string.view_list))
                     }
                 }
             }
@@ -346,7 +359,7 @@ fun ArchivesTab(
                                 modifier = Modifier.size(18.dp)
                             )
                         },
-                        label = { Text("Pindah ke 1 Folder") }
+                        label = { Text(stringResource(R.string.action_move)) }
                     )
                     AssistChip(
                         onClick = {

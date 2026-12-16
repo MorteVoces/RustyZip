@@ -1,0 +1,90 @@
+<resources>
+    <string name="app_name">RustyPhoneRar</string>
+    <string name="quick_zip_label">Kompres dengan RustyPhoneRar</string>
+
+    <!-- Navigation -->
+    <string name="tab_archives">Arsip</string>
+    <string name="tab_files">File</string>
+
+    <!-- Archives Tab -->
+    <string name="archives_count">%1$d arsip</string>
+    <string name="view_folders">Folder</string>
+    <string name="view_list">Daftar</string>
+    <string name="search_archives_hint">Cari file arsip (.rar, .zip, .7z)…</string>
+    <string name="zip_from_gallery">Zip dari Galeri</string>
+    <string name="empty_archives">Belum ada arsip ditemukan</string>
+    <string name="scanning_archives">Memindai arsip…</string>
+    <string name="selected_count">%1$d dipilih</string>
+
+    <!-- Common Actions -->
+    <string name="action_search">Cari</string>
+    <string name="action_sort">Urutkan</string>
+    <string name="action_refresh">Pindai Ulang</string>
+    <string name="action_settings">Pengaturan</string>
+    <string name="action_cancel">Batal</string>
+    <string name="action_close">Tutup</string>
+    <string name="action_done">Selesai</string>
+    <string name="action_open">Buka</string>
+    <string name="action_select_all">Pilih Semua</string>
+    <string name="action_move">Pindahkan</string>
+    <string name="action_copy">Salin</string>
+    <string name="action_share">Bagikan</string>
+    <string name="action_extract">Ekstrak</string>
+    <string name="action_extract_all">Ekstrak Semua</string>
+    <string name="action_extract_count">Ekstrak (%1$d)</string>
+    <string name="action_compress">Kompres</string>
+    <string name="action_compress_count">Kompres (%1$d)</string>
+    <string name="action_delete">Hapus</string>
+    <string name="action_rename">Ubah Nama</string>
+    <string name="action_new_folder">Folder Baru</string>
+    <string name="action_back">Kembali</string>
+    <string name="action_verify">Uji Integritas</string>
+    <string name="action_password">Password</string>
+    <string name="action_enter_password">Masukkan Password</string>
+
+    <!-- Sort Labels -->
+    <string name="sort_folders_header">Urutkan Folder</string>
+    <string name="sort_archives_header">Urutkan Arsip</string>
+    <string name="sort_date">Terbaru</string>
+    <string name="sort_name">Nama A–Z</string>
+    <string name="sort_size">Ukuran Terbesar</string>
+    <string name="sort_type">Tipe</string>
+    <string name="sort_folder_count">Jumlah Arsip</string>
+    <string name="sort_folder_name">Nama Folder</string>
+
+    <!-- File Manager -->
+    <string name="file_manager_title">File Manager</string>
+    <string name="search_folder_hint">Cari di folder ini…</string>
+    <string name="empty_folder">Folder kosong</string>
+
+    <!-- Archive Viewer -->
+    <string name="archive_root">Akar Arsip</string>
+    <string name="reading_archive">Membaca isi arsip…</string>
+    <string name="empty_archive">Arsip kosong</string>
+
+    <!-- Settings & About -->
+    <string name="settings_title">Pengaturan</string>
+    <string name="settings_theme_title">Tema Aplikasi</string>
+    <string name="settings_theme_subtitle">Gelap/Terang mengikuti sistem HP</string>
+    <string name="theme_dynamic">Material You</string>
+    <string name="theme_rusty">Rusty Copper</string>
+    <string name="theme_ocean">Midnight Ocean</string>
+    <string name="theme_emerald">Emerald Forest</string>
+    <string name="theme_violet">Royal Violet</string>
+
+    <string name="settings_cache_title">Cache Pratinjau Arsip</string>
+    <string name="settings_cache_used">Terpakai: %1$s / 200 MB (LRU otomatis)</string>
+    <string name="settings_clear_cache">Bersihkan Cache</string>
+    <string name="settings_output_dir_title">Folder Output Default</string>
+    <string name="settings_output_dir_hint">Ketuk untuk mengubah folder tujuan default</string>
+
+    <string name="about_title">Tentang Aplikasi</string>
+    <string name="about_version">Versi %1$s</string>
+    <string name="about_description">Manajer arsip &amp; kompresor 100%% lossless yang cepat untuk Android, ditenagai mesin Rust dan Jetpack Compose.</string>
+    <string name="about_github_button">Lihat di GitHub</string>
+
+    <!-- Permission Screen -->
+    <string name="permission_title">Izin Akses Penyimpanan</string>
+    <string name="permission_desc">RustyPhoneRar memerlukan akses penyimpanan penuh agar bisa mendeteksi arsip (.rar, .zip, .7z), menjelajah file, serta kompres dan ekstrak di mana saja.</string>
+    <string name="permission_grant">Berikan Izin Penyimpanan</string>
+</resources>

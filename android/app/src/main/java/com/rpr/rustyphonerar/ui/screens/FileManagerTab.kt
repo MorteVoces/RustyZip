@@ -65,9 +65,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.rpr.rustyphonerar.R
 import com.rpr.rustyphonerar.core.ArchiveFormat
 import com.rpr.rustyphonerar.core.Formatters
 import com.rpr.rustyphonerar.core.SortBy
@@ -140,7 +142,7 @@ fun FileManagerTab(
         topBar = {
             if (isMultiSelect) {
                 TopAppBar(
-                    title = { Text("${selectedPaths.size} dipilih") },
+                    title = { Text(stringResource(R.string.selected_count, selectedPaths.size)) },
                     navigationIcon = {
                         IconButton(onClick = { selectedPaths = emptySet() }) {
                             Icon(Icons.Default.Close, contentDescription = "Batal")
@@ -197,7 +199,7 @@ fun FileManagerTab(
                 )
             } else {
                 TopAppBar(
-                    title = { Text("File Manager", fontWeight = FontWeight.Bold) },
+                    title = { Text(stringResource(R.string.file_manager_title), fontWeight = FontWeight.Bold) },
                     actions = {
                         IconButton(onClick = { showSearch = !showSearch }) {
                             Icon(Icons.Default.Search, contentDescription = "Cari")
@@ -214,9 +216,15 @@ fun FileManagerTab(
                                 onDismissRequest = { showSortMenu = false }
                             ) {
                                 SortBy.entries.forEach { option ->
+                                    val label = when (option) {
+                                        SortBy.DATE -> stringResource(R.string.sort_date)
+                                        SortBy.NAME -> stringResource(R.string.sort_name)
+                                        SortBy.SIZE -> stringResource(R.string.sort_size)
+                                        SortBy.TYPE -> stringResource(R.string.sort_type)
+                                    }
                                     DropdownMenuItem(
                                         text = {
-                                            Text(if (option == sortBy) "✓ ${option.label}" else option.label)
+                                            Text(if (option == sortBy) "✓ $label" else label)
                                         },
                                         onClick = {
                                             sortBy = option
@@ -239,7 +247,7 @@ fun FileManagerTab(
                         selectedPaths = emptySet()
                     },
                     icon = { Icon(Icons.Default.FolderZip, contentDescription = null) },
-                    text = { Text("Kompres (${selectedPaths.size})") }
+                    text = { Text(stringResource(R.string.action_compress_count, selectedPaths.size)) }
                 )
             }
         }
@@ -253,7 +261,7 @@ fun FileManagerTab(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Cari di folder ini...") },
+                    placeholder = { Text(stringResource(R.string.search_folder_hint)) },
                     singleLine = true,
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {

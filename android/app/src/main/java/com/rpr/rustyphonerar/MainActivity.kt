@@ -35,8 +35,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import com.rpr.rustyphonerar.R
+import com.rpr.rustyphonerar.ui.theme.AppThemeOption
 import com.rpr.rustyphonerar.core.AppArchiveJobRunner
 import com.rpr.rustyphonerar.core.ArchiveJobState
 import com.rpr.rustyphonerar.core.CacheManager
@@ -67,6 +70,7 @@ class MainActivity : ComponentActivity() {
     private var hasStoragePermission by mutableStateOf(false)
     private var openedArchiveFile by mutableStateOf<File?>(null)
     private var pendingGalleryStage by mutableStateOf<Pair<File, List<File>>?>(null)
+    private var currentTheme by mutableStateOf(AppThemeOption.DYNAMIC)
 
     private val legacyPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -96,12 +100,13 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        currentTheme = RprPrefs.getTheme(this)
         hasStoragePermission = checkStoragePermission()
         requestNotificationPermissionIfNeeded()
         handleIncomingIntent(intent)
 
         setContent {
-            RustyPhoneRarTheme {
+            RustyPhoneRarTheme(themeOption = currentTheme) {
                 MainAppContent()
             }
         }
@@ -256,13 +261,13 @@ class MainActivity : ComponentActivity() {
                         selected = selectedTab == 0,
                         onClick = { selectedTab = 0 },
                         icon = { Icon(Icons.Default.FolderZip, contentDescription = null) },
-                        label = { Text("Arsip") }
+                        label = { Text(stringResource(R.string.tab_archives)) }
                     )
                     NavigationBarItem(
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1 },
                         icon = { Icon(Icons.Default.Folder, contentDescription = null) },
-                        label = { Text("File") }
+                        label = { Text(stringResource(R.string.tab_files)) }
                     )
                 }
             }
@@ -580,11 +585,16 @@ class MainActivity : ComponentActivity() {
             )
         }
 
-        // Settings dialog (Unified Cache + Default Output Folder)
+        // Settings dialog (5 Themes + Unified Cache + Default Output Folder + About App)
         if (showSettings) {
             SettingsDialog(
                 cacheSizeBytes = cacheSizeBytes,
                 defaultDestDir = defaultDestDir,
+                currentTheme = currentTheme,
+                onSelectTheme = { chosen ->
+                    currentTheme = chosen
+                    RprPrefs.setTheme(this@MainActivity, chosen)
+                },
                 onClearCache = {
                     scope.launch {
                         val freed = CacheManager.clearAllCaches(this@MainActivity)
