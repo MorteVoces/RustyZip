@@ -1,5 +1,23 @@
-import React, { useState } from "react";
-import { Check, Laptop, MousePointerClick, Palette, Sliders, Wifi } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import {
+  Check,
+  Download,
+  ExternalLink,
+  FileText,
+  Laptop,
+  MousePointerClick,
+  Palette,
+  RefreshCw,
+  Sliders,
+  Wifi,
+} from "lucide-react";
+import {
+  api,
+  checkGitHubUpdates,
+  formatBytes,
+  GITHUB_RELEASES_URL,
+  type GitHubUpdateInfo,
+} from "../../api/tauri";
 import type { DesktopSettings, LinkConfig } from "../../types/rustyzip";
 
 interface SettingsViewProps {
@@ -32,6 +50,58 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 }) => {
   const [deviceName, setDeviceName] = useState(linkConfig?.deviceName ?? "RustyZip PC");
   const [busyMenu, setBusyMenu] = useState(false);
+  const [appVersion, setAppVersion] = useState("2.0.0");
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [downloadingUpdate, setDownloadingUpdate] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<GitHubUpdateInfo | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [showChangelog, setShowChangelog] = useState(false);
+  const [changelogText, setChangelogText] = useState<string>("");
+
+  useEffect(() => {
+    void api.getAppVersion().then(setAppVersion).catch(() => {});
+  }, []);
+
+  const handleCheckUpdate = async () => {
+    setCheckingUpdate(true);
+    setUpdateError(null);
+    try {
+      const info = await checkGitHubUpdates(appVersion);
+      setUpdateInfo(info);
+    } catch (e) {
+      setUpdateError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleDownloadAndInstall = async () => {
+    if (!updateInfo?.installerUrl || !updateInfo.installerName) {
+      await api.openExternalUrl(updateInfo?.releaseUrl ?? GITHUB_RELEASES_URL);
+      return;
+    }
+    setDownloadingUpdate(true);
+    setUpdateError(null);
+    try {
+      await api.downloadAndRunInstaller(updateInfo.installerUrl, updateInfo.installerName);
+    } catch (e) {
+      setUpdateError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDownloadingUpdate(false);
+    }
+  };
+
+  const handleToggleChangelog = async () => {
+    if (!showChangelog && !changelogText) {
+      try {
+        const md = await api.getChangelog();
+        setChangelogText(md);
+      } catch {
+        setChangelogText("Changelog unavailable.");
+      }
+    }
+    setShowChangelog((v) => !v);
+  };
 
   const handleApplyDeviceName = async () => {
     if (!linkConfig || !deviceName.trim()) return;
@@ -208,6 +278,112 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               Save Name
             </button>
           </div>
+        )}
+      </div>
+
+      {/* Updates & Changelog (GitHub Releases) */}
+      <div className="rounded-xl bg-[#1E2026] border border-[#2A2D36] p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-2">
+              <RefreshCw className="w-4 h-4 text-[var(--accent)]" />
+              <h3 className="text-[14px] font-semibold text-[#F1F3F5]">
+                Updates &amp; Changelog
+              </h3>
+              <span className="px-2 py-0.5 rounded-full bg-[#151619] border border-[#2A2D36] text-[11px] font-mono text-[#9CA3AF]">
+                v{appVersion}
+              </span>
+            </div>
+            <p className="text-[12px] text-[#8B93A4]">
+              Check GitHub Releases directly for new RustyZip Desktop &amp; Android versions.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={checkingUpdate}
+              onClick={() => void handleCheckUpdate()}
+              className="px-3.5 py-2 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-60 text-[#151619] text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? "animate-spin" : ""}`} />
+              {checkingUpdate ? "Checking..." : "Check for Updates"}
+            </button>
+            <button
+              type="button"
+              onClick={() => void api.openExternalUrl(GITHUB_RELEASES_URL)}
+              className="px-3 py-2 rounded-xl bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[12px] text-[#D1D5DB] flex items-center gap-1.5 cursor-pointer"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              GitHub Releases
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleToggleChangelog()}
+              className="px-3 py-2 rounded-xl bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[12px] text-[#D1D5DB] flex items-center gap-1.5 cursor-pointer"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              {showChangelog ? "Hide Changelog" : "Changelog"}
+            </button>
+          </div>
+        </div>
+
+        {updateError && (
+          <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3 py-2 text-[12px] text-red-300">
+            Update check failed: {updateError}
+          </div>
+        )}
+
+        {updateInfo && (
+          <div
+            className={`rounded-xl border p-3 space-y-2 ${
+              updateInfo.hasUpdate
+                ? "bg-[var(--accent-soft)] border-[var(--accent)]"
+                : "bg-[#151619] border-[#2A2D36]"
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-[13px] font-semibold text-[#F1F3F5]">
+                {updateInfo.hasUpdate
+                  ? `New version available: v${updateInfo.latestVersion}`
+                  : `You are up to date (v${updateInfo.latestVersion})`}
+              </div>
+              <div className="flex items-center gap-2">
+                {updateInfo.hasUpdate && updateInfo.installerUrl && (
+                  <button
+                    type="button"
+                    disabled={downloadingUpdate}
+                    onClick={() => void handleDownloadAndInstall()}
+                    className="px-3 py-1.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-60 text-[#151619] text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    {downloadingUpdate
+                      ? "Downloading..."
+                      : `Download & Install (${formatBytes(updateInfo.installerSize)})`}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void api.openExternalUrl(updateInfo.releaseUrl)}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#1E2026] hover:bg-[#252831] border border-[#2A2D36] text-[11px] text-[#D1D5DB] flex items-center gap-1 cursor-pointer"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  Open on GitHub
+                </button>
+              </div>
+            </div>
+            {updateInfo.releaseNotes && (
+              <pre className="text-[11px] text-[#B5BCCB] whitespace-pre-wrap font-sans max-h-40 overflow-y-auto bg-[#151619]/70 rounded-lg p-2.5 border border-[#2A2D36]">
+                {updateInfo.releaseNotes}
+              </pre>
+            )}
+          </div>
+        )}
+
+        {showChangelog && (
+          <pre className="text-[11px] text-[#B5BCCB] whitespace-pre-wrap font-sans max-h-64 overflow-y-auto bg-[#151619] rounded-xl p-3 border border-[#2A2D36]">
+            {changelogText}
+          </pre>
         )}
       </div>
     </div>

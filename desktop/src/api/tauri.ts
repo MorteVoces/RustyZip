@@ -479,4 +479,70 @@ export const api = {
     invoke<DesktopSettings>("save_desktop_settings_cmd", { settings }),
 
   getDefaultPaths: () => invoke<DefaultPathsInfo>("get_default_paths_cmd"),
+
+  getAppVersion: () => invoke<string>("get_app_version_cmd"),
+
+  getChangelog: () => invoke<string>("get_changelog_cmd"),
+
+  openExternalUrl: (url: string) => invoke<void>("open_external_url_cmd", { url }),
+
+  downloadAndRunInstaller: (url: string, fileName: string) =>
+    invoke<string>("download_and_run_installer_cmd", { url, fileName }),
 };
+
+export interface GitHubUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  releaseNotes: string;
+  publishedAt: string;
+  installerName: string | null;
+  installerUrl: string | null;
+  installerSize: number;
+}
+
+export const GITHUB_RELEASES_URL = "https://github.com/MorteVoces/RustyZip/releases";
+
+function compareSemver(a: string, b: string): number {
+  const pa = a.replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = b.replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const da = pa[i] ?? 0;
+    const db = pb[i] ?? 0;
+    if (da !== db) return da > db ? 1 : -1;
+  }
+  return 0;
+}
+
+export async function checkGitHubUpdates(currentVersion: string): Promise<GitHubUpdateInfo> {
+  const res = await fetch("https://api.github.com/repos/MorteVoces/RustyZip/releases/latest", {
+    headers: { Accept: "application/vnd.github+json" },
+  });
+  if (!res.ok) {
+    throw new Error(`GitHub API returned HTTP ${res.status}`);
+  }
+  const data = (await res.json()) as {
+    tag_name?: string;
+    html_url?: string;
+    body?: string;
+    published_at?: string;
+    assets?: Array<{ name?: string; browser_download_url?: string; size?: number }>;
+  };
+  const latestVersion = (data.tag_name ?? currentVersion).replace(/^v/i, "");
+  const winAsset = (data.assets ?? []).find((a) =>
+    (a.name ?? "").toLowerCase().endsWith("-windows-setup.exe")
+  );
+  return {
+    currentVersion,
+    latestVersion,
+    hasUpdate: compareSemver(latestVersion, currentVersion) > 0,
+    releaseUrl: data.html_url || GITHUB_RELEASES_URL,
+    releaseNotes: data.body || "",
+    publishedAt: data.published_at || "",
+    installerName: winAsset?.name ?? null,
+    installerUrl: winAsset?.browser_download_url ?? null,
+    installerSize: winAsset?.size ?? 0,
+  };
+}

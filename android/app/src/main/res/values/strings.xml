@@ -389,4 +389,7 @@
     <string name="send_to_pc_preparing">Preparing %1$d file(s)…</string>
     <string name="send_to_pc_success_title">Sent to PC!</string>
     <string name="send_to_pc_choose_files">Choose Files to Send to PC</string>
+    <string name="pc_pair_manual_pin">Enter IP &amp; PIN manually</string>
+    <string name="pc_qr_invalid">Invalid RustyZip QR code</string>
+    <string name="pc_qr_scanner_fallback">QR scanner unavailable, switched to manual pairing</string>
 </resources>

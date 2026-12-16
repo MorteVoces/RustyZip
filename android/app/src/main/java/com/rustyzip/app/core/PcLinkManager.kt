@@ -49,7 +49,7 @@ data class PcLinkSettings(
     val autoAcceptFromPc: Boolean = true,
     val saveDir: String = "",
     val autoBackupDirs: List<String> = emptyList(),
-    val receiveServerEnabled: Boolean = false
+    val receiveServerEnabled: Boolean = true
 )
 
 data class RemoteArchive(
@@ -367,7 +367,7 @@ object PcLinkManager {
                 autoAcceptFromPc = o.optBoolean("autoAcceptFromPc", true),
                 saveDir = o.optString("saveDir", "").ifBlank { defaultSave },
                 autoBackupDirs = backupDirs,
-                receiveServerEnabled = o.optBoolean("receiveServerEnabled", false)
+                receiveServerEnabled = o.optBoolean("receiveServerEnabled", true)
             )
         }.getOrElse { PcLinkSettings(saveDir = defaultSave) }
     }
@@ -386,6 +386,17 @@ object PcLinkManager {
         }
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putString(KEY_SETTINGS, obj.toString()).apply()
+    }
+
+    suspend fun ensurePhoneReceiverAutoStarted(context: Context): LinkServerStatusResult {
+        val pcs = getPairedPcs(context)
+        val cfg = getSettings(context)
+        if (pcs.isEmpty() || !cfg.receiveServerEnabled) {
+            return getPhoneReceiverStatus()
+        }
+        val current = getPhoneReceiverStatus()
+        if (current.running) return current
+        return startOrStopPhoneReceiver(context, true, cfg)
     }
 
     fun getTransferHistory(context: Context): List<LinkTransferItem> {

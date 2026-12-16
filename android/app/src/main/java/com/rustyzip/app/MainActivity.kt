@@ -253,6 +253,9 @@ class MainActivity : FragmentActivity() {
         hasStoragePermission = checkStoragePermission()
         requestNotificationPermissionIfNeeded()
         handleIncomingIntent(intent)
+        lifecycleScope.launch(Dispatchers.IO) {
+            PcLinkManager.ensurePhoneReceiverAutoStarted(applicationContext)
+        }
 
         setContent {
             RustyZipTheme(themeOption = currentTheme) {

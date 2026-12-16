@@ -109,6 +109,10 @@ pub fn run() {
             system_commands::get_desktop_settings_cmd,
             system_commands::save_desktop_settings_cmd,
             system_commands::get_default_paths_cmd,
+            system_commands::get_app_version_cmd,
+            system_commands::get_changelog_cmd,
+            system_commands::open_external_url_cmd,
+            system_commands::download_and_run_installer_cmd,
         ])
         .build(tauri::generate_context!())
         .expect("error while building RustyZip Desktop");

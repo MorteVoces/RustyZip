@@ -84,6 +84,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.rustyzip.app.R
 import com.rustyzip.app.core.ArchiveEntry
 import com.rustyzip.app.core.DiscoveredPc
@@ -158,7 +161,7 @@ fun ComputerTab(
             val active = PcLinkManager.getActivePcId(context)
             val cfg = PcLinkManager.getSettings(context)
             val hist = PcLinkManager.getTransferHistory(context)
-            val status = PcLinkManager.getPhoneReceiverStatus()
+            val status = PcLinkManager.ensurePhoneReceiverAutoStarted(context)
             val mergedHist = if (status.transfers.isNotEmpty()) {
                 PcLinkManager.appendTransferHistory(context, status.transfers)
             } else {
@@ -179,6 +182,75 @@ fun ComputerTab(
         scope.launch(Dispatchers.IO) {
             PcLinkManager.saveSettings(context, newSettings)
         }
+    }
+
+    fun handlePairedPc(pc: PairedPc) {
+        scope.launch {
+            val nextSettings = if (!settings.receiveServerEnabled) {
+                settings.copy(receiveServerEnabled = true).also {
+                    withContext(Dispatchers.IO) { PcLinkManager.saveSettings(context, it) }
+                }
+            } else {
+                settings
+            }
+            settings = nextSettings
+            val receiverStatus = withContext(Dispatchers.IO) {
+                PcLinkManager.startOrStopPhoneReceiver(context, true, nextSettings)
+            }
+            val refreshed = withContext(Dispatchers.IO) { PcLinkManager.getPairedPcs(context) }
+            pairedPcs = refreshed
+            activePcId = pc.deviceId
+            onlineStatus = true
+            serverRunning = receiverStatus.running
+            serverPort = receiverStatus.port
+        }
+        Toast.makeText(
+            context,
+            context.getString(R.string.pc_pair_success, pc.deviceName),
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    fun launchCameraQrScanner() {
+        val options = GmsBarcodeScannerOptions.Builder()
+            .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+            .enableAutoZoom()
+            .build()
+        GmsBarcodeScanning.getClient(context, options)
+            .startScan()
+            .addOnSuccessListener { barcode ->
+                val raw = barcode.rawValue.orEmpty()
+                val parsed = PcLinkManager.parsePairingQrJson(raw)
+                if (parsed == null) {
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.pc_qr_invalid),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return@addOnSuccessListener
+                }
+                scope.launch {
+                    val res = PcLinkManager.pairFromQr(context, parsed, settings)
+                    if (res.ok && res.peer != null) {
+                        handlePairedPc(res.peer)
+                    } else {
+                        Toast.makeText(
+                            context,
+                            res.error ?: context.getString(R.string.pc_qr_invalid),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
+            .addOnFailureListener {
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.pc_qr_scanner_fallback),
+                    Toast.LENGTH_SHORT
+                ).show()
+                pairPrefillAddr = ""
+                showPairDialog = true
+            }
     }
 
     fun pingActivePc(target: PairedPc) {
@@ -253,6 +325,7 @@ fun ComputerTab(
                     isDiscovering = isDiscovering,
                     discoveredPcs = discoveredPcs,
                     pairedPcs = pairedPcs,
+                    onScanQr = { launchCameraQrScanner() },
                     onOpenPairDialog = { prefill ->
                         pairPrefillAddr = prefill
                         showPairDialog = true
@@ -383,17 +456,7 @@ fun ComputerTab(
             onDismiss = { showPairDialog = false },
             onPaired = { pc ->
                 showPairDialog = false
-                scope.launch {
-                    val refreshed = withContext(Dispatchers.IO) { PcLinkManager.getPairedPcs(context) }
-                    pairedPcs = refreshed
-                    activePcId = pc.deviceId
-                    onlineStatus = true
-                }
-                Toast.makeText(
-                    context,
-                    context.getString(R.string.pc_pair_success, pc.deviceName),
-                    Toast.LENGTH_SHORT
-                ).show()
+                handlePairedPc(pc)
             }
         )
     }
@@ -443,6 +506,7 @@ private fun PcConnectionCard(
     isDiscovering: Boolean,
     discoveredPcs: List<DiscoveredPc>,
     pairedPcs: List<PairedPc>,
+    onScanQr: () -> Unit,
     onOpenPairDialog: (String) -> Unit,
     onDiscover: () -> Unit,
     onSelectPc: (PairedPc) -> Unit,
@@ -594,7 +658,7 @@ private fun PcConnectionCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Button(
-                    onClick = { onOpenPairDialog("") },
+                    onClick = onScanQr,
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -622,6 +686,16 @@ private fun PcConnectionCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+
+            TextButton(
+                onClick = { onOpenPairDialog("") },
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.pc_pair_manual_pin),
+                    style = MaterialTheme.typography.labelMedium
+                )
             }
 
             // Discovered Nearby PCs

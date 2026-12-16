@@ -736,7 +736,7 @@ class CoreModulesTest {
         assertFalse(defaults.allowP2p)
         assertTrue(defaults.autoPackRzx)
         assertTrue(defaults.autoAcceptFromPc)
-        assertFalse(defaults.receiveServerEnabled)
+        assertTrue(defaults.receiveServerEnabled)
         assertTrue(defaults.autoBackupDirs.isEmpty())
 
         assertEquals(LinkRouteMode.AUTO, LinkRouteMode.fromId("auto"))

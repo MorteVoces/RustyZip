@@ -2,6 +2,15 @@
 
 All notable changes to **RustyZip** are documented in this file.
 
+## [2.0.1] - 2026-12-16
+
+### Added
+- **Live Camera QR Scanner on Android (`Google Code Scanner`):** Tapping **Pair QR** in the **Computer** tab now opens the camera directly with auto-zoom to scan the Windows Desktop pairing QR code and pair automatically with zero typing (with automatic fallback to manual IP/PIN pairing if Play Services scanner is unavailable).
+- **Windows Desktop Check for Updates & Changelog Viewer:** Added an **Updates & Changelog** section in Windows **Settings** that checks GitHub Releases directly, opens the GitHub Releases page, downloads & launches the latest Windows NSIS installer in 1 click, and displays the full version changelog in-app.
+
+### Improved
+- **Auto-ON Phone Receiver Server:** Android now enables the Phone Link receiver server by default (`receiveServerEnabled = true`) and starts it automatically on app launch and immediately after pairing a PC — eliminating manual toggle steps and preventing `connection refused (10061)` errors when sending files from Windows to Android.
+
 ## [2.0.0] - 2026-12-16
 
 ### Added

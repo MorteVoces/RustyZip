@@ -389,4 +389,7 @@
     <string name="send_to_pc_preparing">Menyiapkan %1$d file…</string>
     <string name="send_to_pc_success_title">Terkirim ke PC!</string>
     <string name="send_to_pc_choose_files">Pilih File untuk Dikirim ke PC</string>
+    <string name="pc_pair_manual_pin">Masukkan IP &amp; PIN manual</string>
+    <string name="pc_qr_invalid">Kode QR RustyZip tidak valid</string>
+    <string name="pc_qr_scanner_fallback">Scanner QR tidak tersedia, dialihkan ke pairing manual</string>
 </resources>
