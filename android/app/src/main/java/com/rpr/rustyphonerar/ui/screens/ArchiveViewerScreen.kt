@@ -2,6 +2,8 @@ package com.rpr.rustyphonerar.ui.screens
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -25,8 +27,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.automirrored.filled.NoteAdd
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Share
@@ -65,6 +70,7 @@ import com.rpr.rustyphonerar.R
 import com.rpr.rustyphonerar.core.AppArchiveJobRunner
 import com.rpr.rustyphonerar.core.ArchiveEngine
 import com.rpr.rustyphonerar.core.ArchiveEntry
+import com.rpr.rustyphonerar.core.ArchiveFormat
 import com.rpr.rustyphonerar.core.ArchiveInfo
 import com.rpr.rustyphonerar.core.ArchiveJobRunner
 import com.rpr.rustyphonerar.core.ArchiveJobState
@@ -73,9 +79,12 @@ import com.rpr.rustyphonerar.core.ExternalLauncher
 import com.rpr.rustyphonerar.core.Formatters
 import com.rpr.rustyphonerar.core.JniArchiveEngine
 import com.rpr.rustyphonerar.core.StorageModule
-import com.rpr.rustyphonerar.ui.components.FolderPickerDialog
+import com.rpr.rustyphonerar.ui.components.ConfirmDeleteDialog
+import com.rpr.rustyphonerar.ui.components.ExtractConfig
+import com.rpr.rustyphonerar.ui.components.ExtractOptionsDialog
 import com.rpr.rustyphonerar.ui.components.PasswordDialog
 import com.rpr.rustyphonerar.ui.components.ProgressDialog
+import com.rpr.rustyphonerar.ui.components.RenameDialog
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -111,6 +120,17 @@ fun ArchiveViewerScreen(
     var showExtractFolderPicker by remember { mutableStateOf(false) }
     var extractSelectedOnly by remember { mutableStateOf(false) }
 
+    // In-app preview state
+    var previewImageEntry by remember { mutableStateOf<ArchiveEntry?>(null) }
+    var previewTextEntry by remember { mutableStateOf<ArchiveEntry?>(null) }
+
+    // In-place ZIP editing state
+    val isEditableZip = remember(archiveFile.name) {
+        archiveFile.extension.equals("zip", ignoreCase = true)
+    }
+    var pendingZipRenamePath by remember { mutableStateOf<String?>(null) }
+    var showZipDeleteConfirm by remember { mutableStateOf(false) }
+
     var progressTitle by remember { mutableStateOf<String?>(null) }
     var progressCurrent by remember { mutableStateOf(0L) }
     var progressTotal by remember { mutableStateOf(0L) }
@@ -126,13 +146,61 @@ fun ArchiveViewerScreen(
                 info = res.info
                 allEntries = res.entries
             } else {
-                errorMsg = res.error ?: "Gagal membuka arsip"
+                val err = res.error ?: "Gagal membuka arsip"
+                errorMsg = err
+                if (err.contains("password", ignoreCase = true) ||
+                    err.contains("encrypt", ignoreCase = true) ||
+                    err.contains("dekripsi", ignoreCase = true)
+                ) {
+                    pendingActionAfterPassword = { loadArchive(password) }
+                    showPasswordDialog = true
+                }
             }
         }
     }
 
     LaunchedEffect(archiveFile.absolutePath) {
         loadArchive(null)
+    }
+
+    val addFilesToZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            scope.launch {
+                progressTitle = "Menambahkan ke ZIP..."
+                progressCurrent = 0
+                progressTotal = 0
+                progressFile = archiveFile.name
+                val (stageDir, files) = CacheManager.resolveUrisForCompress(context, uris)
+                val res = if (files.isNotEmpty()) {
+                    engine.modifyZip(
+                        archivePath = archiveFile.absolutePath,
+                        addPaths = files.map { it.absolutePath },
+                        password = password
+                    )
+                } else {
+                    null
+                }
+                stageDir?.deleteRecursively()
+                progressTitle = null
+                if (res != null && res.ok) {
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.zip_modified_success, res.modifiedCount),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    loadArchive(password)
+                    onExtracted()
+                } else {
+                    Toast.makeText(
+                        context,
+                        res?.error ?: "Gagal menambahkan file ke ZIP",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
     }
 
     BackHandler {
@@ -221,14 +289,32 @@ fun ArchiveViewerScreen(
         }
     }
 
-    fun runExtract(destDir: File, onlySelected: Boolean) {
+    fun handleEntryTap(entry: ArchiveEntry) {
+        if (entry.encrypted && password.isNullOrEmpty()) {
+            pendingActionAfterPassword = { handleEntryTap(entry) }
+            showPasswordDialog = true
+            return
+        }
+        when {
+            PreviewHelper.isImageEntry(entry.name) -> previewImageEntry = entry
+            PreviewHelper.isTextEntry(entry.name) -> previewTextEntry = entry
+            else -> openSingleEntryExternally(entry)
+        }
+    }
+
+    fun runExtract(cfg: ExtractConfig, onlySelected: Boolean) {
         scope.launch {
-            progressTitle = if (onlySelected) "Mengekstrak File Terpilih..." else "Mengekstrak Arsip..."
-            progressCurrent = 0
-            progressTotal = 0
-            progressFile = archiveFile.name
+            val targetDir = if (onlySelected) {
+                File(cfg.destDir, ArchiveFormat.stripArchiveExtension(archiveFile.name))
+            } else if (cfg.smartExtract) {
+                StorageModule.smartExtractTargetDir(archiveFile, allEntries, cfg.destDir)
+            } else {
+                File(cfg.destDir, ArchiveFormat.stripArchiveExtension(archiveFile.name))
+            }
 
             if (onlySelected) {
+                progressTitle = "Mengekstrak File Terpilih..."
+                progressCurrent = 0
                 val targets = selectedEntryPaths.toList()
                 progressTotal = targets.size.toLong()
                 var okCount = 0
@@ -239,7 +325,7 @@ fun ArchiveViewerScreen(
                     val res = engine.extractEntry(
                         archiveFile.absolutePath,
                         entryPath,
-                        destDir.absolutePath,
+                        targetDir.absolutePath,
                         password
                     )
                     if (res.ok) okCount++ else lastErr = res.error
@@ -247,24 +333,27 @@ fun ArchiveViewerScreen(
                 progressTitle = null
                 selectedEntryPaths = emptySet()
                 if (okCount > 0) {
-                    Toast.makeText(context, "$okCount file diekstrak ke ${destDir.name}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, "$okCount file diekstrak ke ${targetDir.name}", Toast.LENGTH_LONG).show()
                     onExtracted()
                 } else {
                     Toast.makeText(context, lastErr ?: "Gagal ekstrak", Toast.LENGTH_LONG).show()
                 }
             } else {
-                val res = jobRunner.runExtractAll(
+                val res = jobRunner.runExtractAllPro(
                     context = context,
                     title = "Mengekstrak ${archiveFile.name}",
                     archivePath = archiveFile.absolutePath,
-                    destDir = destDir.absolutePath,
-                    password = password
+                    destDir = targetDir.absolutePath,
+                    password = password,
+                    autoHeal = cfg.autoHeal,
+                    overwrite = cfg.overwrite
                 )
                 jobRunner.clearState()
                 if (res.ok) {
+                    val healSuffix = if (res.healed) " (${res.healMessage ?: "Auto-Heal ✓"})" else ""
                     Toast.makeText(
                         context,
-                        "Berhasil mengekstrak ${res.extractedCount} file ke ${destDir.name}",
+                        "Berhasil mengekstrak ${res.extractedCount} file ke ${targetDir.name}$healSuffix",
                         Toast.LENGTH_LONG
                     ).show()
                     onExtracted()
@@ -273,7 +362,7 @@ fun ArchiveViewerScreen(
                 } else {
                     val err = res.error ?: "Gagal mengekstrak"
                     if (err.contains("password", ignoreCase = true) || err.contains("dekripsi", ignoreCase = true)) {
-                        pendingActionAfterPassword = { runExtract(destDir, false) }
+                        pendingActionAfterPassword = { runExtract(cfg, false) }
                         showPasswordDialog = true
                     } else {
                         Toast.makeText(context, err, Toast.LENGTH_LONG).show()
@@ -309,6 +398,30 @@ fun ArchiveViewerScreen(
                     }
                 },
                 actions = {
+                    if (isEditableZip && selectedEntryPaths.isEmpty()) {
+                        IconButton(onClick = { addFilesToZipLauncher.launch(arrayOf("*/*")) }) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.NoteAdd,
+                                contentDescription = stringResource(R.string.zip_add_files)
+                            )
+                        }
+                    }
+                    if (isEditableZip && selectedEntryPaths.size == 1) {
+                        IconButton(onClick = { pendingZipRenamePath = selectedEntryPaths.first() }) {
+                            Icon(
+                                Icons.Default.DriveFileRenameOutline,
+                                contentDescription = stringResource(R.string.action_rename)
+                            )
+                        }
+                    }
+                    if (isEditableZip && selectedEntryPaths.isNotEmpty()) {
+                        IconButton(onClick = { showZipDeleteConfirm = true }) {
+                            Icon(
+                                Icons.Default.Delete,
+                                contentDescription = stringResource(R.string.action_delete)
+                            )
+                        }
+                    }
                     IconButton(onClick = {
                         if (selectedEntryPaths.isNotEmpty()) {
                             scope.launch {
@@ -349,7 +462,8 @@ fun ArchiveViewerScreen(
                                 }
                             }
                         } else {
-                            ExternalLauncher.shareFile(context, archiveFile).onFailure {
+                            val parts = StorageModule.expandSplitPartsForShare(listOf(archiveFile))
+                            ExternalLauncher.shareFiles(context, parts).onFailure {
                                 Toast.makeText(context, it.message ?: "Gagal membagikan arsip", Toast.LENGTH_SHORT).show()
                             }
                         }
@@ -524,7 +638,7 @@ fun ArchiveViewerScreen(
                                                     selectedEntryPaths + node.fullPath
                                                 }
                                             } else {
-                                                node.entry?.let { openSingleEntryExternally(it) }
+                                                node.entry?.let { handleEntryTap(it) }
                                             }
                                         },
                                         onLongClick = {
@@ -596,6 +710,7 @@ fun ArchiveViewerScreen(
 
     if (showPasswordDialog) {
         PasswordDialog(
+            suggestedLabel = archiveFile.nameWithoutExtension,
             onDismiss = {
                 showPasswordDialog = false
                 pendingActionAfterPassword = null
@@ -612,30 +727,140 @@ fun ArchiveViewerScreen(
 
     if (showExtractFolderPicker) {
         val defaultDest = archiveFile.parentFile ?: StorageModule.storageRoot
-        FolderPickerDialog(
+        ExtractOptionsDialog(
             title = "Ekstrak ke Folder",
             initialDir = defaultDest,
-            confirmLabel = "Ekstrak di Sini",
+            confirmLabel = stringResource(R.string.action_extract),
             onDismiss = { showExtractFolderPicker = false },
-            onConfirm = { picked ->
+            onConfirm = { cfg ->
                 showExtractFolderPicker = false
-                val subDirName = archiveFile.nameWithoutExtension
-                val targetDir = File(picked, subDirName)
-                runExtract(targetDir, extractSelectedOnly)
+                val neededBytes = info?.totalSize ?: archiveFile.length()
+                if (!StorageModule.hasEnoughFreeSpace(cfg.destDir, neededBytes)) {
+                    Toast.makeText(
+                        context,
+                        "Ruang penyimpanan tidak cukup untuk mengekstrak (${Formatters.formatSize(neededBytes)} dibutuhkan)",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@ExtractOptionsDialog
+                }
+                runExtract(cfg, extractSelectedOnly)
+            }
+        )
+    }
+
+    // In-App Swipe Image Gallery Preview
+    previewImageEntry?.let { activeImg ->
+        val folderImages = remember(visibleNodes) {
+            visibleNodes.mapNotNull { it.entry }.filter { !it.isDir && PreviewHelper.isImageEntry(it.name) }
+        }
+        val startIdx = folderImages.indexOfFirst { it.path == activeImg.path }.coerceAtLeast(0)
+        if (folderImages.isNotEmpty()) {
+            InAppImageGalleryDialog(
+                archiveFile = archiveFile,
+                imageEntries = folderImages,
+                initialIndex = startIdx,
+                password = password,
+                engine = engine,
+                onDismiss = { previewImageEntry = null }
+            )
+        }
+    }
+
+    // In-App Text / Code / JSON / Log Preview
+    previewTextEntry?.let { activeText ->
+        InAppTextPreviewDialog(
+            archiveFile = archiveFile,
+            entry = activeText,
+            password = password,
+            engine = engine,
+            onOpenExternal = { openSingleEntryExternally(activeText) },
+            onDismiss = { previewTextEntry = null }
+        )
+    }
+
+    // In-Place ZIP Entry Rename Dialog
+    pendingZipRenamePath?.let { oldPath ->
+        val currentName = oldPath.substringAfterLast('/')
+        val dirPrefix = oldPath.substringBeforeLast('/', "")
+        RenameDialog(
+            currentName = currentName,
+            onDismiss = { pendingZipRenamePath = null },
+            onConfirm = { newName ->
+                pendingZipRenamePath = null
+                val newPath = if (dirPrefix.isEmpty()) newName else "$dirPrefix/$newName"
+                scope.launch {
+                    progressTitle = "Mengubah Nama Entri ZIP..."
+                    progressTotal = 0
+                    progressFile = newName
+                    val res = engine.modifyZip(
+                        archivePath = archiveFile.absolutePath,
+                        renameMap = mapOf(oldPath to newPath),
+                        password = password
+                    )
+                    progressTitle = null
+                    selectedEntryPaths = emptySet()
+                    if (res.ok) {
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.zip_modified_success, res.modifiedCount),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        loadArchive(password)
+                        onExtracted()
+                    } else {
+                        Toast.makeText(context, res.error ?: "Gagal mengubah nama", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        )
+    }
+
+    // In-Place ZIP Entry Delete Confirmation
+    if (showZipDeleteConfirm && selectedEntryPaths.isNotEmpty()) {
+        ConfirmDeleteDialog(
+            itemCount = selectedEntryPaths.size,
+            onDismiss = { showZipDeleteConfirm = false },
+            onConfirm = {
+                val toDelete = selectedEntryPaths.toList()
+                showZipDeleteConfirm = false
+                scope.launch {
+                    progressTitle = "Menghapus Entri dari ZIP..."
+                    progressTotal = 0
+                    progressFile = "${toDelete.size} item"
+                    val res = engine.modifyZip(
+                        archivePath = archiveFile.absolutePath,
+                        deleteEntries = toDelete,
+                        password = password
+                    )
+                    progressTitle = null
+                    selectedEntryPaths = emptySet()
+                    if (res.ok) {
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.zip_modified_success, res.modifiedCount),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        loadArchive(password)
+                        onExtracted()
+                    } else {
+                        Toast.makeText(context, res.error ?: "Gagal menghapus entri", Toast.LENGTH_LONG).show()
+                    }
+                }
             }
         )
     }
 
     val runningJob = jobState as? ArchiveJobState.Running
-    if (runningJob != null) {
+    if (runningJob != null && !runningJob.minimized) {
         ProgressDialog(
             title = runningJob.title,
             current = runningJob.current,
             total = runningJob.total,
             currentFile = runningJob.currentFile,
-            onCancel = { jobRunner.cancelCurrentJob() }
+            onCancel = { jobRunner.cancelCurrentJob() },
+            onBackground = { jobRunner.minimizeToBackground() }
         )
-    } else {
+    } else if (runningJob == null) {
         progressTitle?.let { title ->
             ProgressDialog(
                 title = title,

@@ -1,24 +1,44 @@
-<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Stacked archive books / zipper badge -->
+    <!-- Back archive layer (deep copper) -->
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M30,30 h48 a6,6 0 0 1 6,6 v10 h-60 v-10 a6,6 0 0 1 6,-6 z" />
+        android:fillColor="#FF9E3A12"
+        android:pathData="M30,30 L48,30 L53,36 L78,36 C81.3,36 84,38.7 84,42 L84,72 C84,75.3 81.3,78 78,78 L30,78 C26.7,78 24,75.3 24,72 L24,36 C24,32.7 26.7,30 30,30 Z" />
+
+    <!-- Main front archive body (vibrant Rust copper gradient) -->
+    <path android:pathData="M24,42 L84,42 L84,73 C84,76.8 80.8,80 77,80 L31,80 C27.2,80 24,76.8 24,73 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="84"
+                android:endY="80"
+                android:startX="24"
+                android:startY="42"
+                android:type="linear">
+                <item android:color="#FFFF7A3D" android:offset="0.0" />
+                <item android:color="#FFC44D1B" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Crisp dark zipper track -->
     <path
-        android:fillColor="#FFE0B2"
-        android:pathData="M24,49 h60 v12 h-60 z" />
+        android:fillColor="#FF1C1210"
+        android:pathData="M50,42 L58,42 L58,64 L50,64 Z" />
+
+    <!-- Alternating metallic zipper teeth -->
     <path
-        android:fillColor="#FFCC80"
-        android:pathData="M24,64 h60 v10 a6,6 0 0 1 -6,6 h-48 a6,6 0 0 1 -6,-6 z" />
-    <!-- Vertical zipper clasp -->
+        android:fillColor="#FFFFE5D9"
+        android:pathData="M50,45 L54,45 L54,48 L50,48 Z M54,49 L58,49 L58,52 L54,52 Z M50,53 L54,53 L54,56 L50,56 Z M54,57 L58,57 L58,60 L54,60 Z" />
+
+    <!-- Modern zipper pull badge -->
     <path
-        android:fillColor="#3E2723"
-        android:pathData="M48,26 h12 v56 h-12 z" />
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M48,62 L60,62 C61.1,62 62,62.9 62,64 L62,72 C62,73.1 61.1,74 60,74 L48,74 C46.9,74 46,73.1 46,72 L46,64 C46,62.9 46.9,62 48,62 Z" />
     <path
-        android:fillColor="#FFD54F"
-        android:pathData="M51,33 h6 v5 h-6 z M51,43 h6 v5 h-6 z M51,53 h6 v5 h-6 z M50,64 h8 v10 h-8 z" />
+        android:fillColor="#FFC44D1B"
+        android:pathData="M51,66 L57,66 L57,70 L51,70 Z" />
 </vector>

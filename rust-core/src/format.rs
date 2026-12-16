@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveFormat {
@@ -9,9 +9,12 @@ pub enum ArchiveFormat {
     TarGz,
     TarBz2,
     TarXz,
+    TarZst,
     Gz,
     Bz2,
     Xz,
+    Zst,
+    Iso,
 }
 
 impl ArchiveFormat {
@@ -24,9 +27,12 @@ impl ArchiveFormat {
             ArchiveFormat::TarGz => "TAR.GZ",
             ArchiveFormat::TarBz2 => "TAR.BZ2",
             ArchiveFormat::TarXz => "TAR.XZ",
+            ArchiveFormat::TarZst => "TAR.ZST",
             ArchiveFormat::Gz => "GZ",
             ArchiveFormat::Bz2 => "BZ2",
             ArchiveFormat::Xz => "XZ",
+            ArchiveFormat::Zst => "ZST",
+            ArchiveFormat::Iso => "ISO",
         }
     }
 
@@ -37,27 +43,51 @@ impl ArchiveFormat {
             .unwrap_or("")
             .to_lowercase();
 
-        if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
+        // Handle split volume first-part suffixes (e.g., .zip.001, .7z.001)
+        let effective = if lower.ends_with(".001") {
+            lower.trim_end_matches(".001")
+        } else {
+            lower.as_str()
+        };
+
+        if effective.ends_with(".tar.gz") || effective.ends_with(".tgz") {
             Some(ArchiveFormat::TarGz)
-        } else if lower.ends_with(".tar.bz2") || lower.ends_with(".tbz2") || lower.ends_with(".tbz")
+        } else if effective.ends_with(".tar.bz2")
+            || effective.ends_with(".tbz2")
+            || effective.ends_with(".tbz")
         {
             Some(ArchiveFormat::TarBz2)
-        } else if lower.ends_with(".tar.xz") || lower.ends_with(".txz") {
+        } else if effective.ends_with(".tar.xz") || effective.ends_with(".txz") {
             Some(ArchiveFormat::TarXz)
-        } else if lower.ends_with(".zip") || lower.ends_with(".cbz") || lower.ends_with(".jar") {
+        } else if effective.ends_with(".tar.zst") || effective.ends_with(".tzst") {
+            Some(ArchiveFormat::TarZst)
+        } else if effective.ends_with(".zip")
+            || effective.ends_with(".cbz")
+            || effective.ends_with(".jar")
+            || effective.ends_with(".apk")
+            || effective.ends_with(".xapk")
+            || effective.ends_with(".apks")
+        {
             Some(ArchiveFormat::Zip)
-        } else if lower.ends_with(".7z") {
+        } else if effective.ends_with(".7z") {
             Some(ArchiveFormat::SevenZ)
-        } else if lower.ends_with(".rar") || lower.ends_with(".cbr") {
+        } else if effective.ends_with(".rar")
+            || effective.ends_with(".cbr")
+            || effective.ends_with(".r00")
+        {
             Some(ArchiveFormat::Rar)
-        } else if lower.ends_with(".tar") {
+        } else if effective.ends_with(".iso") {
+            Some(ArchiveFormat::Iso)
+        } else if effective.ends_with(".tar") {
             Some(ArchiveFormat::Tar)
-        } else if lower.ends_with(".gz") {
+        } else if effective.ends_with(".gz") {
             Some(ArchiveFormat::Gz)
-        } else if lower.ends_with(".bz2") {
+        } else if effective.ends_with(".bz2") {
             Some(ArchiveFormat::Bz2)
-        } else if lower.ends_with(".xz") {
+        } else if effective.ends_with(".xz") {
             Some(ArchiveFormat::Xz)
+        } else if effective.ends_with(".zst") {
+            Some(ArchiveFormat::Zst)
         } else {
             None
         }
@@ -104,7 +134,10 @@ pub fn is_already_compressed(path: &Path) -> bool {
             | "bz2"
             | "xz"
             | "zst"
+            | "tzst"
             | "apk"
+            | "xapk"
+            | "apks"
             | "aab"
             | "docx"
             | "xlsx"
@@ -120,13 +153,35 @@ pub fn normalize_entry_path(raw: &str) -> String {
         .to_string()
 }
 
-/// Safely resolve an archive entry path inside `dest_dir`, preventing path traversal.
-pub fn safe_join(dest_dir: &Path, entry_path: &str) -> anyhow::Result<std::path::PathBuf> {
+/// Sanitize a single path segment so Windows/Mac-created archive names with illegal
+/// Android/FAT32 characters (`:`, `*`, `?`, `"`, `<`, `>`, `|`, control chars) extract cleanly.
+pub fn sanitize_segment(segment: &str) -> String {
+    let sanitized: String = segment
+        .chars()
+        .map(|c| match c {
+            ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0'..='\x1f' => '_',
+            _ => c,
+        })
+        .collect();
+    let trimmed = sanitized.trim_end_matches(|c| c == ' ' || c == '.');
+    if trimmed.is_empty() {
+        "_".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Safely resolve an archive entry path inside `dest_dir`, preventing Zip-Slip path traversal
+/// and sanitizing cross-OS illegal filename characters.
+pub fn safe_join(dest_dir: &Path, entry_path: &str) -> anyhow::Result<PathBuf> {
     let normalized = normalize_entry_path(entry_path);
     let mut out = dest_dir.to_path_buf();
     for component in Path::new(&normalized).components() {
         match component {
-            std::path::Component::Normal(c) => out.push(c),
+            std::path::Component::Normal(c) => {
+                let seg = sanitize_segment(&c.to_string_lossy());
+                out.push(seg);
+            }
             std::path::Component::CurDir => {}
             _ => anyhow::bail!("Unsafe path in archive: {}", entry_path),
         }

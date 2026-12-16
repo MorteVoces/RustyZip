@@ -1,17 +1,23 @@
-mod archive;
-mod format;
-mod models;
+pub mod archive;
+pub mod format;
+pub mod iso;
+pub mod models;
+pub mod recovery;
+pub mod stream_io;
 
+use std::collections::HashMap;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use jni::objects::{JClass, JObject, JString, JValue};
-use jni::sys::{jint, jstring};
+use jni::sys::{jboolean, jint, jlong, jstring};
 use jni::JNIEnv;
 
 use crate::archive::CANCELLED_ERR_MARKER;
 use crate::models::{
-    CompressResponse, CompressionMode, ExtractResponse, ListResponse, TestResponse,
+    CompressProResponse, CompressResponse, CompressionMode, ExtractProResponse, ExtractResponse,
+    HashFileResponse, ListResponse, ModifyZipResponse, ReadEntryTextResponse, TestResponse,
 };
 
 fn jstring_to_string(env: &mut JNIEnv, s: &JString) -> Option<String> {
@@ -28,11 +34,13 @@ fn to_jstring(env: &mut JNIEnv, s: String) -> jstring {
     }
 }
 
-/// Emits progress to Java/Kotlin `ProgressCallback` and checks `isCancelled(): Boolean`.
+/// Emits progress to Java/Kotlin `ProgressCallback` (throttled to ~80 ms for high throughput)
+/// while ALWAYS checking `isCancelled(): Boolean` immediately.
 /// Returns `true` to continue, `false` if the user cancelled.
 fn emit_progress_and_check_cancel(
     env: &mut JNIEnv,
     callback: &JObject,
+    last_emit: &mut Instant,
     current: u64,
     total: u64,
     name: &str,
@@ -40,25 +48,33 @@ fn emit_progress_and_check_cancel(
     if callback.is_null() {
         return true;
     }
-    if let Ok(jname) = env.new_string(name) {
-        let _ = env.call_method(
-            callback,
-            "onProgress",
-            "(JJLjava/lang/String;)V",
-            &[
-                JValue::Long(current as i64),
-                JValue::Long(total as i64),
-                JValue::Object(&jname),
-            ],
-        );
-    }
-    match env.call_method(callback, "isCancelled", "()Z", &[]) {
+    let keep_going = match env.call_method(callback, "isCancelled", "()Z", &[]) {
         Ok(val) => !val.z().unwrap_or(false),
         Err(_) => {
             let _ = env.exception_clear();
             true
         }
+    };
+    if !keep_going {
+        return false;
     }
+    let is_final = total > 0 && current >= total;
+    if is_final || last_emit.elapsed() >= Duration::from_millis(80) {
+        *last_emit = Instant::now();
+        if let Ok(jname) = env.new_string(name) {
+            let _ = env.call_method(
+                callback,
+                "onProgress",
+                "(JJLjava/lang/String;)V",
+                &[
+                    JValue::Long(current as i64),
+                    JValue::Long(total as i64),
+                    JValue::Object(&jname),
+                ],
+            );
+        }
+    }
+    true
 }
 
 #[no_mangle]
@@ -149,9 +165,10 @@ pub extern "system" fn Java_com_rpr_rustyphonerar_core_NativeEngine_nativeExtrac
 
     let has_cb = !callback.is_null();
     let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        let mut last_emit = Instant::now() - Duration::from_secs(1);
         if has_cb {
             let mut cb = |cur: u64, tot: u64, name: &str| -> bool {
-                emit_progress_and_check_cancel(&mut env, &callback, cur, tot, name)
+                emit_progress_and_check_cancel(&mut env, &callback, &mut last_emit, cur, tot, name)
             };
             archive::extract_all(
                 Path::new(&path_str),
@@ -289,9 +306,10 @@ pub extern "system" fn Java_com_rpr_rustyphonerar_core_NativeEngine_nativeCompre
 
     let has_cb = !callback.is_null();
     let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        let mut last_emit = Instant::now() - Duration::from_secs(1);
         if has_cb {
             let mut cb = |cur: u64, tot: u64, name: &str| -> bool {
-                emit_progress_and_check_cancel(&mut env, &callback, cur, tot, name)
+                emit_progress_and_check_cancel(&mut env, &callback, &mut last_emit, cur, tot, name)
             };
             archive::compress_files(
                 &input_paths,
@@ -383,6 +401,440 @@ pub extern "system" fn Java_com_rpr_rustyphonerar_core_NativeEngine_nativeTestAr
             valid: false,
             checked_files: 0,
             error: Some("Terjadi kesalahan internal saat menguji arsip".to_string()),
+        },
+    };
+
+    to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rpr_rustyphonerar_core_NativeEngine_nativeCompressPro(
+    mut env: JNIEnv,
+    _class: JClass,
+    input_paths_json: JString,
+    output_path: JString,
+    format: JString,
+    mode: jint,
+    password: JString,
+    split_size_bytes: jlong,
+    recovery_percent: jint,
+    auto_verify: jboolean,
+    callback: JObject,
+) -> jstring {
+    let inputs_raw = jstring_to_string(&mut env, &input_paths_json).unwrap_or_default();
+    let out_str = jstring_to_string(&mut env, &output_path).unwrap_or_default();
+    let fmt_str = jstring_to_string(&mut env, &format).unwrap_or_else(|| "zip".to_string());
+    let pw = jstring_to_string(&mut env, &password);
+    let comp_mode = CompressionMode::from(mode);
+    let split_bytes = (split_size_bytes.max(0)) as u64;
+    let do_verify = auto_verify != 0;
+
+    let input_strings: Vec<String> = match serde_json::from_str(&inputs_raw) {
+        Ok(v) => v,
+        Err(e) => {
+            let resp = CompressProResponse {
+                ok: false,
+                cancelled: false,
+                output_path: None,
+                file_count: None,
+                output_size: None,
+                split_count: None,
+                recovery_path: None,
+                verified: false,
+                error: Some(format!("Input path tidak valid: {}", e)),
+            };
+            return to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default());
+        }
+    };
+    let input_paths: Vec<PathBuf> = input_strings.into_iter().map(PathBuf::from).collect();
+
+    let has_cb = !callback.is_null();
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        let mut last_emit = Instant::now() - Duration::from_secs(1);
+        if has_cb {
+            let mut cb = |cur: u64, tot: u64, name: &str| -> bool {
+                emit_progress_and_check_cancel(&mut env, &callback, &mut last_emit, cur, tot, name)
+            };
+            archive::compress_pro(
+                &input_paths,
+                Path::new(&out_str),
+                &fmt_str,
+                comp_mode,
+                pw.as_deref(),
+                split_bytes,
+                recovery_percent,
+                do_verify,
+                Some(&mut cb),
+            )
+        } else {
+            archive::compress_pro(
+                &input_paths,
+                Path::new(&out_str),
+                &fmt_str,
+                comp_mode,
+                pw.as_deref(),
+                split_bytes,
+                recovery_percent,
+                do_verify,
+                None,
+            )
+        }
+    }));
+
+    let resp = match result {
+        Ok(Ok(outcome)) => CompressProResponse {
+            ok: true,
+            cancelled: false,
+            output_path: Some(outcome.output_path.to_string_lossy().to_string()),
+            file_count: Some(outcome.file_count),
+            output_size: Some(outcome.output_size),
+            split_count: Some(outcome.split_count),
+            recovery_path: outcome
+                .recovery_path
+                .map(|p| p.to_string_lossy().to_string()),
+            verified: outcome.verified,
+            error: None,
+        },
+        Ok(Err(e)) => {
+            let msg = e.to_string();
+            let is_cancelled = msg.contains(CANCELLED_ERR_MARKER);
+            CompressProResponse {
+                ok: false,
+                cancelled: is_cancelled,
+                output_path: None,
+                file_count: None,
+                output_size: None,
+                split_count: None,
+                recovery_path: None,
+                verified: false,
+                error: Some(if is_cancelled {
+                    "Dibatalkan oleh pengguna".to_string()
+                } else {
+                    msg
+                }),
+            }
+        }
+        Err(_) => CompressProResponse {
+            ok: false,
+            cancelled: false,
+            output_path: None,
+            file_count: None,
+            output_size: None,
+            split_count: None,
+            recovery_path: None,
+            verified: false,
+            error: Some("Terjadi kesalahan internal saat mengompres arsip".to_string()),
+        },
+    };
+
+    to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rpr_rustyphonerar_core_NativeEngine_nativeExtractAllPro(
+    mut env: JNIEnv,
+    _class: JClass,
+    archive_path: JString,
+    dest_dir: JString,
+    password: JString,
+    auto_heal: jboolean,
+    overwrite: jboolean,
+    callback: JObject,
+) -> jstring {
+    let path_str = match jstring_to_string(&mut env, &archive_path) {
+        Some(s) if !s.is_empty() => s,
+        _ => {
+            let resp = ExtractProResponse {
+                ok: false,
+                cancelled: false,
+                extracted_count: None,
+                extracted_path: None,
+                healed: false,
+                heal_message: None,
+                error: Some("Path arsip kosong".to_string()),
+            };
+            return to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default());
+        }
+    };
+    let dest_str = match jstring_to_string(&mut env, &dest_dir) {
+        Some(s) if !s.is_empty() => s,
+        _ => {
+            let resp = ExtractProResponse {
+                ok: false,
+                cancelled: false,
+                extracted_count: None,
+                extracted_path: None,
+                healed: false,
+                heal_message: None,
+                error: Some("Folder tujuan kosong".to_string()),
+            };
+            return to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default());
+        }
+    };
+    let pw = jstring_to_string(&mut env, &password);
+    let do_heal = auto_heal != 0;
+    let do_overwrite = overwrite != 0;
+
+    let has_cb = !callback.is_null();
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        let mut last_emit = Instant::now() - Duration::from_secs(1);
+        if has_cb {
+            let mut cb = |cur: u64, tot: u64, name: &str| -> bool {
+                emit_progress_and_check_cancel(&mut env, &callback, &mut last_emit, cur, tot, name)
+            };
+            archive::extract_all_pro(
+                Path::new(&path_str),
+                Path::new(&dest_str),
+                pw.as_deref(),
+                do_heal,
+                do_overwrite,
+                Some(&mut cb),
+            )
+        } else {
+            archive::extract_all_pro(
+                Path::new(&path_str),
+                Path::new(&dest_str),
+                pw.as_deref(),
+                do_heal,
+                do_overwrite,
+                None,
+            )
+        }
+    }));
+
+    let resp = match result {
+        Ok(Ok(outcome)) => ExtractProResponse {
+            ok: true,
+            cancelled: false,
+            extracted_count: Some(outcome.extracted_count),
+            extracted_path: Some(dest_str),
+            healed: outcome.healed,
+            heal_message: outcome.heal_message,
+            error: None,
+        },
+        Ok(Err(e)) => {
+            let msg = e.to_string();
+            let is_cancelled = msg.contains(CANCELLED_ERR_MARKER);
+            ExtractProResponse {
+                ok: false,
+                cancelled: is_cancelled,
+                extracted_count: None,
+                extracted_path: None,
+                healed: false,
+                heal_message: None,
+                error: Some(if is_cancelled {
+                    "Dibatalkan oleh pengguna".to_string()
+                } else {
+                    msg
+                }),
+            }
+        }
+        Err(_) => ExtractProResponse {
+            ok: false,
+            cancelled: false,
+            extracted_count: None,
+            extracted_path: None,
+            healed: false,
+            heal_message: None,
+            error: Some("Terjadi kesalahan internal saat mengekstrak arsip".to_string()),
+        },
+    };
+
+    to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rpr_rustyphonerar_core_NativeEngine_nativeModifyZip(
+    mut env: JNIEnv,
+    _class: JClass,
+    archive_path: JString,
+    add_paths_json: JString,
+    delete_entries_json: JString,
+    rename_map_json: JString,
+    password: JString,
+) -> jstring {
+    let path_str = match jstring_to_string(&mut env, &archive_path) {
+        Some(s) if !s.is_empty() => s,
+        _ => {
+            let resp = ModifyZipResponse {
+                ok: false,
+                modified_count: None,
+                error: Some("Path arsip ZIP kosong".to_string()),
+            };
+            return to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default());
+        }
+    };
+    let add_raw = jstring_to_string(&mut env, &add_paths_json).unwrap_or_default();
+    let del_raw = jstring_to_string(&mut env, &delete_entries_json).unwrap_or_default();
+    let ren_raw = jstring_to_string(&mut env, &rename_map_json).unwrap_or_default();
+    let pw = jstring_to_string(&mut env, &password);
+
+    let add_paths: Vec<PathBuf> = if add_raw.trim().is_empty() {
+        Vec::new()
+    } else {
+        match serde_json::from_str::<Vec<String>>(&add_raw) {
+            Ok(v) => v.into_iter().map(PathBuf::from).collect(),
+            Err(e) => {
+                let resp = ModifyZipResponse {
+                    ok: false,
+                    modified_count: None,
+                    error: Some(format!("addPathsJson tidak valid: {}", e)),
+                };
+                return to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default());
+            }
+        }
+    };
+
+    let delete_entries: Vec<String> = if del_raw.trim().is_empty() {
+        Vec::new()
+    } else {
+        match serde_json::from_str(&del_raw) {
+            Ok(v) => v,
+            Err(e) => {
+                let resp = ModifyZipResponse {
+                    ok: false,
+                    modified_count: None,
+                    error: Some(format!("deleteEntriesJson tidak valid: {}", e)),
+                };
+                return to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default());
+            }
+        }
+    };
+
+    let rename_map: HashMap<String, String> = if ren_raw.trim().is_empty() {
+        HashMap::new()
+    } else {
+        match serde_json::from_str(&ren_raw) {
+            Ok(v) => v,
+            Err(e) => {
+                let resp = ModifyZipResponse {
+                    ok: false,
+                    modified_count: None,
+                    error: Some(format!("renameMapJson tidak valid: {}", e)),
+                };
+                return to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default());
+            }
+        }
+    };
+
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        archive::modify_zip(
+            Path::new(&path_str),
+            &add_paths,
+            &delete_entries,
+            &rename_map,
+            pw.as_deref(),
+        )
+    }));
+
+    let resp = match result {
+        Ok(Ok(count)) => ModifyZipResponse {
+            ok: true,
+            modified_count: Some(count),
+            error: None,
+        },
+        Ok(Err(e)) => ModifyZipResponse {
+            ok: false,
+            modified_count: None,
+            error: Some(e.to_string()),
+        },
+        Err(_) => ModifyZipResponse {
+            ok: false,
+            modified_count: None,
+            error: Some("Terjadi kesalahan internal saat mengedit ZIP".to_string()),
+        },
+    };
+
+    to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rpr_rustyphonerar_core_NativeEngine_nativeReadEntryText(
+    mut env: JNIEnv,
+    _class: JClass,
+    archive_path: JString,
+    entry_path: JString,
+    password: JString,
+    max_bytes: jlong,
+) -> jstring {
+    let path_str = jstring_to_string(&mut env, &archive_path).unwrap_or_default();
+    let entry_str = jstring_to_string(&mut env, &entry_path).unwrap_or_default();
+    let pw = jstring_to_string(&mut env, &password);
+    let max_len = if max_bytes <= 0 {
+        512 * 1024
+    } else {
+        max_bytes as usize
+    };
+
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        archive::read_entry_text(Path::new(&path_str), &entry_str, pw.as_deref(), max_len)
+    }));
+
+    let resp = match result {
+        Ok(Ok((text, truncated))) => ReadEntryTextResponse {
+            ok: true,
+            text: Some(text),
+            truncated,
+            error: None,
+        },
+        Ok(Err(e)) => ReadEntryTextResponse {
+            ok: false,
+            text: None,
+            truncated: false,
+            error: Some(e.to_string()),
+        },
+        Err(_) => ReadEntryTextResponse {
+            ok: false,
+            text: None,
+            truncated: false,
+            error: Some("Terjadi kesalahan internal saat membaca teks entri".to_string()),
+        },
+    };
+
+    to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rpr_rustyphonerar_core_NativeEngine_nativeHashFile(
+    mut env: JNIEnv,
+    _class: JClass,
+    file_path: JString,
+) -> jstring {
+    let path_str = match jstring_to_string(&mut env, &file_path) {
+        Some(s) if !s.is_empty() => s,
+        _ => {
+            let resp = HashFileResponse {
+                ok: false,
+                hash: None,
+                size: None,
+                error: Some("Path file kosong".to_string()),
+            };
+            return to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default());
+        }
+    };
+
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        archive::hash_file_fast(Path::new(&path_str))
+    }));
+
+    let resp = match result {
+        Ok(Ok((hash, size))) => HashFileResponse {
+            ok: true,
+            hash: Some(hash),
+            size: Some(size),
+            error: None,
+        },
+        Ok(Err(e)) => HashFileResponse {
+            ok: false,
+            hash: None,
+            size: None,
+            error: Some(e.to_string()),
+        },
+        Err(_) => HashFileResponse {
+            ok: false,
+            hash: None,
+            size: None,
+            error: Some("Terjadi kesalahan internal saat menghitung hash file".to_string()),
         },
     };
 

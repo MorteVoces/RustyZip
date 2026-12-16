@@ -9,6 +9,7 @@ import com.rpr.rustyphonerar.core.DefaultArchiveJobRunner
 import com.rpr.rustyphonerar.core.FakeArchiveEngine
 import com.rpr.rustyphonerar.core.Formatters
 import com.rpr.rustyphonerar.core.StorageModule
+import com.rpr.rustyphonerar.core.VaultCodec
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -131,5 +132,190 @@ class CoreModulesTest {
         assertEquals("512 B", Formatters.formatSize(512))
         assertEquals("1 KB", Formatters.formatSize(1024))
         assertEquals("1 MB", Formatters.formatSize(1024 * 1024))
+    }
+
+    @Test
+    fun storageModule_smartExtractAvoidsDoubleFolder() {
+        val dest = tempFolder.newFolder("extract_dest")
+        val archive = File(dest, "my_photos.zip")
+
+        // Single root folder -> extract directly into dest
+        val singleRootEntries = listOf(
+            ArchiveEntry("holiday/a.jpg", "a.jpg", false, 100, 100, false, 0),
+            ArchiveEntry("holiday/b.jpg", "b.jpg", false, 200, 200, false, 0)
+        )
+        assertEquals(dest, StorageModule.smartExtractTargetDir(archive, singleRootEntries, dest))
+
+        // Multiple root items -> wrap in `dest/my_photos`
+        val multiRootEntries = listOf(
+            ArchiveEntry("a.jpg", "a.jpg", false, 100, 100, false, 0),
+            ArchiveEntry("b.jpg", "b.jpg", false, 200, 200, false, 0)
+        )
+        assertEquals(
+            File(dest, "my_photos"),
+            StorageModule.smartExtractTargetDir(archive, multiRootEntries, dest)
+        )
+    }
+
+    @Test
+    fun archiveFormat_detectsNewProFormatsAndSplitParts() {
+        assertEquals(ArchiveFormat.TAR_ZST, ArchiveFormat.detect("backup.tar.zst"))
+        assertEquals(ArchiveFormat.TAR_ZST, ArchiveFormat.detect("backup.tzst"))
+        assertEquals(ArchiveFormat.ZST, ArchiveFormat.detect("single.zst"))
+        assertEquals(ArchiveFormat.ISO, ArchiveFormat.detect("ubuntu.iso"))
+        assertEquals(ArchiveFormat.APK, ArchiveFormat.detect("app.apk"))
+        assertEquals(ArchiveFormat.APK, ArchiveFormat.detect("game.xapk"))
+        assertEquals(ArchiveFormat.APK, ArchiveFormat.detect("bundle.apks"))
+        assertEquals(ArchiveFormat.ZIP, ArchiveFormat.detect("split.zip.001"))
+        assertEquals(ArchiveFormat.SEVEN_Z, ArchiveFormat.detect("split.7z.001"))
+        assertEquals(ArchiveFormat.RAR, ArchiveFormat.detect("legacy.r00"))
+
+        assertFalse(ArchiveFormat.isSecondarySplitPart("split.zip.001"))
+        assertTrue(ArchiveFormat.isSecondarySplitPart("split.zip.002"))
+        assertTrue(ArchiveFormat.isSecondarySplitPart("split.7z.003"))
+        assertFalse(ArchiveFormat.isSecondarySplitPart("movie.part1.rar"))
+        assertTrue(ArchiveFormat.isSecondarySplitPart("movie.part2.rar"))
+        assertTrue(ArchiveFormat.isSecondarySplitPart("movie.part02.rar"))
+        assertFalse(ArchiveFormat.isSecondarySplitPart("old.r00"))
+        assertTrue(ArchiveFormat.isSecondarySplitPart("old.r01"))
+
+        assertEquals("backup", ArchiveFormat.stripArchiveExtension("backup.tar.zst"))
+        assertEquals("split", ArchiveFormat.stripArchiveExtension("split.zip.001"))
+        assertEquals("movie", ArchiveFormat.stripArchiveExtension("movie.part1.rar"))
+    }
+
+    @Test
+    fun storageModule_hidesSecondarySplitPartsAndExpandsForShare() = runTest {
+        val root = tempFolder.newFolder("split_storage")
+        val dl = File(root, "Download").apply { mkdirs() }
+
+        val p1 = File(dl, "video.zip.001").apply { writeText("part1") }
+        val p2 = File(dl, "video.zip.002").apply { writeText("part2") }
+        val p3 = File(dl, "video.zip.003").apply { writeText("part3") }
+
+        val r1 = File(dl, "pack.part1.rar").apply { writeText("r1") }
+        val r2 = File(dl, "pack.part2.rar").apply { writeText("r2") }
+
+        val scanned = StorageModule.scanAllArchives(root)
+        assertEquals(setOf("video.zip.001", "pack.part1.rar"), scanned.map { it.name }.toSet())
+
+        val zipParts = StorageModule.findSplitParts(p1)
+        assertEquals(listOf(p1, p2, p3), zipParts)
+
+        val rarParts = StorageModule.findSplitParts(r1)
+        assertEquals(listOf(r1, r2), rarParts)
+
+        val expanded = StorageModule.expandSplitPartsForShare(listOf(p1))
+        assertEquals(3, expanded.size)
+    }
+
+    @Test
+    fun fakeArchiveEngine_proMethodsAndBatchExtractAndDeleteSourceSafety() = runTest {
+        val fake = FakeArchiveEngine()
+        val runner = DefaultArchiveJobRunner(fake)
+
+        val srcDir = tempFolder.newFolder("pro_src")
+        val f1 = File(srcDir, "notes.txt").apply { writeText("hello world") }
+        val f2 = File(srcDir, "copy.txt").apply { writeText("hello world") }
+        val outZip = File(srcDir, "archive.zip")
+
+        // compressPro with autoVerify=false must NOT delete source even if deleteSourceAfterVerified=true
+        val compUnverified = runner.runCompressPro(
+            context = null,
+            title = "Pro Unverified",
+            inputPaths = listOf(f1.absolutePath),
+            outputPath = outZip.absolutePath,
+            format = "zip",
+            mode = CompressionMode.FAST_SMART,
+            splitSizeBytes = 256L,
+            recoveryPercent = 5,
+            autoVerify = false,
+            deleteSourceAfterVerified = true
+        )
+        assertTrue(compUnverified.ok)
+        assertFalse(compUnverified.verified)
+        assertTrue(f1.exists())
+
+        // compressPro with autoVerify=true deletes source after verified
+        val compVerified = runner.runCompressPro(
+            context = null,
+            title = "Pro Verified",
+            inputPaths = listOf(f1.absolutePath),
+            outputPath = outZip.absolutePath,
+            format = "zip",
+            mode = CompressionMode.FAST_SMART,
+            splitSizeBytes = 256L,
+            recoveryPercent = 5,
+            autoVerify = true,
+            deleteSourceAfterVerified = true
+        )
+        assertTrue(compVerified.ok)
+        assertTrue(compVerified.verified)
+        assertEquals(2, compVerified.splitCount)
+        assertFalse(f1.exists())
+
+        // modifyZip: add, rename, delete
+        val modRes = fake.modifyZip(
+            archivePath = outZip.absolutePath,
+            addPaths = listOf("/tmp/extra.md"),
+            renameMap = mapOf("notes.txt" to "readme.txt"),
+            deleteEntries = listOf("extra.md")
+        )
+        assertTrue(modRes.ok)
+        assertTrue(fake.listArchive(outZip.absolutePath).entries.any { it.path == "readme.txt" })
+
+        // readEntryText with truncation
+        fake.registerEntryText(outZip.absolutePath, "readme.txt", "0123456789ABCDEF")
+        val textRes = fake.readEntryText(outZip.absolutePath, "readme.txt", maxBytes = 8L)
+        assertTrue(textRes.ok)
+        assertTrue(textRes.truncated)
+        assertEquals("01234567", textRes.text)
+
+        // hashFile identical content -> identical hash
+        val f2Clone = File(srcDir, "copy2.txt").apply { writeText("hello world") }
+        val h1 = fake.hashFile(f2.absolutePath)
+        val h2 = fake.hashFile(f2Clone.absolutePath)
+        assertTrue(h1.ok && h2.ok)
+        assertEquals(h1.hash, h2.hash)
+
+        // extractAllPro with autoHeal on damaged archive
+        val damagedFile = File(srcDir, "damaged.rar")
+        fake.registerArchive(damagedFile.absolutePath, listOf(ArchiveEntry("a.txt", "a.txt", false, 10, 10, false, 0)))
+        val healRes = fake.extractAllPro(damagedFile.absolutePath, srcDir.absolutePath, autoHeal = true, overwrite = true)
+        assertTrue(healRes.ok)
+        assertTrue(healRes.healed)
+
+        // Batch extract queue
+        val batchRes = runner.runBatchExtract(
+            context = null,
+            archives = listOf(damagedFile, outZip),
+            destDir = srcDir,
+            smartExtract = true,
+            autoHeal = true,
+            overwrite = false
+        )
+        assertFalse(batchRes.cancelled)
+        assertEquals(2, batchRes.succeededCount)
+        assertEquals(0, batchRes.failedCount)
+    }
+
+    @Test
+    fun passwordVaultCodec_roundTripsSpecialCharactersAndUpsertsCleanly() {
+        val initial = VaultCodec.upsert(emptyList(), "Kerja\t2026", "p@ss\\w\nrd!")
+        val added = VaultCodec.upsert(initial, "Pribadi", "secret123")
+        // Upserting exact same label+password should not duplicate
+        val deduped = VaultCodec.upsert(added, "Pribadi", "secret123")
+        assertEquals(2, deduped.size)
+
+        val encoded = VaultCodec.encode(deduped)
+        val decoded = VaultCodec.decode(encoded)
+        assertEquals(2, decoded.size)
+        assertEquals("Pribadi", decoded[0].label)
+        assertEquals("secret123", decoded[0].password)
+        assertEquals("Kerja\t2026", decoded[1].label)
+        assertEquals("p@ss\\w\nrd!", decoded[1].password)
+
+        val afterRemove = VaultCodec.removeById(decoded, decoded[0].id)
+        assertEquals(1, afterRemove.size)
     }
 }

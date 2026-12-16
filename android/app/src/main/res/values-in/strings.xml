@@ -1,10 +1,27 @@
 <resources>
     <string name="app_name">RustyPhoneRar</string>
-    <string name="quick_zip_label">Kompres dengan RustyPhoneRar</string>
+    <string name="quick_zip_label">Kompres</string>
 
     <!-- Navigation -->
+    <string name="tab_home">Beranda</string>
     <string name="tab_archives">Arsip</string>
     <string name="tab_files">File</string>
+
+    <!-- Home Dashboard -->
+    <string name="home_storage_title">Penyimpanan Internal</string>
+    <string name="home_storage_used">%1$s terpakai dari %2$s</string>
+    <string name="home_quick_actions">Aksi Cepat</string>
+    <string name="home_action_gallery">Zip Galeri</string>
+    <string name="home_action_gallery_sub">Foto &amp; video</string>
+    <string name="home_action_compress">Kompres File</string>
+    <string name="home_action_compress_sub">ZIP, 7Z, TAR.GZ</string>
+    <string name="home_action_archives">Semua Arsip</string>
+    <string name="home_action_archives_sub">RAR, ZIP, 7Z</string>
+    <string name="home_action_files">File Manager</string>
+    <string name="home_action_files_sub">Jelajah penyimpanan</string>
+    <string name="home_recent_archives">Arsip Terbaru</string>
+    <string name="home_see_all">Lihat Semua</string>
+    <string name="action_run_background">Background</string>
 
     <!-- Archives Tab -->
     <string name="archives_count">%1$d arsip</string>
@@ -87,4 +104,61 @@
     <string name="permission_title">Izin Akses Penyimpanan</string>
     <string name="permission_desc">RustyPhoneRar memerlukan akses penyimpanan penuh agar bisa mendeteksi arsip (.rar, .zip, .7z), menjelajah file, serta kompres dan ekstrak di mana saja.</string>
     <string name="permission_grant">Berikan Izin Penyimpanan</string>
+
+    <!-- Progressive Disclosure & Pro Options -->
+    <string name="section_advanced">Lanjutan</string>
+    <string name="preset_add_date">+ Tanggal</string>
+    <string name="preset_add_time">+ Jam</string>
+    <string name="compress_split_title">Pecah Arsip (Split Volume)</string>
+    <string name="compress_split_none">Tidak Dipecah</string>
+    <string name="compress_split_custom">Custom MB</string>
+    <string name="compress_split_custom_label">Ukuran per part (MB)</string>
+    <string name="compress_split_subfolder">Auto-Subfolder saat Split</string>
+    <string name="compress_split_subfolder_sub">Simpan semua part rapi di dalam 1 folder khusus</string>
+    <string name="compress_recovery_title">Perlindungan Recovery (Reed-Solomon)</string>
+    <string name="compress_recovery_auto">Otomatis (3–5%)</string>
+    <string name="compress_recovery_off">Mati</string>
+    <string name="compress_auto_verify">Verifikasi Otomatis Setelah Kompres</string>
+    <string name="compress_auto_verify_sub">Memeriksa integritas arsip segera setelah selesai</string>
+    <string name="compress_delete_source">Hapus File Asli Setelah Terverifikasi</string>
+    <string name="compress_delete_source_sub">Hanya menghapus file asli jika arsip lolos verifikasi</string>
+    <string name="compress_save_password_vault">Simpan ke Brankas Password</string>
+
+    <!-- Extract Options -->
+    <string name="extract_smart_title">Smart Extract</string>
+    <string name="extract_smart_sub">Mencegah folder ganda yang tidak perlu</string>
+    <string name="extract_auto_heal_title">Auto-Heal Arsip Rusak</string>
+    <string name="extract_auto_heal_sub">Memperbaiki otomatis memakai data recovery jika rusak</string>
+    <string name="extract_overwrite_title">Timpa File Lama</string>
+    <string name="extract_overwrite_sub">Mengganti file yang memiliki nama sama</string>
+    <string name="extract_batch_title">Ekstrak %1$d Arsip</string>
+    <string name="extract_batch_progress">Ekstrak %1$d/%2$d: %3$s</string>
+
+    <!-- Split Parts & Duplicate Cleaner -->
+    <string name="split_parts_badge">%1$d part</string>
+    <string name="settings_pro_defaults">Default Kompresi</string>
+    <string name="settings_vault_button">Brankas Password (Biometrik)</string>
+    <string name="settings_duplicates_button">Pencari Arsip Duplikat</string>
+    <string name="duplicates_title">Pencari Arsip Duplikat</string>
+    <string name="duplicates_scanning">Memindai hash %1$d/%2$d arsip (BLAKE3)…</string>
+    <string name="duplicates_none">Tidak ada arsip duplikat ditemukan.</string>
+    <string name="duplicates_summary">%1$d file duplikat • Hemat %2$s</string>
+    <string name="duplicates_delete_selected">Hapus Duplikat (%1$s)</string>
+
+    <!-- Password Vault -->
+    <string name="vault_title">Brankas Password</string>
+    <string name="vault_empty">Belum ada password tersimpan.</string>
+    <string name="vault_add_label">Label (cth. Arsip Kerja)</string>
+    <string name="vault_add_button">Simpan Password</string>
+    <string name="vault_autofill">Isi dari Brankas</string>
+    <string name="vault_biometric_title">Buka Brankas Password</string>
+    <string name="vault_biometric_subtitle">Verifikasi identitas untuk mengakses password arsip tersimpan</string>
+
+    <!-- In-App Preview & ZIP Editing -->
+    <string name="preview_open_external">Buka di App Lain</string>
+    <string name="preview_copy_text">Salin</string>
+    <string name="preview_copied">Disalin ke papan klip</string>
+    <string name="preview_truncated">Menampilkan bagian awal dari file besar</string>
+    <string name="zip_add_files">Tambah File</string>
+    <string name="zip_modified_success">ZIP diperbarui (%1$d perubahan)</string>
 </resources>

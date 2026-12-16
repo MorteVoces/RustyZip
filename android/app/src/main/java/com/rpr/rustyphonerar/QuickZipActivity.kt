@@ -5,8 +5,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.fragment.app.FragmentActivity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -63,7 +63,7 @@ import java.util.Locale
  * Translucent Share Sheet receiver (ACTION_SEND / ACTION_SEND_MULTIPLE).
  * Uses the shared [AppArchiveJobRunner] for background Foreground Service progress + cancellation.
  */
-class QuickZipActivity : ComponentActivity() {
+class QuickZipActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -123,7 +123,7 @@ class QuickZipActivity : ComponentActivity() {
         var errorMessage by remember { mutableStateOf<String?>(null) }
 
         LaunchedEffect(uris) {
-            val (dir, files) = CacheManager.stageUrisToTempDir(this@QuickZipActivity, uris)
+            val (dir, files) = CacheManager.resolveUrisForCompress(this@QuickZipActivity, uris)
             stageDir = dir
             stagedFiles = files
             isStaging = false
@@ -230,7 +230,8 @@ class QuickZipActivity : ComponentActivity() {
                             ) {
                                 OutlinedButton(
                                     onClick = {
-                                        ExternalLauncher.shareFile(this@QuickZipActivity, archive).onFailure {
+                                        val parts = StorageModule.expandSplitPartsForShare(listOf(archive))
+                                        ExternalLauncher.shareFiles(this@QuickZipActivity, parts).onFailure {
                                             Toast.makeText(
                                                 this@QuickZipActivity,
                                                 "Gagal membagikan file",
@@ -296,21 +297,30 @@ class QuickZipActivity : ComponentActivity() {
                             onStartCompress = { cfg ->
                                 RprPrefs.setLastDestDir(this@QuickZipActivity, cfg.destDir)
                                 scope.launch {
-                                    val outFile = StorageModule.uniqueTarget(cfg.destDir, "${cfg.archiveName}.${cfg.format}")
-                                    val res = AppArchiveJobRunner.runCompress(
+                                    val targetParent = if (cfg.splitSizeBytes > 0L && cfg.autoSubfolderOnSplit) {
+                                        File(cfg.destDir, cfg.archiveName).apply { mkdirs() }
+                                    } else {
+                                        cfg.destDir
+                                    }
+                                    val outFile = StorageModule.uniqueTarget(targetParent, "${cfg.archiveName}.${cfg.format}")
+                                    val res = AppArchiveJobRunner.runCompressPro(
                                         context = this@QuickZipActivity,
                                         title = "Mengompres (${cfg.format.uppercase()})...",
                                         inputPaths = stagedFiles.map { it.absolutePath },
                                         outputPath = outFile.absolutePath,
                                         format = cfg.format,
                                         mode = cfg.mode,
-                                        password = cfg.password
+                                        password = cfg.password,
+                                        splitSizeBytes = cfg.splitSizeBytes,
+                                        recoveryPercent = cfg.recoveryPercent,
+                                        autoVerify = cfg.autoVerify,
+                                        deleteSourceAfterVerified = cfg.deleteSourceAfterVerified
                                     )
                                     stageDir?.deleteRecursively()
                                     AppArchiveJobRunner.clearState()
                                     when {
                                         res.ok -> {
-                                            completedArchive = outFile
+                                            completedArchive = res.outputPath?.let { File(it) } ?: outFile
                                             completedSize = res.outputSize
                                         }
                                         res.cancelled -> {

@@ -1,0 +1,98 @@
+name: Build RustyPhoneRar APK
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    name: Test Rust + Build Native Libs + Build APK
+    runs-on: ubuntu-latest
+
+    env:
+      ANDROID_NDK_VERSION: 28.2.13676358
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Rust toolchain with Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Cache Rust build & cargo registry
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-core
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@cargo-ndk
+
+      - name: Set up Android SDK & NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: |
+            platforms;android-35
+            build-tools;35.0.0
+            ndk;28.2.13676358
+
+      - name: Run Rust Core Stress & Recovery Tests (10 Scenarios)
+        working-directory: rust-core
+        run: cargo test --no-default-features --release --test stress_tests -- --nocapture
+
+      - name: Build Rust Native Libraries (arm64-v8a & x86_64)
+        working-directory: rust-core
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/${{ env.ANDROID_NDK_VERSION }}
+        run: |
+          cargo ndk -P 26 -t arm64-v8a -t x86_64 -o ../android/app/src/main/jniLibs build --release
+          LLVM_NM="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+          echo "=== Verifying 0 undefined C++ symbols in arm64-v8a ==="
+          UNDEF=$("$LLVM_NM" -D -u ../android/app/src/main/jniLibs/arm64-v8a/librpr_core.so | grep -E "(_Z|__cxa|__gxx)" || true)
+          if [ -n "$UNDEF" ]; then
+            echo "ERROR: Found undefined C++ symbols:"
+            echo "$UNDEF"
+            exit 1
+          fi
+          echo "OK: 0 undefined C++ symbols!"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Android Unit Tests & Assemble Debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest assembleDebug
+
+      - name: Prepare APK Artifact
+        run: |
+          mkdir -p dist
+          cp android/app/build/outputs/apk/debug/app-debug.apk dist/RustyPhoneRar-debug.apk
+          ls -lh dist/RustyPhoneRar-debug.apk
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RustyPhoneRar-debug-apk
+          path: dist/RustyPhoneRar-debug.apk
+          retention-days: 30
+
+      - name: Publish GitHub Release (on tag push v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist/RustyPhoneRar-debug.apk

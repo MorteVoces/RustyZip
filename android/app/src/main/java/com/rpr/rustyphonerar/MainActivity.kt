@@ -9,17 +9,19 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
 import android.widget.Toast
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.fragment.app.FragmentActivity
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -41,22 +43,31 @@ import androidx.lifecycle.lifecycleScope
 import com.rpr.rustyphonerar.R
 import com.rpr.rustyphonerar.ui.theme.AppThemeOption
 import com.rpr.rustyphonerar.core.AppArchiveJobRunner
+import com.rpr.rustyphonerar.core.ArchiveFormat
 import com.rpr.rustyphonerar.core.ArchiveJobState
+import com.rpr.rustyphonerar.core.BiometricAuthHelper
 import com.rpr.rustyphonerar.core.CacheManager
 import com.rpr.rustyphonerar.core.ExternalLauncher
 import com.rpr.rustyphonerar.core.Formatters
+import com.rpr.rustyphonerar.core.JniArchiveEngine
 import com.rpr.rustyphonerar.core.RprPrefs
 import com.rpr.rustyphonerar.core.StorageModule
 import com.rpr.rustyphonerar.ui.components.CompressBottomSheet
 import com.rpr.rustyphonerar.ui.components.ConfirmDeleteDialog
+import com.rpr.rustyphonerar.ui.components.DuplicateArchivesDialog
+import com.rpr.rustyphonerar.ui.components.ExtractOptionsDialog
 import com.rpr.rustyphonerar.ui.components.FolderPickerDialog
+import com.rpr.rustyphonerar.ui.components.JobResultSummaryDialog
+import com.rpr.rustyphonerar.ui.components.MiniProgressBanner
 import com.rpr.rustyphonerar.ui.components.NewFolderDialog
+import com.rpr.rustyphonerar.ui.components.PasswordVaultDialog
 import com.rpr.rustyphonerar.ui.components.ProgressDialog
 import com.rpr.rustyphonerar.ui.components.RenameDialog
 import com.rpr.rustyphonerar.ui.components.SettingsDialog
 import com.rpr.rustyphonerar.ui.screens.ArchiveViewerScreen
 import com.rpr.rustyphonerar.ui.screens.ArchivesTab
 import com.rpr.rustyphonerar.ui.screens.FileManagerTab
+import com.rpr.rustyphonerar.ui.screens.HomeTab
 import com.rpr.rustyphonerar.ui.screens.PermissionScreen
 import com.rpr.rustyphonerar.ui.theme.RustyPhoneRarTheme
 import kotlinx.coroutines.launch
@@ -65,12 +76,12 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
     private var hasStoragePermission by mutableStateOf(false)
     private var openedArchiveFile by mutableStateOf<File?>(null)
-    private var pendingGalleryStage by mutableStateOf<Pair<File, List<File>>?>(null)
-    private var currentTheme by mutableStateOf(AppThemeOption.DYNAMIC)
+    private var pendingGalleryStage by mutableStateOf<Pair<File?, List<File>>?>(null)
+    private var currentTheme by mutableStateOf(AppThemeOption.RUSTY_COPPER)
 
     private val legacyPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -87,7 +98,7 @@ class MainActivity : ComponentActivity() {
     ) { uris ->
         if (uris.isNotEmpty()) {
             lifecycleScope.launch {
-                val staged = CacheManager.stageUrisToTempDir(this@MainActivity, uris)
+                val staged = CacheManager.resolveUrisForCompress(this@MainActivity, uris)
                 if (staged.second.isNotEmpty()) {
                     pendingGalleryStage = staged
                 } else {
@@ -206,6 +217,7 @@ class MainActivity : ComponentActivity() {
 
         var selectedTab by remember { mutableIntStateOf(0) }
         var archives by remember { mutableStateOf<List<File>>(emptyList()) }
+        var storageStats by remember { mutableStateOf(StorageModule.getStorageStats()) }
         var isScanningArchives by remember { mutableStateOf(false) }
         var currentFileDir by remember { mutableStateOf(StorageModule.storageRoot) }
         var fileRefreshKey by remember { mutableIntStateOf(0) }
@@ -217,16 +229,19 @@ class MainActivity : ComponentActivity() {
         var pendingRenameFile by remember { mutableStateOf<File?>(null) }
         var pendingNewFolderParent by remember { mutableStateOf<File?>(null) }
         var pendingCompressInputs by remember { mutableStateOf<Pair<List<File>, File>?>(null) }
-        var pendingExtractArchive by remember { mutableStateOf<File?>(null) }
+        var pendingExtractArchives by remember { mutableStateOf<List<File>?>(null) }
 
         var showSettings by remember { mutableStateOf(false) }
         var showDefaultDirPicker by remember { mutableStateOf(false) }
+        var showPasswordVault by remember { mutableStateOf(false) }
+        var showDuplicateFinder by remember { mutableStateOf(false) }
         var cacheSizeBytes by remember { mutableStateOf(0L) }
         var defaultDestDir by remember { mutableStateOf(RprPrefs.getLastDestDir(this@MainActivity)) }
 
         fun refreshArchives() {
             scope.launch {
                 isScanningArchives = true
+                storageStats = StorageModule.getStorageStats()
                 archives = StorageModule.scanAllArchives()
                 isScanningArchives = false
             }
@@ -256,19 +271,35 @@ class MainActivity : ComponentActivity() {
 
         Scaffold(
             bottomBar = {
-                NavigationBar {
-                    NavigationBarItem(
-                        selected = selectedTab == 0,
-                        onClick = { selectedTab = 0 },
-                        icon = { Icon(Icons.Default.FolderZip, contentDescription = null) },
-                        label = { Text(stringResource(R.string.tab_archives)) }
-                    )
-                    NavigationBarItem(
-                        selected = selectedTab == 1,
-                        onClick = { selectedTab = 1 },
-                        icon = { Icon(Icons.Default.Folder, contentDescription = null) },
-                        label = { Text(stringResource(R.string.tab_files)) }
-                    )
+                Column {
+                    val bgJob = jobState as? ArchiveJobState.Running
+                    if (bgJob != null && bgJob.minimized) {
+                        MiniProgressBanner(
+                            job = bgJob,
+                            onRestore = { AppArchiveJobRunner.restoreDialog() },
+                            onCancel = { AppArchiveJobRunner.cancelCurrentJob() }
+                        )
+                    }
+                    NavigationBar {
+                        NavigationBarItem(
+                            selected = selectedTab == 0,
+                            onClick = { selectedTab = 0 },
+                            icon = { Icon(Icons.Default.Home, contentDescription = null) },
+                            label = { Text(stringResource(R.string.tab_home)) }
+                        )
+                        NavigationBarItem(
+                            selected = selectedTab == 1,
+                            onClick = { selectedTab = 1 },
+                            icon = { Icon(Icons.Default.FolderZip, contentDescription = null) },
+                            label = { Text(stringResource(R.string.tab_archives)) }
+                        )
+                        NavigationBarItem(
+                            selected = selectedTab == 2,
+                            onClick = { selectedTab = 2 },
+                            icon = { Icon(Icons.Default.Folder, contentDescription = null) },
+                            label = { Text(stringResource(R.string.tab_files)) }
+                        )
+                    }
                 }
             }
         ) { innerPadding ->
@@ -277,70 +308,107 @@ class MainActivity : ComponentActivity() {
                     .fillMaxSize()
                     .padding(bottom = innerPadding.calculateBottomPadding())
             ) {
-                if (selectedTab == 0) {
-                    ArchivesTab(
-                        archives = archives,
-                        isLoading = isScanningArchives,
-                        onRefresh = ::refreshArchives,
-                        onOpenArchive = { openedArchiveFile = it },
-                        onZipFromGallery = {
-                            photoPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                            )
-                        },
-                        onMoveSelected = { pendingMoveFiles = it },
-                        onShareSelected = { files ->
-                            ExternalLauncher.shareFiles(this@MainActivity, files).onFailure {
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    it.message ?: "Gagal membagikan file",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                when (selectedTab) {
+                    0 -> {
+                        HomeTab(
+                            storageStats = storageStats,
+                            archives = archives,
+                            onRefresh = ::refreshArchives,
+                            onOpenSettings = {
+                                scope.launch {
+                                    cacheSizeBytes = CacheManager.getCacheSizeBytes(this@MainActivity)
+                                    defaultDestDir = RprPrefs.getLastDestDir(this@MainActivity)
+                                    showSettings = true
+                                }
+                            },
+                            onZipFromGallery = {
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                                )
+                            },
+                            onGoToCompressFiles = { selectedTab = 2 },
+                            onGoToAllArchives = { selectedTab = 1 },
+                            onGoToFileManager = { selectedTab = 2 },
+                            onOpenArchive = { openedArchiveFile = it },
+                            onShareArchive = { file ->
+                                val parts = StorageModule.expandSplitPartsForShare(listOf(file))
+                                ExternalLauncher.shareFiles(this@MainActivity, parts).onFailure {
+                                    Toast.makeText(
+                                        this@MainActivity,
+                                        it.message ?: "Gagal membagikan file",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
                             }
-                        },
-                        onExtractArchive = { pendingExtractArchive = it },
-                        onDeleteSelected = { pendingDeleteFiles = it },
-                        onOpenSettings = {
-                            scope.launch {
-                                cacheSizeBytes = CacheManager.getCacheSizeBytes(this@MainActivity)
-                                defaultDestDir = RprPrefs.getLastDestDir(this@MainActivity)
-                                showSettings = true
+                        )
+                    }
+                    1 -> {
+                        ArchivesTab(
+                            archives = archives,
+                            isLoading = isScanningArchives,
+                            onRefresh = ::refreshArchives,
+                            onOpenArchive = { openedArchiveFile = it },
+                            onZipFromGallery = {
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                                )
+                            },
+                            onMoveSelected = { pendingMoveFiles = it },
+                            onShareSelected = { files ->
+                                val parts = StorageModule.expandSplitPartsForShare(files)
+                                ExternalLauncher.shareFiles(this@MainActivity, parts).onFailure {
+                                    Toast.makeText(
+                                        this@MainActivity,
+                                        it.message ?: "Gagal membagikan file",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            onExtractArchives = { pendingExtractArchives = it },
+                            onDeleteSelected = { pendingDeleteFiles = it },
+                            onOpenSettings = {
+                                scope.launch {
+                                    cacheSizeBytes = CacheManager.getCacheSizeBytes(this@MainActivity)
+                                    defaultDestDir = RprPrefs.getLastDestDir(this@MainActivity)
+                                    showSettings = true
+                                }
                             }
-                        }
-                    )
-                } else {
-                    FileManagerTab(
-                        currentDir = currentFileDir,
-                        refreshKey = fileRefreshKey,
-                        onNavigateDir = { currentFileDir = it },
-                        onOpenArchive = { openedArchiveFile = it },
-                        onOpenRegularFile = { file ->
-                            ExternalLauncher.openFileExternally(this@MainActivity, file).onFailure {
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    "Tidak ada aplikasi yang dapat membuka ${file.name}",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                        },
-                        onCompressSelected = { files, dir ->
-                            pendingCompressInputs = files to dir
-                        },
-                        onMoveSelected = { pendingMoveFiles = it },
-                        onCopySelected = { pendingCopyFiles = it },
-                        onShareSelected = { files ->
-                            ExternalLauncher.shareFiles(this@MainActivity, files).onFailure {
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    it.message ?: "Gagal membagikan file",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                        },
-                        onRenameFile = { pendingRenameFile = it },
-                        onDeleteSelected = { pendingDeleteFiles = it },
-                        onNewFolder = { pendingNewFolderParent = it }
-                    )
+                        )
+                    }
+                    else -> {
+                        FileManagerTab(
+                            currentDir = currentFileDir,
+                            refreshKey = fileRefreshKey,
+                            onNavigateDir = { currentFileDir = it },
+                            onOpenArchive = { openedArchiveFile = it },
+                            onOpenRegularFile = { file ->
+                                ExternalLauncher.openFileExternally(this@MainActivity, file).onFailure {
+                                    Toast.makeText(
+                                        this@MainActivity,
+                                        "Tidak ada aplikasi yang dapat membuka ${file.name}",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            onCompressSelected = { files, dir ->
+                                pendingCompressInputs = files to dir
+                            },
+                            onMoveSelected = { pendingMoveFiles = it },
+                            onCopySelected = { pendingCopyFiles = it },
+                            onShareSelected = { files ->
+                                ExternalLauncher.shareFiles(this@MainActivity, files).onFailure {
+                                    Toast.makeText(
+                                        this@MainActivity,
+                                        it.message ?: "Gagal membagikan file",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            onRenameFile = { pendingRenameFile = it },
+                            onDeleteSelected = { pendingDeleteFiles = it },
+                            onNewFolder = { pendingNewFolderParent = it }
+                        )
+                    }
                 }
             }
         }
@@ -394,42 +462,70 @@ class MainActivity : ComponentActivity() {
             )
         }
 
-        // Extract single archive directly from ArchivesTab via ArchiveJobRunner
-        pendingExtractArchive?.let { archive ->
-            FolderPickerDialog(
-                title = "Ekstrak ${archive.name}",
-                initialDir = archive.parentFile ?: RprPrefs.getLastDestDir(this@MainActivity),
-                confirmLabel = "Ekstrak di Sini",
-                onDismiss = { pendingExtractArchive = null },
-                onConfirm = { dest ->
-                    pendingExtractArchive = null
+        // Extract single or batch archives from ArchivesTab via ExtractOptionsDialog + ArchiveJobRunner
+        pendingExtractArchives?.let { targetArchives ->
+            val first = targetArchives.first()
+            val dialogTitle = if (targetArchives.size == 1) {
+                "Ekstrak ${first.name}"
+            } else {
+                stringResource(R.string.extract_batch_title, targetArchives.size)
+            }
+            ExtractOptionsDialog(
+                title = dialogTitle,
+                initialDir = first.parentFile ?: RprPrefs.getLastDestDir(this@MainActivity),
+                confirmLabel = stringResource(R.string.action_extract),
+                onDismiss = { pendingExtractArchives = null },
+                onConfirm = { cfg ->
+                    pendingExtractArchives = null
                     scope.launch {
-                        val targetDir = File(dest, archive.nameWithoutExtension)
-                        val res = AppArchiveJobRunner.runExtractAll(
-                            context = this@MainActivity,
-                            title = "Mengekstrak ${archive.name}",
-                            archivePath = archive.absolutePath,
-                            destDir = targetDir.absolutePath
-                        )
-                        AppArchiveJobRunner.clearState()
-                        when {
-                            res.ok -> {
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    "Berhasil ekstrak ${res.extractedCount} file",
-                                    Toast.LENGTH_LONG
-                                ).show()
+                        if (targetArchives.size == 1) {
+                            val targetDir = if (cfg.smartExtract) {
+                                val listed = JniArchiveEngine.listArchive(first.absolutePath, null)
+                                if (listed.ok) {
+                                    StorageModule.smartExtractTargetDir(first, listed.entries, cfg.destDir)
+                                } else {
+                                    File(cfg.destDir, ArchiveFormat.stripArchiveExtension(first.name))
+                                }
+                            } else {
+                                File(cfg.destDir, ArchiveFormat.stripArchiveExtension(first.name))
+                            }
+                            val res = AppArchiveJobRunner.runExtractAllPro(
+                                context = this@MainActivity,
+                                title = "Mengekstrak ${first.name}",
+                                archivePath = first.absolutePath,
+                                destDir = targetDir.absolutePath,
+                                autoHeal = cfg.autoHeal,
+                                overwrite = cfg.overwrite
+                            )
+                            when {
+                                res.ok -> refreshAll()
+                                res.cancelled -> {
+                                    AppArchiveJobRunner.clearState()
+                                    Toast.makeText(this@MainActivity, "Ekstraksi dibatalkan", Toast.LENGTH_SHORT).show()
+                                }
+                                else -> {
+                                    AppArchiveJobRunner.clearState()
+                                    Toast.makeText(
+                                        this@MainActivity,
+                                        res.error ?: "Gagal mengekstrak",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                        } else {
+                            val batchRes = AppArchiveJobRunner.runBatchExtract(
+                                context = this@MainActivity,
+                                archives = targetArchives,
+                                destDir = cfg.destDir,
+                                smartExtract = cfg.smartExtract,
+                                autoHeal = cfg.autoHeal,
+                                overwrite = cfg.overwrite
+                            )
+                            if (batchRes.cancelled) {
+                                AppArchiveJobRunner.clearState()
+                                Toast.makeText(this@MainActivity, "Batch ekstraksi dibatalkan", Toast.LENGTH_SHORT).show()
+                            } else {
                                 refreshAll()
-                            }
-                            res.cancelled -> {
-                                Toast.makeText(this@MainActivity, "Ekstraksi dibatalkan", Toast.LENGTH_SHORT).show()
-                            }
-                            else -> {
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    res.error ?: "Gagal mengekstrak",
-                                    Toast.LENGTH_LONG
-                                ).show()
                             }
                         }
                     }
@@ -497,30 +593,33 @@ class MainActivity : ComponentActivity() {
                     pendingCompressInputs = null
                     RprPrefs.setLastDestDir(this@MainActivity, cfg.destDir)
                     scope.launch {
-                        val outFile = StorageModule.uniqueTarget(cfg.destDir, "${cfg.archiveName}.${cfg.format}")
-                        val res = AppArchiveJobRunner.runCompress(
+                        val targetParent = if (cfg.splitSizeBytes > 0L && cfg.autoSubfolderOnSplit) {
+                            File(cfg.destDir, cfg.archiveName).apply { mkdirs() }
+                        } else {
+                            cfg.destDir
+                        }
+                        val outFile = StorageModule.uniqueTarget(targetParent, "${cfg.archiveName}.${cfg.format}")
+                        val res = AppArchiveJobRunner.runCompressPro(
                             context = this@MainActivity,
                             title = "Mengompres (${cfg.format.uppercase()})...",
                             inputPaths = files.map { it.absolutePath },
                             outputPath = outFile.absolutePath,
                             format = cfg.format,
                             mode = cfg.mode,
-                            password = cfg.password
+                            password = cfg.password,
+                            splitSizeBytes = cfg.splitSizeBytes,
+                            recoveryPercent = cfg.recoveryPercent,
+                            autoVerify = cfg.autoVerify,
+                            deleteSourceAfterVerified = cfg.deleteSourceAfterVerified
                         )
-                        AppArchiveJobRunner.clearState()
                         when {
-                            res.ok -> {
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    "Selesai! ${outFile.name} (${Formatters.formatSize(res.outputSize)})",
-                                    Toast.LENGTH_LONG
-                                ).show()
-                                refreshAll()
-                            }
+                            res.ok -> refreshAll()
                             res.cancelled -> {
+                                AppArchiveJobRunner.clearState()
                                 Toast.makeText(this@MainActivity, "Kompresi dibatalkan", Toast.LENGTH_SHORT).show()
                             }
                             else -> {
+                                AppArchiveJobRunner.clearState()
                                 Toast.makeText(
                                     this@MainActivity,
                                     res.error ?: "Gagal mengompres",
@@ -533,7 +632,7 @@ class MainActivity : ComponentActivity() {
             )
         }
 
-        // Compress from "Zip dari Galeri" Photo Picker via ArchiveJobRunner
+        // Compress from "Zip dari Galeri" Photo Picker via ArchiveJobRunner (Zero-Copy when possible)
         pendingGalleryStage?.let { (stageDir, stagedFiles) ->
             val defaultName = "Galeri_${SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())}"
             CompressBottomSheet(
@@ -542,37 +641,40 @@ class MainActivity : ComponentActivity() {
                 defaultDestDir = RprPrefs.getLastDestDir(this@MainActivity),
                 onDismiss = {
                     pendingGalleryStage = null
-                    stageDir.deleteRecursively()
+                    stageDir?.deleteRecursively()
                 },
                 onStartCompress = { cfg ->
                     pendingGalleryStage = null
                     RprPrefs.setLastDestDir(this@MainActivity, cfg.destDir)
                     scope.launch {
-                        val outFile = StorageModule.uniqueTarget(cfg.destDir, "${cfg.archiveName}.${cfg.format}")
-                        val res = AppArchiveJobRunner.runCompress(
+                        val targetParent = if (cfg.splitSizeBytes > 0L && cfg.autoSubfolderOnSplit) {
+                            File(cfg.destDir, cfg.archiveName).apply { mkdirs() }
+                        } else {
+                            cfg.destDir
+                        }
+                        val outFile = StorageModule.uniqueTarget(targetParent, "${cfg.archiveName}.${cfg.format}")
+                        val res = AppArchiveJobRunner.runCompressPro(
                             context = this@MainActivity,
                             title = "Mengompres Media Galeri...",
                             inputPaths = stagedFiles.map { it.absolutePath },
                             outputPath = outFile.absolutePath,
                             format = cfg.format,
                             mode = cfg.mode,
-                            password = cfg.password
+                            password = cfg.password,
+                            splitSizeBytes = cfg.splitSizeBytes,
+                            recoveryPercent = cfg.recoveryPercent,
+                            autoVerify = cfg.autoVerify,
+                            deleteSourceAfterVerified = cfg.deleteSourceAfterVerified
                         )
-                        stageDir.deleteRecursively()
-                        AppArchiveJobRunner.clearState()
+                        stageDir?.deleteRecursively()
                         when {
-                            res.ok -> {
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    "Berhasil! ${outFile.name} (${Formatters.formatSize(res.outputSize)})",
-                                    Toast.LENGTH_LONG
-                                ).show()
-                                refreshAll()
-                            }
+                            res.ok -> refreshAll()
                             res.cancelled -> {
+                                AppArchiveJobRunner.clearState()
                                 Toast.makeText(this@MainActivity, "Kompresi dibatalkan", Toast.LENGTH_SHORT).show()
                             }
                             else -> {
+                                AppArchiveJobRunner.clearState()
                                 Toast.makeText(
                                     this@MainActivity,
                                     res.error ?: "Gagal mengompres media",
@@ -585,7 +687,7 @@ class MainActivity : ComponentActivity() {
             )
         }
 
-        // Settings dialog (5 Themes + Unified Cache + Default Output Folder + About App)
+        // Settings dialog (5 Themes + Unified Cache + Default Output Folder + Advanced Pro Tools + About App)
         if (showSettings) {
             SettingsDialog(
                 cacheSizeBytes = cacheSizeBytes,
@@ -610,7 +712,42 @@ class MainActivity : ComponentActivity() {
                     showSettings = false
                     showDefaultDirPicker = true
                 },
+                onOpenPasswordVault = {
+                    showSettings = false
+                    BiometricAuthHelper.authenticateOrFallback(
+                        context = this@MainActivity,
+                        title = getString(R.string.vault_biometric_title),
+                        subtitle = getString(R.string.vault_biometric_subtitle),
+                        onAuthenticated = { showPasswordVault = true },
+                        onError = { err ->
+                            Toast.makeText(this@MainActivity, err, Toast.LENGTH_SHORT).show()
+                        }
+                    )
+                },
+                onOpenDuplicateFinder = {
+                    showSettings = false
+                    showDuplicateFinder = true
+                },
                 onDismiss = { showSettings = false }
+            )
+        }
+
+        if (showPasswordVault) {
+            PasswordVaultDialog(onDismiss = { showPasswordVault = false })
+        }
+
+        if (showDuplicateFinder) {
+            DuplicateArchivesDialog(
+                archives = archives,
+                onDeleteDuplicates = { toDelete ->
+                    showDuplicateFinder = false
+                    scope.launch {
+                        val deleted = StorageModule.deleteFiles(toDelete)
+                        Toast.makeText(this@MainActivity, "$deleted arsip duplikat dihapus", Toast.LENGTH_SHORT).show()
+                        refreshAll()
+                    }
+                },
+                onDismiss = { showDuplicateFinder = false }
             )
         }
 
@@ -633,15 +770,49 @@ class MainActivity : ComponentActivity() {
             )
         }
 
-        // Live progress dialog driven by ArchiveJobRunner StateFlow with working Cancel button
+        // Live progress dialog driven by ArchiveJobRunner StateFlow (with Background & Cancel)
         val runningJob = jobState as? ArchiveJobState.Running
-        if (runningJob != null) {
+        if (runningJob != null && !runningJob.minimized) {
             ProgressDialog(
                 title = runningJob.title,
                 current = runningJob.current,
                 total = runningJob.total,
                 currentFile = runningJob.currentFile,
-                onCancel = { AppArchiveJobRunner.cancelCurrentJob() }
+                onCancel = { AppArchiveJobRunner.cancelCurrentJob() },
+                onBackground = { AppArchiveJobRunner.minimizeToBackground() }
+            )
+        }
+
+        // Result Summary Dialog (Original -> Result • Hemat X% + Buka & Bagikan)
+        val completedJob = jobState as? ArchiveJobState.Completed
+        if (completedJob != null) {
+            val outFile = completedJob.outputFile
+            JobResultSummaryDialog(
+                result = completedJob,
+                onOpen = {
+                    AppArchiveJobRunner.clearState()
+                    if (outFile != null && outFile.exists()) {
+                        if (outFile.isFile) {
+                            openedArchiveFile = outFile
+                        } else if (outFile.isDirectory) {
+                            currentFileDir = outFile
+                            selectedTab = 2
+                        }
+                    }
+                },
+                onShare = if (outFile != null && outFile.isFile) {
+                    {
+                        val parts = StorageModule.expandSplitPartsForShare(listOf(outFile))
+                        ExternalLauncher.shareFiles(this@MainActivity, parts).onFailure {
+                            Toast.makeText(
+                                this@MainActivity,
+                                it.message ?: "Gagal membagikan file",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                } else null,
+                onDismiss = { AppArchiveJobRunner.clearState() }
             )
         }
     }

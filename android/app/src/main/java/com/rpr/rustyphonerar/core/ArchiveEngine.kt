@@ -36,6 +36,46 @@ interface ArchiveEngine {
     ): CompressResult
 
     suspend fun testArchive(archivePath: String, password: String? = null): TestResult
+
+    suspend fun compressPro(
+        inputPaths: List<String>,
+        outputPath: String,
+        format: String,
+        mode: CompressionMode,
+        password: String? = null,
+        splitSizeBytes: Long = 0L,
+        recoveryPercent: Int = 0,
+        autoVerify: Boolean = true,
+        isCancelled: () -> Boolean = { false },
+        onProgress: ((Long, Long, String) -> Unit)? = null
+    ): CompressResult
+
+    suspend fun extractAllPro(
+        archivePath: String,
+        destDir: String,
+        password: String? = null,
+        autoHeal: Boolean = true,
+        overwrite: Boolean = false,
+        isCancelled: () -> Boolean = { false },
+        onProgress: ((Long, Long, String) -> Unit)? = null
+    ): ExtractResult
+
+    suspend fun modifyZip(
+        archivePath: String,
+        addPaths: List<String>? = null,
+        deleteEntries: List<String>? = null,
+        renameMap: Map<String, String>? = null,
+        password: String? = null
+    ): ModifyZipResult
+
+    suspend fun readEntryText(
+        archivePath: String,
+        entryPath: String,
+        password: String? = null,
+        maxBytes: Long = 256L * 1024L
+    ): ReadTextResult
+
+    suspend fun hashFile(filePath: String): HashFileResult
 }
 
 /**
@@ -80,17 +120,93 @@ object JniArchiveEngine : ArchiveEngine {
 
     override suspend fun testArchive(archivePath: String, password: String?): TestResult =
         NativeEngine.testArchive(archivePath, password)
+
+    override suspend fun compressPro(
+        inputPaths: List<String>,
+        outputPath: String,
+        format: String,
+        mode: CompressionMode,
+        password: String?,
+        splitSizeBytes: Long,
+        recoveryPercent: Int,
+        autoVerify: Boolean,
+        isCancelled: () -> Boolean,
+        onProgress: ((Long, Long, String) -> Unit)?
+    ): CompressResult = NativeEngine.compressPro(
+        inputPaths = inputPaths,
+        outputPath = outputPath,
+        format = format,
+        mode = mode,
+        password = password,
+        splitSizeBytes = splitSizeBytes,
+        recoveryPercent = recoveryPercent,
+        autoVerify = autoVerify,
+        isCancelled = isCancelled,
+        onProgress = onProgress
+    )
+
+    override suspend fun extractAllPro(
+        archivePath: String,
+        destDir: String,
+        password: String?,
+        autoHeal: Boolean,
+        overwrite: Boolean,
+        isCancelled: () -> Boolean,
+        onProgress: ((Long, Long, String) -> Unit)?
+    ): ExtractResult = NativeEngine.extractAllPro(
+        archivePath = archivePath,
+        destDir = destDir,
+        password = password,
+        autoHeal = autoHeal,
+        overwrite = overwrite,
+        isCancelled = isCancelled,
+        onProgress = onProgress
+    )
+
+    override suspend fun modifyZip(
+        archivePath: String,
+        addPaths: List<String>?,
+        deleteEntries: List<String>?,
+        renameMap: Map<String, String>?,
+        password: String?
+    ): ModifyZipResult = NativeEngine.modifyZip(
+        archivePath = archivePath,
+        addPaths = addPaths,
+        deleteEntries = deleteEntries,
+        renameMap = renameMap,
+        password = password
+    )
+
+    override suspend fun readEntryText(
+        archivePath: String,
+        entryPath: String,
+        password: String?,
+        maxBytes: Long
+    ): ReadTextResult = NativeEngine.readEntryText(archivePath, entryPath, password, maxBytes)
+
+    override suspend fun hashFile(filePath: String): HashFileResult =
+        NativeEngine.hashFile(filePath)
 }
 
 /**
  * In-memory fake adapter for JVM unit tests and UI previews without JNI.
  */
 class FakeArchiveEngine(
-    private val entriesByArchive: MutableMap<String, List<ArchiveEntry>> = mutableMapOf()
+    private val entriesByArchive: MutableMap<String, List<ArchiveEntry>> = mutableMapOf(),
+    private val entryTexts: MutableMap<Pair<String, String>, String> = mutableMapOf(),
+    private val fileHashes: MutableMap<String, String> = mutableMapOf()
 ) : ArchiveEngine {
 
     fun registerArchive(archivePath: String, entries: List<ArchiveEntry>) {
         entriesByArchive[archivePath] = entries
+    }
+
+    fun registerEntryText(archivePath: String, entryPath: String, text: String) {
+        entryTexts[archivePath to entryPath] = text
+    }
+
+    fun registerFileHash(filePath: String, hash: String) {
+        fileHashes[filePath] = hash
     }
 
     override suspend fun listArchive(archivePath: String, password: String?): ListResult {
@@ -185,5 +301,110 @@ class FakeArchiveEngine(
         val entries = entriesByArchive[archivePath]
             ?: return TestResult(ok = false, valid = false, error = "Arsip tidak ditemukan")
         return TestResult(ok = true, valid = true, checkedFiles = entries.count { !it.isDir })
+    }
+
+    override suspend fun compressPro(
+        inputPaths: List<String>,
+        outputPath: String,
+        format: String,
+        mode: CompressionMode,
+        password: String?,
+        splitSizeBytes: Long,
+        recoveryPercent: Int,
+        autoVerify: Boolean,
+        isCancelled: () -> Boolean,
+        onProgress: ((Long, Long, String) -> Unit)?
+    ): CompressResult {
+        val base = compress(inputPaths, outputPath, format, mode, password, isCancelled, onProgress)
+        if (!base.ok) return base
+        val splitCount = if (splitSizeBytes > 0L) {
+            ((base.outputSize + splitSizeBytes - 1L) / splitSizeBytes).coerceAtLeast(1L).toInt()
+        } else 1
+        val recPath = if (recoveryPercent != 0) "$outputPath.rprrec" else null
+        return base.copy(
+            splitCount = splitCount,
+            recoveryPath = recPath,
+            verified = autoVerify
+        )
+    }
+
+    override suspend fun extractAllPro(
+        archivePath: String,
+        destDir: String,
+        password: String?,
+        autoHeal: Boolean,
+        overwrite: Boolean,
+        isCancelled: () -> Boolean,
+        onProgress: ((Long, Long, String) -> Unit)?
+    ): ExtractResult {
+        val base = extractAll(archivePath, destDir, password, isCancelled, onProgress)
+        return if (base.ok && autoHeal && archivePath.contains("damaged", ignoreCase = true)) {
+            base.copy(healed = true, healMessage = "Diperbaiki otomatis dengan Reed-Solomon")
+        } else {
+            base
+        }
+    }
+
+    override suspend fun modifyZip(
+        archivePath: String,
+        addPaths: List<String>?,
+        deleteEntries: List<String>?,
+        renameMap: Map<String, String>?,
+        password: String?
+    ): ModifyZipResult {
+        val existing = entriesByArchive[archivePath]?.toMutableList()
+            ?: return ModifyZipResult(ok = false, error = "Arsip tidak ditemukan")
+        var count = 0
+        deleteEntries?.forEach { del ->
+            if (existing.removeAll { it.path == del }) count++
+        }
+        renameMap?.forEach { (oldPath, newPath) ->
+            val idx = existing.indexOfFirst { it.path == oldPath }
+            if (idx >= 0) {
+                val old = existing[idx]
+                existing[idx] = old.copy(path = newPath, name = File(newPath).name)
+                count++
+            }
+        }
+        addPaths?.forEach { p ->
+            val name = File(p).name
+            existing.add(ArchiveEntry(name, name, false, 512L, 256L, !password.isNullOrEmpty(), 0L))
+            count++
+        }
+        entriesByArchive[archivePath] = existing
+        return ModifyZipResult(ok = true, modifiedCount = count)
+    }
+
+    override suspend fun readEntryText(
+        archivePath: String,
+        entryPath: String,
+        password: String?,
+        maxBytes: Long
+    ): ReadTextResult {
+        val text = entryTexts[archivePath to entryPath]
+            ?: return ReadTextResult(ok = false, error = "Entri teks tidak ditemukan")
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        return if (bytes.size > maxBytes) {
+            ReadTextResult(
+                ok = true,
+                text = String(bytes, 0, maxBytes.toInt(), Charsets.UTF_8),
+                truncated = true
+            )
+        } else {
+            ReadTextResult(ok = true, text = text, truncated = false)
+        }
+    }
+
+    override suspend fun hashFile(filePath: String): HashFileResult {
+        val f = File(filePath)
+        val registered = fileHashes[filePath]
+        if (registered != null) {
+            return HashFileResult(ok = true, hash = registered, size = if (f.exists()) f.length() else 1024L)
+        }
+        if (!f.exists() || !f.isFile) {
+            return HashFileResult(ok = false, error = "File tidak ditemukan")
+        }
+        val contentHash = f.readBytes().contentHashCode().toUInt().toString(16).padStart(8, '0')
+        return HashFileResult(ok = true, hash = "fake_blake3_$contentHash", size = f.length())
     }
 }

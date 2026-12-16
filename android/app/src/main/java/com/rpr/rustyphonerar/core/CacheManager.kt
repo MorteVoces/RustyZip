@@ -2,7 +2,9 @@ package com.rpr.rustyphonerar.core
 
 import android.content.Context
 import android.net.Uri
+import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.system.Os
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -114,6 +116,85 @@ object CacheManager {
         return uri.lastPathSegment?.substringAfterLast('/') ?: "file_${System.currentTimeMillis()}"
     }
 
+    /**
+     * Zero-copy URI resolution for Gallery / Share Sheet inputs:
+     * 1. `file://` URI -> direct File
+     * 2. `MediaStore.MediaColumns.DATA` -> direct readable File (avoids 2x disk copy for large videos/photos)
+     * 3. `ParcelFileDescriptor` + `/proc/self/fd/<fd>` via `Os.readlink` -> direct readable File
+     * 4. Fallback -> streams into a lazily-created temporary staging directory.
+     */
+    fun tryResolveDirectFile(context: Context, uri: Uri): File? {
+        if (uri.scheme == "file") {
+            val f = File(uri.path ?: return null)
+            if (f.exists() && f.isFile && f.canRead()) return f
+        }
+        // Try MediaStore DATA column (works on Android with MANAGE_EXTERNAL_STORAGE)
+        runCatching {
+            @Suppress("DEPRECATION")
+            val projection = arrayOf(MediaStore.MediaColumns.DATA)
+            context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(projection[0])
+                    if (idx >= 0) {
+                        val path = cursor.getString(idx)
+                        if (!path.isNullOrBlank()) {
+                            val f = File(path)
+                            if (f.exists() && f.isFile && f.canRead()) return f
+                        }
+                    }
+                }
+            }
+        }
+        // Try ParcelFileDescriptor -> /proc/self/fd/<fd> symlink resolution
+        runCatching {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                val resolved = Os.readlink("/proc/self/fd/${pfd.fd}")
+                if (!resolved.isNullOrBlank() &&
+                    resolved.startsWith("/") &&
+                    !resolved.startsWith("/proc/") &&
+                    !resolved.contains("(deleted)")
+                ) {
+                    val f = File(resolved)
+                    if (f.exists() && f.isFile && f.canRead()) return f
+                }
+            }
+        }
+        return null
+    }
+
+    /**
+     * Resolves a list of content/file URIs using zero-copy direct paths whenever possible,
+     * falling back to temporary staging only for URIs that cannot be directly read.
+     * Returns `(optionalTempStageDir, resolvedFiles)`.
+     */
+    suspend fun resolveUrisForCompress(context: Context, uris: List<Uri>): Pair<File?, List<File>> =
+        withContext(Dispatchers.IO) {
+            var stageDir: File? = null
+            val resolvedFiles = mutableListOf<File>()
+            for (uri in uris) {
+                val direct = tryResolveDirectFile(context, uri)
+                if (direct != null) {
+                    resolvedFiles.add(direct)
+                    continue
+                }
+                val dir = stageDir ?: File(context.cacheDir, "$STAGE_PREFIX${System.currentTimeMillis()}").also {
+                    it.mkdirs()
+                    stageDir = it
+                }
+                val name = getDisplayName(context, uri)
+                val target = StorageModule.uniqueTarget(dir, name)
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(target).use { output ->
+                            input.copyTo(output)
+                        }
+                    }
+                    if (target.exists()) resolvedFiles.add(target)
+                }
+            }
+            stageDir to resolvedFiles
+        }
+
     suspend fun stageUrisToTempDir(context: Context, uris: List<Uri>): Pair<File, List<File>> =
         withContext(Dispatchers.IO) {
             val stageDir = File(context.cacheDir, "$STAGE_PREFIX${System.currentTimeMillis()}")
@@ -136,10 +217,7 @@ object CacheManager {
 
     suspend fun resolveArchiveUriToFile(context: Context, uri: Uri): File? =
         withContext(Dispatchers.IO) {
-            if (uri.scheme == "file") {
-                val f = File(uri.path ?: return@withContext null)
-                if (f.exists() && f.canRead()) return@withContext f
-            }
+            tryResolveDirectFile(context, uri)?.let { return@withContext it }
             val name = getDisplayName(context, uri)
             val target = File(openedArchivesRoot(context), name)
             runCatching {

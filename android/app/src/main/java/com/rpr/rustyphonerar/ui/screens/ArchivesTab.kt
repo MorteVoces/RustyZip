@@ -81,7 +81,7 @@ fun ArchivesTab(
     onZipFromGallery: () -> Unit,
     onMoveSelected: (List<File>) -> Unit,
     onShareSelected: (List<File>) -> Unit,
-    onExtractArchive: (File) -> Unit,
+    onExtractArchives: (List<File>) -> Unit,
     onDeleteSelected: (List<File>) -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -166,14 +166,12 @@ fun ArchivesTab(
                                 contentDescription = "Bagikan"
                             )
                         }
-                        if (selectedPaths.size == 1) {
-                            IconButton(onClick = {
-                                val chosen = filtered.firstOrNull { it.absolutePath in selectedPaths }
-                                if (chosen != null) onExtractArchive(chosen)
-                                selectedPaths = emptySet()
-                            }) {
-                                Icon(Icons.Default.Unarchive, contentDescription = "Ekstrak")
-                            }
+                        IconButton(onClick = {
+                            val chosen = filtered.filter { it.absolutePath in selectedPaths }
+                            if (chosen.isNotEmpty()) onExtractArchives(chosen)
+                            selectedPaths = emptySet()
+                        }) {
+                            Icon(Icons.Default.Unarchive, contentDescription = stringResource(R.string.action_extract))
                         }
                         IconButton(onClick = {
                             val chosen = filtered.filter { it.absolutePath in selectedPaths }
@@ -521,6 +519,7 @@ private fun ArchiveRowCard(
     onShareClick: (() -> Unit)? = null
 ) {
     val extLabel = remember(file.name) { ArchiveFormat.extensionLabel(file.name) }
+    val splitCount = remember(file.absolutePath) { StorageModule.findSplitParts(file).size }
     Card(
         colors = CardDefaults.cardColors(
             containerColor = if (selected) {
@@ -564,13 +563,31 @@ private fun ArchiveRowCard(
             }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = file.name,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = file.name,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (splitCount > 1) {
+                        Spacer(Modifier.width(6.dp))
+                        Surface(
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.split_parts_badge, splitCount),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = "${Formatters.formatSize(file.length())} • ${Formatters.formatDate(file.lastModified())}",

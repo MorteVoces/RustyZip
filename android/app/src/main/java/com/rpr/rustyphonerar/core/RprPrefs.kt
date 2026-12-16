@@ -8,6 +8,8 @@ object RprPrefs {
     private const val PREFS_NAME = "rpr_prefs"
     private const val KEY_LAST_DEST_DIR = "last_dest_dir"
     private const val KEY_THEME = "app_theme"
+    private const val KEY_DEFAULT_RECOVERY_PERCENT = "default_recovery_percent"
+    private const val KEY_DEFAULT_AUTO_VERIFY = "default_auto_verify"
 
     fun defaultOutputDir(): File {
         val dir = File(StorageModule.storageRoot, "Download/RustyPhoneRar")
@@ -38,5 +40,26 @@ object RprPrefs {
     fun setTheme(context: Context, theme: AppThemeOption) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putString(KEY_THEME, theme.id).apply()
+    }
+
+    /** -1 = Auto (3–5%), 0 = Off, 5 = 5%, 10 = 10% */
+    fun getDefaultRecoveryPercent(context: Context): Int {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getInt(KEY_DEFAULT_RECOVERY_PERCENT, -1)
+    }
+
+    fun setDefaultRecoveryPercent(context: Context, percent: Int) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putInt(KEY_DEFAULT_RECOVERY_PERCENT, percent).apply()
+    }
+
+    fun getDefaultAutoVerify(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_DEFAULT_AUTO_VERIFY, true)
+    }
+
+    fun setDefaultAutoVerify(context: Context, enabled: Boolean) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_DEFAULT_AUTO_VERIFY, enabled).apply()
     }
 }

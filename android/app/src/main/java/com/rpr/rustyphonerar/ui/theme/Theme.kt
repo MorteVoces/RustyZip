@@ -27,7 +27,7 @@ enum class AppThemeOption(
 
     companion object {
         fun fromId(id: String?): AppThemeOption =
-            entries.firstOrNull { it.id == id } ?: DYNAMIC
+            entries.firstOrNull { it.id == id } ?: RUSTY_COPPER
     }
 }
 
@@ -129,7 +129,7 @@ private val VioletLight = lightColorScheme(
 
 @Composable
 fun RustyPhoneRarTheme(
-    themeOption: AppThemeOption = AppThemeOption.DYNAMIC,
+    themeOption: AppThemeOption = AppThemeOption.RUSTY_COPPER,
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit
 ) {

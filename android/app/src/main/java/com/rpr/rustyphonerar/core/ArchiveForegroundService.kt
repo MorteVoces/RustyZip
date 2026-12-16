@@ -10,41 +10,87 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.rpr.rustyphonerar.MainActivity
 
 /**
  * Android Foreground Service (`dataSync`) that keeps long-running archive compression/extraction
- * alive in the background with a real-time progress notification and a Cancel ("Batal") action.
+ * alive in the background with a PARTIAL_WAKE_LOCK, live % progress notification + Cancel action,
+ * and a clickable completion notification when finished.
  */
 class ArchiveForegroundService : Service() {
+
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
-        ensureChannel()
+        ensureChannels()
+    }
+
+    override fun onDestroy() {
+        releaseWakeLock()
+        super.onDestroy()
+    }
+
+    private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        runCatching {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            wakeLock = pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "RustyPhoneRar::ArchiveJobWakeLock"
+            ).apply {
+                setReferenceCounted(false)
+                acquire(30L * 60L * 1000L) // 30-minute safety timeout
+            }
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
+            }
+            wakeLock = null
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_CANCEL_JOB -> {
                 AppArchiveJobRunner.cancelCurrentJob()
+                releaseWakeLock()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
             }
+            ACTION_COMPLETE -> {
+                val title = intent.getStringExtra(EXTRA_TITLE) ?: "Selesai"
+                val message = intent.getStringExtra(EXTRA_MESSAGE) ?: ""
+                val openPath = intent.getStringExtra(EXTRA_OPEN_PATH)
+                releaseWakeLock()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                postCompletionNotification(title, message, openPath)
+                stopSelf()
+                return START_NOT_STICKY
+            }
             ACTION_STOP -> {
+                releaseWakeLock()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
             }
             else -> {
+                acquireWakeLock()
                 val title = intent?.getStringExtra(EXTRA_TITLE) ?: "Memproses Arsip..."
                 val current = intent?.getLongExtra(EXTRA_CURRENT, 0L) ?: 0L
                 val total = intent?.getLongExtra(EXTRA_TOTAL, 0L) ?: 0L
                 val file = intent?.getStringExtra(EXTRA_FILE) ?: ""
-                val notification = buildNotification(title, current, total, file)
+                val notification = buildProgressNotification(title, current, total, file)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     startForeground(
                         NOTIFICATION_ID,
@@ -59,26 +105,44 @@ class ArchiveForegroundService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun ensureChannel() {
+    private fun ensureChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NotificationManager::class.java)
-            val channel = NotificationChannel(
-                CHANNEL_ID,
+            val progressChannel = NotificationChannel(
+                CHANNEL_PROGRESS_ID,
                 "Proses Arsip RustyPhoneRar",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Menampilkan progres kompresi dan ekstraksi arsip"
+                description = "Menampilkan progres live kompresi dan ekstraksi arsip"
             }
-            nm.createNotificationChannel(channel)
+            val doneChannel = NotificationChannel(
+                CHANNEL_DONE_ID,
+                "Arsip Selesai",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Notifikasi saat kompresi atau ekstraksi selesai"
+            }
+            nm.createNotificationChannel(progressChannel)
+            nm.createNotificationChannel(doneChannel)
         }
     }
 
-    private fun buildNotification(
+    private fun buildProgressNotification(
         title: String,
         current: Long,
         total: Long,
         file: String
     ): Notification {
+        val openAppIntent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val contentPendingIntent = PendingIntent.getActivity(
+            this,
+            1,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         val cancelIntent = Intent(this, ArchiveForegroundService::class.java).apply {
             action = ACTION_CANCEL_JOB
         }
@@ -89,18 +153,25 @@ class ArchiveForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val progressText = if (total > 0) "$current / $total • $file" else file.ifEmpty { "Memproses..." }
+        val percent = if (total > 0L) ((current * 100L) / total).coerceIn(0L, 100L).toInt() else -1
+        val displayTitle = if (percent >= 0) "$title • $percent%" else title
+        val progressText = if (total > 0L) {
+            "$current / $total • ${file.ifEmpty { "Memproses..." }}"
+        } else {
+            file.ifEmpty { "Memproses..." }
+        }
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        return NotificationCompat.Builder(this, CHANNEL_PROGRESS_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(title)
+            .setContentTitle(displayTitle)
             .setContentText(progressText)
+            .setContentIntent(contentPendingIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setProgress(
-                total.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
-                current.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
-                total <= 0L
+                if (percent >= 0) 100 else 0,
+                if (percent >= 0) percent else 0,
+                percent < 0
             )
             .addAction(
                 android.R.drawable.ic_menu_close_clear_cancel,
@@ -110,10 +181,42 @@ class ArchiveForegroundService : Service() {
             .build()
     }
 
+    private fun postCompletionNotification(title: String, message: String, openPath: String?) {
+        runCatching {
+            val openIntent = Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (!openPath.isNullOrBlank()) {
+                    putExtra("open_archive_path", openPath)
+                }
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                this,
+                2,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notification = NotificationCompat.Builder(this, CHANNEL_DONE_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle(title)
+                .setContentText(message)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+                .setContentIntent(pendingIntent)
+                .setAutoCancel(true)
+                .build()
+
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.notify(COMPLETION_NOTIFICATION_ID, notification)
+        }
+    }
+
     companion object {
-        private const val CHANNEL_ID = "rpr_archive_jobs"
+        private const val CHANNEL_PROGRESS_ID = "rpr_archive_jobs"
+        private const val CHANNEL_DONE_ID = "rpr_archive_done"
         private const val NOTIFICATION_ID = 4201
+        private const val COMPLETION_NOTIFICATION_ID = 4202
+
         const val ACTION_UPDATE = "com.rpr.rustyphonerar.ACTION_UPDATE_JOB"
+        const val ACTION_COMPLETE = "com.rpr.rustyphonerar.ACTION_COMPLETE_JOB"
         const val ACTION_STOP = "com.rpr.rustyphonerar.ACTION_STOP_JOB"
         const val ACTION_CANCEL_JOB = "com.rpr.rustyphonerar.ACTION_CANCEL_JOB"
 
@@ -121,6 +224,8 @@ class ArchiveForegroundService : Service() {
         private const val EXTRA_CURRENT = "extra_current"
         private const val EXTRA_TOTAL = "extra_total"
         private const val EXTRA_FILE = "extra_file"
+        private const val EXTRA_MESSAGE = "extra_message"
+        private const val EXTRA_OPEN_PATH = "extra_open_path"
 
         fun startOrUpdate(
             context: Context,
@@ -138,6 +243,23 @@ class ArchiveForegroundService : Service() {
                     putExtra(EXTRA_FILE, file)
                 }
                 ContextCompat.startForegroundService(context, intent)
+            }
+        }
+
+        fun notifyComplete(
+            context: Context,
+            title: String,
+            message: String,
+            openArchivePath: String? = null
+        ) {
+            runCatching {
+                val intent = Intent(context, ArchiveForegroundService::class.java).apply {
+                    action = ACTION_COMPLETE
+                    putExtra(EXTRA_TITLE, title)
+                    putExtra(EXTRA_MESSAGE, message)
+                    if (openArchivePath != null) putExtra(EXTRA_OPEN_PATH, openArchivePath)
+                }
+                context.startService(intent)
             }
         }
 

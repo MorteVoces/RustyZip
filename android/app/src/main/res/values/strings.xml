@@ -1,10 +1,27 @@
 <resources>
     <string name="app_name">RustyPhoneRar</string>
-    <string name="quick_zip_label">Compress with RustyPhoneRar</string>
+    <string name="quick_zip_label">Compress</string>
 
     <!-- Navigation -->
+    <string name="tab_home">Home</string>
     <string name="tab_archives">Archives</string>
     <string name="tab_files">Files</string>
+
+    <!-- Home Dashboard -->
+    <string name="home_storage_title">Internal Storage</string>
+    <string name="home_storage_used">%1$s used of %2$s</string>
+    <string name="home_quick_actions">Quick Actions</string>
+    <string name="home_action_gallery">Zip Gallery</string>
+    <string name="home_action_gallery_sub">Photos &amp; videos</string>
+    <string name="home_action_compress">Compress Files</string>
+    <string name="home_action_compress_sub">ZIP, 7Z, TAR.GZ</string>
+    <string name="home_action_archives">All Archives</string>
+    <string name="home_action_archives_sub">RAR, ZIP, 7Z</string>
+    <string name="home_action_files">File Manager</string>
+    <string name="home_action_files_sub">Browse storage</string>
+    <string name="home_recent_archives">Recent Archives</string>
+    <string name="home_see_all">See All</string>
+    <string name="action_run_background">Background</string>
 
     <!-- Archives Tab -->
     <string name="archives_count">%1$d archives</string>
@@ -87,4 +104,61 @@
     <string name="permission_title">Storage Access Required</string>
     <string name="permission_desc">RustyPhoneRar needs full storage access to detect archives (.rar, .zip, .7z), browse files, and compress or extract anywhere on your device.</string>
     <string name="permission_grant">Grant Storage Access</string>
+
+    <!-- Progressive Disclosure & Pro Options -->
+    <string name="section_advanced">Advanced</string>
+    <string name="preset_add_date">+ Date</string>
+    <string name="preset_add_time">+ Time</string>
+    <string name="compress_split_title">Split Volume</string>
+    <string name="compress_split_none">No Split</string>
+    <string name="compress_split_custom">Custom MB</string>
+    <string name="compress_split_custom_label">Part size (MB)</string>
+    <string name="compress_split_subfolder">Auto-subfolder when splitting</string>
+    <string name="compress_split_subfolder_sub">Keeps split parts neatly inside one folder</string>
+    <string name="compress_recovery_title">Recovery Protection (Reed-Solomon)</string>
+    <string name="compress_recovery_auto">Auto (3–5%)</string>
+    <string name="compress_recovery_off">Off</string>
+    <string name="compress_auto_verify">Auto-verify after compress</string>
+    <string name="compress_auto_verify_sub">Checks integrity immediately after creating archive</string>
+    <string name="compress_delete_source">Delete source files after verified</string>
+    <string name="compress_delete_source_sub">Only deletes originals if archive passes verification</string>
+    <string name="compress_save_password_vault">Save password to Vault</string>
+
+    <!-- Extract Options -->
+    <string name="extract_smart_title">Smart Extract</string>
+    <string name="extract_smart_sub">Avoids redundant double folders</string>
+    <string name="extract_auto_heal_title">Auto-heal damaged archive</string>
+    <string name="extract_auto_heal_sub">Uses recovery record if corruption is detected</string>
+    <string name="extract_overwrite_title">Overwrite existing files</string>
+    <string name="extract_overwrite_sub">Replaces files with the same name</string>
+    <string name="extract_batch_title">Extract %1$d Archives</string>
+    <string name="extract_batch_progress">Extract %1$d/%2$d: %3$s</string>
+
+    <!-- Split Parts & Duplicate Cleaner -->
+    <string name="split_parts_badge">%1$d parts</string>
+    <string name="settings_pro_defaults">Default Compression Options</string>
+    <string name="settings_vault_button">Password Vault (Biometric)</string>
+    <string name="settings_duplicates_button">Duplicate Archive Finder</string>
+    <string name="duplicates_title">Duplicate Archives</string>
+    <string name="duplicates_scanning">Hashing %1$d/%2$d archives (BLAKE3)…</string>
+    <string name="duplicates_none">No duplicate archives found.</string>
+    <string name="duplicates_summary">%1$d duplicate files found • Free up %2$s</string>
+    <string name="duplicates_delete_selected">Delete Duplicates (%1$s)</string>
+
+    <!-- Password Vault -->
+    <string name="vault_title">Password Vault</string>
+    <string name="vault_empty">No saved passwords yet.</string>
+    <string name="vault_add_label">Label (e.g. Work Backup)</string>
+    <string name="vault_add_button">Save Password</string>
+    <string name="vault_autofill">Fill from Vault</string>
+    <string name="vault_biometric_title">Unlock Password Vault</string>
+    <string name="vault_biometric_subtitle">Verify your identity to access saved archive passwords</string>
+
+    <!-- In-App Preview & ZIP Editing -->
+    <string name="preview_open_external">Open in Another App</string>
+    <string name="preview_copy_text">Copy</string>
+    <string name="preview_copied">Copied to clipboard</string>
+    <string name="preview_truncated">Showing first part of large file</string>
+    <string name="zip_add_files">Add Files</string>
+    <string name="zip_modified_success">ZIP updated (%1$d changes)</string>
 </resources>

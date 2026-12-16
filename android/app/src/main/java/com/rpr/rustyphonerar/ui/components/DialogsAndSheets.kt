@@ -1,7 +1,12 @@
 package com.rpr.rustyphonerar.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -10,16 +15,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.OpenInNew
-import androidx.compose.material.icons.filled.Palette
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
-import com.rpr.rustyphonerar.R
-import com.rpr.rustyphonerar.ui.theme.AppThemeOption
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -31,16 +26,36 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FileCopy
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -53,33 +68,134 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.rpr.rustyphonerar.R
+import com.rpr.rustyphonerar.core.ArchiveEngine
+import com.rpr.rustyphonerar.core.ArchiveJobState
+import com.rpr.rustyphonerar.core.BiometricAuthHelper
 import com.rpr.rustyphonerar.core.CompressionMode
 import com.rpr.rustyphonerar.core.Formatters
+import com.rpr.rustyphonerar.core.JniArchiveEngine
+import com.rpr.rustyphonerar.core.PasswordVault
+import com.rpr.rustyphonerar.core.RprPrefs
 import com.rpr.rustyphonerar.core.StorageModule
+import com.rpr.rustyphonerar.core.VaultEntry
+import com.rpr.rustyphonerar.ui.theme.AppThemeOption
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 data class CompressConfig(
     val archiveName: String,
     val format: String,
     val mode: CompressionMode,
     val password: String?,
-    val destDir: File
+    val destDir: File,
+    val splitSizeBytes: Long = 0L,
+    val autoSubfolderOnSplit: Boolean = true,
+    val recoveryPercent: Int = -1,
+    val autoVerify: Boolean = true,
+    val deleteSourceAfterVerified: Boolean = false,
+    val savePasswordToVault: Boolean = false
 )
+
+data class ExtractConfig(
+    val destDir: File,
+    val smartExtract: Boolean = true,
+    val autoHeal: Boolean = true,
+    val overwrite: Boolean = false
+)
+
+@Composable
+private fun AdvancedDisclosureHeader(
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onToggle)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = Icons.Default.Tune,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = stringResource(R.string.section_advanced),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+        Icon(
+            imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary
+        )
+    }
+}
+
+@Composable
+private fun CompactToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
 
 @Composable
 fun FolderPickerDialog(
@@ -94,7 +210,7 @@ fun FolderPickerDialog(
     var currentDir by remember { mutableStateOf(initialDir) }
     var folders by remember { mutableStateOf<List<File>>(emptyList()) }
     var showNewFolder by remember { mutableStateOf(false) }
-    var refreshTrigger by remember { mutableStateOf(0) }
+    var refreshTrigger by remember { mutableIntStateOf(0) }
     var overwriteExisting by remember { mutableStateOf(false) }
 
     LaunchedEffect(currentDir, refreshTrigger) {
@@ -119,7 +235,7 @@ fun FolderPickerDialog(
                 IconButton(onClick = { showNewFolder = true }) {
                     Icon(
                         imageVector = Icons.Default.CreateNewFolder,
-                        contentDescription = "Folder Baru"
+                        contentDescription = stringResource(R.string.action_new_folder)
                     )
                 }
             }
@@ -137,7 +253,7 @@ fun FolderPickerDialog(
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Naik"
+                                contentDescription = stringResource(R.string.action_back)
                             )
                         }
                         Spacer(Modifier.width(4.dp))
@@ -163,7 +279,7 @@ fun FolderPickerDialog(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 300.dp)
+                            .heightIn(max = 260.dp)
                     ) {
                         items(folders, key = { it.absolutePath }) { folder ->
                             Row(
@@ -232,7 +348,189 @@ fun FolderPickerDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Batal")
+                Text(stringResource(R.string.action_cancel))
+            }
+        }
+    )
+
+    if (showNewFolder) {
+        NewFolderDialog(
+            onDismiss = { showNewFolder = false },
+            onCreate = { name ->
+                val created = StorageModule.createFolder(currentDir, name)
+                showNewFolder = false
+                if (created != null) {
+                    currentDir = created
+                    refreshTrigger++
+                }
+            }
+        )
+    }
+}
+
+/**
+ * Clean Extract Dialog with Progressive Disclosure (`Lanjutan ▾` / `Advanced ▾`):
+ * Primary view: Destination folder browser + Extract button.
+ * Advanced (collapsed by default): Smart Extract (ON), Auto-Heal (ON), Overwrite (OFF).
+ */
+@Composable
+fun ExtractOptionsDialog(
+    title: String,
+    initialDir: File = StorageModule.storageRoot,
+    confirmLabel: String = stringResource(R.string.action_extract),
+    onDismiss: () -> Unit,
+    onConfirm: (ExtractConfig) -> Unit
+) {
+    var currentDir by remember { mutableStateOf(initialDir) }
+    var folders by remember { mutableStateOf<List<File>>(emptyList()) }
+    var showNewFolder by remember { mutableStateOf(false) }
+    var refreshTrigger by remember { mutableIntStateOf(0) }
+
+    var showAdvanced by remember { mutableStateOf(false) }
+    var smartExtract by remember { mutableStateOf(true) }
+    var autoHeal by remember { mutableStateOf(true) }
+    var overwrite by remember { mutableStateOf(false) }
+
+    LaunchedEffect(currentDir, refreshTrigger) {
+        folders = StorageModule.listDirectory(currentDir).filter { it.isDirectory }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = { showNewFolder = true }) {
+                    Icon(
+                        imageVector = Icons.Default.CreateNewFolder,
+                        contentDescription = stringResource(R.string.action_new_folder)
+                    )
+                }
+            }
+        },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (currentDir.absolutePath != StorageModule.storageRoot.absolutePath && currentDir.parentFile != null) {
+                        IconButton(
+                            onClick = { currentDir = currentDir.parentFile!! },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.action_back)
+                            )
+                        }
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    Text(
+                        text = StorageModule.relativePath(currentDir),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                HorizontalDivider()
+                if (folders.isEmpty()) {
+                    Text(
+                        text = "Tidak ada subfolder. Tekan ikon + untuk membuat Folder Baru.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 16.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp)
+                    ) {
+                        items(folders, key = { it.absolutePath }) { folder ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { currentDir = folder }
+                                    .padding(vertical = 10.dp, horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Folder,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Text(
+                                    text = folder.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(6.dp))
+                HorizontalDivider()
+                AdvancedDisclosureHeader(
+                    expanded = showAdvanced,
+                    onToggle = { showAdvanced = !showAdvanced }
+                )
+                AnimatedVisibility(visible = showAdvanced) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        CompactToggleRow(
+                            title = stringResource(R.string.extract_smart_title),
+                            subtitle = stringResource(R.string.extract_smart_sub),
+                            checked = smartExtract,
+                            onCheckedChange = { smartExtract = it }
+                        )
+                        CompactToggleRow(
+                            title = stringResource(R.string.extract_auto_heal_title),
+                            subtitle = stringResource(R.string.extract_auto_heal_sub),
+                            checked = autoHeal,
+                            onCheckedChange = { autoHeal = it }
+                        )
+                        CompactToggleRow(
+                            title = stringResource(R.string.extract_overwrite_title),
+                            subtitle = stringResource(R.string.extract_overwrite_sub),
+                            checked = overwrite,
+                            onCheckedChange = { overwrite = it }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                onConfirm(
+                    ExtractConfig(
+                        destDir = currentDir,
+                        smartExtract = smartExtract,
+                        autoHeal = autoHeal,
+                        overwrite = overwrite
+                    )
+                )
+            }) {
+                Text(confirmLabel)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
             }
         }
     )
@@ -260,7 +558,7 @@ fun NewFolderDialog(
     var name by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Folder Baru") },
+        title = { Text(stringResource(R.string.action_new_folder)) },
         text = {
             OutlinedTextField(
                 value = name,
@@ -279,7 +577,7 @@ fun NewFolderDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Batal") }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
         }
     )
 }
@@ -293,7 +591,7 @@ fun RenameDialog(
     var name by remember { mutableStateOf(currentName) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Ubah Nama") },
+        title = { Text(stringResource(R.string.action_rename)) },
         text = {
             OutlinedTextField(
                 value = name,
@@ -312,7 +610,7 @@ fun RenameDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Batal") }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
         }
     )
 }
@@ -328,10 +626,10 @@ fun ConfirmDeleteDialog(
         title = { Text("Hapus $itemCount Item?") },
         text = { Text("File atau folder yang dihapus tidak dapat dikembalikan.") },
         confirmButton = {
-            Button(onClick = onConfirm) { Text("Hapus") }
+            Button(onClick = onConfirm) { Text(stringResource(R.string.action_delete)) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Batal") }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
         }
     )
 }
@@ -339,29 +637,117 @@ fun ConfirmDeleteDialog(
 @Composable
 fun PasswordDialog(
     title: String = "Masukkan Password Arsip",
+    suggestedLabel: String = "Arsip",
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
+    val context = LocalContext.current
     var password by remember { mutableStateOf("") }
+    var saveToVault by remember { mutableStateOf(false) }
+    var unlockedEntries by remember { mutableStateOf<List<VaultEntry>?>(null) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(Icons.Default.Lock, contentDescription = null) },
         title = { Text(title) },
         text = {
-            OutlinedTextField(
-                value = password,
-                onValueChange = { password = it },
-                label = { Text("Password") },
-                visualTransformation = PasswordVisualTransformation(),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text(stringResource(R.string.action_password)) },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                AssistChip(
+                    onClick = {
+                        BiometricAuthHelper.authenticateOrFallback(
+                            context = context,
+                            title = context.getString(R.string.vault_biometric_title),
+                            subtitle = context.getString(R.string.vault_biometric_subtitle),
+                            onAuthenticated = {
+                                val entries = PasswordVault.listEntries(context)
+                                if (entries.isEmpty()) {
+                                    Toast.makeText(context, context.getString(R.string.vault_empty), Toast.LENGTH_SHORT).show()
+                                } else {
+                                    unlockedEntries = entries
+                                }
+                            },
+                            onError = { err ->
+                                Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                            }
+                        )
+                    },
+                    leadingIcon = { Icon(Icons.Default.Fingerprint, null, Modifier.size(18.dp)) },
+                    label = { Text(stringResource(R.string.vault_autofill)) }
+                )
+
+                val entries = unlockedEntries
+                if (!entries.isNullOrEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 140.dp)
+                    ) {
+                        items(entries, key = { it.id }) { entry ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        password = entry.password
+                                        unlockedEntries = null
+                                    }
+                                    .padding(vertical = 8.dp, horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Default.Key,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = entry.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (password.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { saveToVault = !saveToVault }
+                            .padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(checked = saveToVault, onCheckedChange = { saveToVault = it })
+                        Text(
+                            text = stringResource(R.string.compress_save_password_vault),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            }
         },
         confirmButton = {
-            Button(onClick = { onConfirm(password) }) { Text("Buka") }
+            Button(onClick = {
+                if (saveToVault && password.isNotEmpty()) {
+                    PasswordVault.saveEntry(context, suggestedLabel, password)
+                }
+                onConfirm(password)
+            }) { Text(stringResource(R.string.action_open)) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Batal") }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
         }
     )
 }
@@ -372,11 +758,34 @@ fun ProgressDialog(
     current: Long,
     total: Long,
     currentFile: String,
-    onCancel: (() -> Unit)? = null
+    onCancel: (() -> Unit)? = null,
+    onBackground: (() -> Unit)? = null
 ) {
+    val percent = if (total > 0L) ((current * 100L) / total).coerceIn(0L, 100L).toInt() else -1
     AlertDialog(
-        onDismissRequest = {},
-        title = { Text(title) },
+        onDismissRequest = { onBackground?.invoke() },
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = title,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (percent >= 0) {
+                    Text(
+                        text = "$percent%",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        },
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 if (total > 0) {
@@ -386,7 +795,7 @@ fun ProgressDialog(
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "$current / $total file",
+                        text = "$current / $total",
                         style = MaterialTheme.typography.labelMedium
                     )
                 } else {
@@ -403,10 +812,162 @@ fun ProgressDialog(
             }
         },
         confirmButton = {
-            if (onCancel != null) {
-                TextButton(onClick = onCancel) {
-                    Text("Batal")
+            if (onBackground != null) {
+                Button(onClick = onBackground) {
+                    Text(stringResource(R.string.action_run_background))
                 }
+            } else if (onCancel != null) {
+                TextButton(onClick = onCancel) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        },
+        dismissButton = {
+            if (onBackground != null && onCancel != null) {
+                TextButton(onClick = onCancel) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        }
+    )
+}
+
+@Composable
+fun MiniProgressBanner(
+    job: ArchiveJobState.Running,
+    onRestore: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        tonalElevation = 4.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onRestore)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    val header = if (job.percent >= 0) "${job.title} • ${job.percent}%" else job.title
+                    Text(
+                        text = header,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = job.currentFile.ifEmpty { "Memproses di latar belakang..." },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(onClick = onCancel, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = stringResource(R.string.action_cancel),
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            if (job.total > 0L) {
+                LinearProgressIndicator(
+                    progress = { (job.current.toFloat() / job.total.toFloat()).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+@Composable
+fun JobResultSummaryDialog(
+    result: ArchiveJobState.Completed,
+    onOpen: () -> Unit,
+    onShare: (() -> Unit)? = null,
+    onDismiss: () -> Unit
+) {
+    val savedPercent = remember(result.originalSize, result.outputSize, result.isCompress) {
+        if (result.isCompress && result.originalSize > 0L && result.outputSize > 0L) {
+            val saved = ((result.originalSize - result.outputSize) * 100L) / result.originalSize
+            saved.coerceIn(-999L, 99L)
+        } else null
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Default.CheckCircle,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = { Text(result.title) },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = result.message,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                result.extraNote?.let { note ->
+                    Text(
+                        text = note,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                if (result.originalSize > 0L && result.outputSize > 0L) {
+                    val ratioText = buildString {
+                        append("${Formatters.formatSize(result.originalSize)} → ${Formatters.formatSize(result.outputSize)}")
+                        if (savedPercent != null && savedPercent > 0) {
+                            append(" • Hemat $savedPercent%")
+                        }
+                    }
+                    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = ratioText,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+                if (onShare != null) {
+                    OutlinedButton(
+                        onClick = onShare,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.action_share))
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onOpen) {
+                Text(stringResource(R.string.action_open))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_close))
             }
         }
     )
@@ -436,6 +997,7 @@ fun CompressBottomSheet(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CompressSheetContent(
     itemCount: Int,
@@ -444,12 +1006,27 @@ fun CompressSheetContent(
     onDismiss: () -> Unit,
     onStartCompress: (CompressConfig) -> Unit
 ) {
+    val context = LocalContext.current
     var archiveName by remember { mutableStateOf(defaultName) }
     var selectedFormat by remember { mutableStateOf("zip") }
     var selectedMode by remember { mutableStateOf(CompressionMode.FAST_SMART) }
     var password by remember { mutableStateOf("") }
+    var savePasswordToVault by remember { mutableStateOf(false) }
     var destDir by remember { mutableStateOf(defaultDestDir) }
     var showFolderPicker by remember { mutableStateOf(false) }
+
+    // Progressive disclosure: collapsed by default!
+    var showAdvanced by remember { mutableStateOf(false) }
+
+    // Split Volume options
+    var splitPresetBytes by remember { mutableLongStateOf(0L) } // 0 = No Split, -2 = Custom
+    var customSplitMbText by remember { mutableStateOf("100") }
+    var autoSubfolderOnSplit by remember { mutableStateOf(true) }
+
+    // Recovery & Verification defaults from RprPrefs
+    var recoveryPercent by remember { mutableIntStateOf(RprPrefs.getDefaultRecoveryPercent(context)) }
+    var autoVerify by remember { mutableStateOf(RprPrefs.getDefaultAutoVerify(context)) }
+    var deleteSourceAfterVerified by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -479,7 +1056,7 @@ fun CompressSheetContent(
             }
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(14.dp))
 
         OutlinedTextField(
             value = archiveName,
@@ -490,14 +1067,41 @@ fun CompressSheetContent(
             modifier = Modifier.fillMaxWidth()
         )
 
-        Spacer(Modifier.height(14.dp))
-        Text("Format Arsip", style = MaterialTheme.typography.labelLarge)
+        // Quick naming preset chips (+ Date, + Time)
         Spacer(Modifier.height(6.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AssistChip(
+                onClick = {
+                    val dateStamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+                    if (!archiveName.contains(dateStamp)) {
+                        archiveName = "${archiveName.trim()}_$dateStamp"
+                    }
+                },
+                label = { Text(stringResource(R.string.preset_add_date)) }
+            )
+            AssistChip(
+                onClick = {
+                    val timeStamp = SimpleDateFormat("HHmm", Locale.US).format(Date())
+                    if (!archiveName.endsWith("_$timeStamp")) {
+                        archiveName = "${archiveName.trim()}_$timeStamp"
+                    }
+                },
+                label = { Text(stringResource(R.string.preset_add_time)) }
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Text("Format Arsip", style = MaterialTheme.typography.labelLarge)
+        Spacer(Modifier.height(6.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
             listOf(
                 "zip" to "ZIP",
-                "7z" to "7Z (LZMA2 Ultra)",
-                "tar.gz" to "TAR.GZ"
+                "7z" to "7Z",
+                "tar.gz" to "TAR.GZ",
+                "tar.zst" to "TAR.ZST"
             ).forEach { (fmt, label) ->
                 FilterChip(
                     selected = selectedFormat == fmt,
@@ -514,47 +1118,7 @@ fun CompressSheetContent(
             }
         }
 
-        Spacer(Modifier.height(14.dp))
-        Text("Mode Kompresi", style = MaterialTheme.typography.labelLarge)
-        Spacer(Modifier.height(4.dp))
-        CompressionMode.entries.forEach { mode ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { selectedMode = mode }
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                RadioButton(
-                    selected = selectedMode == mode,
-                    onClick = { selectedMode = mode }
-                )
-                Spacer(Modifier.width(6.dp))
-                Column {
-                    Text(mode.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                    Text(
-                        mode.description,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
-
-        if (selectedFormat == "zip" || selectedFormat == "7z") {
-            Spacer(Modifier.height(12.dp))
-            OutlinedTextField(
-                value = password,
-                onValueChange = { password = it },
-                label = { Text("Password AES-256 (Opsional)") },
-                leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
-                visualTransformation = PasswordVisualTransformation(),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(12.dp))
         Text("Folder Tujuan", style = MaterialTheme.typography.labelLarge)
         Spacer(Modifier.height(6.dp))
         OutlinedCard(
@@ -589,7 +1153,165 @@ fun CompressSheetContent(
             }
         }
 
-        Spacer(Modifier.height(20.dp))
+        // Progressive Disclosure: Collapsible Advanced Section
+        Spacer(Modifier.height(10.dp))
+        HorizontalDivider()
+        AdvancedDisclosureHeader(
+            expanded = showAdvanced,
+            onToggle = { showAdvanced = !showAdvanced }
+        )
+
+        AnimatedVisibility(visible = showAdvanced) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // 1. Compression Mode
+                Text("Mode Kompresi", style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.height(4.dp))
+                CompressionMode.entries.forEach { mode ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { selectedMode = mode }
+                            .padding(vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = selectedMode == mode,
+                            onClick = { selectedMode = mode }
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Column {
+                            Text(mode.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                mode.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                // 2. Password AES-256 + Save to Vault
+                if (selectedFormat == "zip" || selectedFormat == "7z") {
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("Password AES-256 (Opsional)") },
+                        leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (password.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { savePasswordToVault = !savePasswordToVault },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = savePasswordToVault,
+                                onCheckedChange = { savePasswordToVault = it }
+                            )
+                            Text(
+                                text = stringResource(R.string.compress_save_password_vault),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                }
+
+                // 3. Split Volume
+                Spacer(Modifier.height(12.dp))
+                Text(stringResource(R.string.compress_split_title), style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.height(6.dp))
+                val splitOptions = listOf(
+                    0L to stringResource(R.string.compress_split_none),
+                    25L * 1024L * 1024L to "25 MB",
+                    100L * 1024L * 1024L to "100 MB",
+                    500L * 1024L * 1024L to "500 MB",
+                    2048L * 1024L * 1024L to "2 GB",
+                    -2L to stringResource(R.string.compress_split_custom)
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    splitOptions.forEach { (bytes, label) ->
+                        FilterChip(
+                            selected = splitPresetBytes == bytes,
+                            onClick = { splitPresetBytes = bytes },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+                if (splitPresetBytes == -2L) {
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = customSplitMbText,
+                        onValueChange = { s -> customSplitMbText = s.filter { it.isDigit() } },
+                        label = { Text(stringResource(R.string.compress_split_custom_label)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (splitPresetBytes != 0L) {
+                    CompactToggleRow(
+                        title = stringResource(R.string.compress_split_subfolder),
+                        subtitle = stringResource(R.string.compress_split_subfolder_sub),
+                        checked = autoSubfolderOnSplit,
+                        onCheckedChange = { autoSubfolderOnSplit = it }
+                    )
+                }
+
+                // 4. Recovery Protection (Reed-Solomon)
+                Spacer(Modifier.height(12.dp))
+                Text(stringResource(R.string.compress_recovery_title), style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.height(6.dp))
+                val recOptions = listOf(
+                    -1 to stringResource(R.string.compress_recovery_auto),
+                    0 to stringResource(R.string.compress_recovery_off),
+                    5 to "5%",
+                    10 to "10%"
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    recOptions.forEach { (pct, label) ->
+                        FilterChip(
+                            selected = recoveryPercent == pct,
+                            onClick = { recoveryPercent = pct },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+
+                // 5. Auto-Verify & Delete Source After Verified
+                Spacer(Modifier.height(8.dp))
+                CompactToggleRow(
+                    title = stringResource(R.string.compress_auto_verify),
+                    subtitle = stringResource(R.string.compress_auto_verify_sub),
+                    checked = autoVerify,
+                    onCheckedChange = { enabled ->
+                        autoVerify = enabled
+                        if (!enabled) deleteSourceAfterVerified = false
+                    }
+                )
+                CompactToggleRow(
+                    title = stringResource(R.string.compress_delete_source),
+                    subtitle = stringResource(R.string.compress_delete_source_sub),
+                    checked = deleteSourceAfterVerified,
+                    onCheckedChange = { enabled ->
+                        deleteSourceAfterVerified = enabled
+                        if (enabled) autoVerify = true
+                    }
+                )
+            }
+        }
+
+        Spacer(Modifier.height(18.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -598,25 +1320,39 @@ fun CompressSheetContent(
                 onClick = onDismiss,
                 modifier = Modifier.weight(1f)
             ) {
-                Text("Batal")
+                Text(stringResource(R.string.action_cancel))
             }
             Button(
                 onClick = {
                     val cleanName = archiveName.trim().ifEmpty { "Arsip" }
+                    val resolvedSplitBytes = when (splitPresetBytes) {
+                        0L -> 0L
+                        -2L -> (customSplitMbText.toLongOrNull() ?: 0L).coerceAtLeast(1L) * 1024L * 1024L
+                        else -> splitPresetBytes
+                    }
+                    if (savePasswordToVault && password.isNotEmpty()) {
+                        PasswordVault.saveEntry(context, cleanName, password)
+                    }
                     onStartCompress(
                         CompressConfig(
                             archiveName = cleanName,
                             format = selectedFormat,
                             mode = selectedMode,
                             password = password.ifEmpty { null },
-                            destDir = destDir
+                            destDir = destDir,
+                            splitSizeBytes = resolvedSplitBytes,
+                            autoSubfolderOnSplit = autoSubfolderOnSplit,
+                            recoveryPercent = recoveryPercent,
+                            autoVerify = autoVerify,
+                            deleteSourceAfterVerified = deleteSourceAfterVerified,
+                            savePasswordToVault = savePasswordToVault
                         )
                     )
                 },
                 enabled = archiveName.isNotBlank(),
                 modifier = Modifier.weight(1f)
             ) {
-                Text("Kompres")
+                Text(stringResource(R.string.action_compress))
             }
         }
     }
@@ -643,6 +1379,8 @@ fun SettingsDialog(
     onSelectTheme: (AppThemeOption) -> Unit,
     onClearCache: () -> Unit,
     onChangeDefaultDir: () -> Unit,
+    onOpenPasswordVault: () -> Unit = {},
+    onOpenDuplicateFinder: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -651,6 +1389,10 @@ fun SettingsDialog(
             context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0.0"
         }.getOrDefault("1.0.0")
     }
+
+    var showAdvanced by remember { mutableStateOf(false) }
+    var defaultRecovery by remember { mutableIntStateOf(RprPrefs.getDefaultRecoveryPercent(context)) }
+    var defaultAutoVerify by remember { mutableStateOf(RprPrefs.getDefaultAutoVerify(context)) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -776,6 +1518,80 @@ fun SettingsDialog(
                     }
                 }
 
+                // Progressive Disclosure: Collapsible Advanced Settings
+                OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+                        AdvancedDisclosureHeader(
+                            expanded = showAdvanced,
+                            onToggle = { showAdvanced = !showAdvanced }
+                        )
+                        AnimatedVisibility(visible = showAdvanced) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.compress_recovery_title),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    listOf(
+                                        -1 to stringResource(R.string.compress_recovery_auto),
+                                        0 to stringResource(R.string.compress_recovery_off),
+                                        5 to "5%",
+                                        10 to "10%"
+                                    ).forEach { (pct, label) ->
+                                        FilterChip(
+                                            selected = defaultRecovery == pct,
+                                            onClick = {
+                                                defaultRecovery = pct
+                                                RprPrefs.setDefaultRecoveryPercent(context, pct)
+                                            },
+                                            label = { Text(label) }
+                                        )
+                                    }
+                                }
+
+                                CompactToggleRow(
+                                    title = stringResource(R.string.compress_auto_verify),
+                                    subtitle = stringResource(R.string.compress_auto_verify_sub),
+                                    checked = defaultAutoVerify,
+                                    onCheckedChange = {
+                                        defaultAutoVerify = it
+                                        RprPrefs.setDefaultAutoVerify(context, it)
+                                    }
+                                )
+
+                                HorizontalDivider()
+
+                                OutlinedButton(
+                                    onClick = onOpenPasswordVault,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Default.Fingerprint, null, Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(stringResource(R.string.settings_vault_button))
+                                }
+
+                                OutlinedButton(
+                                    onClick = onOpenDuplicateFinder,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Default.FileCopy, null, Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(stringResource(R.string.settings_duplicates_button))
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // About App Card
                 OutlinedCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(12.dp)) {
@@ -823,7 +1639,7 @@ fun SettingsDialog(
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Default.OpenInNew, null, Modifier.size(16.dp))
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, null, Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(stringResource(R.string.about_github_button))
                         }
@@ -833,6 +1649,293 @@ fun SettingsDialog(
         },
         confirmButton = {
             Button(onClick = onDismiss) { Text(stringResource(R.string.action_close)) }
+        }
+    )
+}
+
+@Composable
+fun PasswordVaultDialog(
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var entries by remember { mutableStateOf(PasswordVault.listEntries(context)) }
+    var newLabel by remember { mutableStateOf("") }
+    var newPassword by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Default.Key, contentDescription = null) },
+        title = { Text(stringResource(R.string.vault_title), fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = newLabel,
+                    onValueChange = { newLabel = it },
+                    label = { Text(stringResource(R.string.vault_add_label)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = newPassword,
+                    onValueChange = { newPassword = it },
+                    label = { Text(stringResource(R.string.action_password)) },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    onClick = {
+                        if (newPassword.isNotEmpty()) {
+                            entries = PasswordVault.saveEntry(context, newLabel.ifBlank { "Arsip" }, newPassword)
+                            newLabel = ""
+                            newPassword = ""
+                        }
+                    },
+                    enabled = newPassword.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.Add, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.vault_add_button))
+                }
+
+                HorizontalDivider()
+
+                if (entries.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.vault_empty),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(entries, key = { it.id }) { entry ->
+                            OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = entry.label,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "•".repeat(entry.password.length.coerceIn(6, 14)),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText(entry.label, entry.password))
+                                        Toast.makeText(context, context.getString(R.string.preview_copied), Toast.LENGTH_SHORT).show()
+                                    }) {
+                                        Icon(Icons.Default.ContentCopy, contentDescription = stringResource(R.string.preview_copy_text), modifier = Modifier.size(18.dp))
+                                    }
+                                    IconButton(onClick = {
+                                        entries = PasswordVault.deleteEntry(context, entry.id)
+                                    }) {
+                                        Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.action_delete), modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) { Text(stringResource(R.string.action_close)) }
+        }
+    )
+}
+
+@Composable
+fun DuplicateArchivesDialog(
+    archives: List<File>,
+    engine: ArchiveEngine = JniArchiveEngine,
+    onDeleteDuplicates: (List<File>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var isScanning by remember { mutableStateOf(true) }
+    var scannedCount by remember { mutableIntStateOf(0) }
+    var duplicateGroups by remember { mutableStateOf<List<List<File>>>(emptyList()) }
+    var selectedToDelete by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    LaunchedEffect(archives) {
+        isScanning = true
+        scannedCount = 0
+        val byHash = linkedMapOf<String, MutableList<File>>()
+        // Pre-filter by size so we only hash files that share a size with at least one other archive!
+        val candidates = archives.filter { it.exists() && it.isFile && it.length() > 0L }
+            .groupBy { it.length() }
+            .values
+            .filter { it.size >= 2 }
+            .flatten()
+
+        candidates.forEachIndexed { idx, file ->
+            scannedCount = idx + 1
+            val res = engine.hashFile(file.absolutePath)
+            val hash = res.hash
+            if (res.ok && !hash.isNullOrBlank()) {
+                byHash.getOrPut(hash) { mutableListOf() }.add(file)
+            }
+        }
+        val groups = byHash.values
+            .filter { it.size >= 2 }
+            .map { group -> group.sortedBy { it.lastModified() } }
+        duplicateGroups = groups
+        // Pre-select all copies except the first (oldest) in each group
+        selectedToDelete = groups.flatMap { it.drop(1) }.map { it.absolutePath }.toSet()
+        isScanning = false
+    }
+
+    val selectedFiles = remember(duplicateGroups, selectedToDelete) {
+        duplicateGroups.flatten().filter { it.absolutePath in selectedToDelete }
+    }
+    val reclaimBytes = remember(selectedFiles) { selectedFiles.sumOf { it.length() } }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Default.FileCopy, contentDescription = null) },
+        title = { Text(stringResource(R.string.duplicates_title), fontWeight = FontWeight.Bold) },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                when {
+                    isScanning -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            CircularProgressIndicator()
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = stringResource(R.string.duplicates_scanning, scannedCount, archives.size),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    duplicateGroups.isEmpty() -> {
+                        Text(
+                            text = stringResource(R.string.duplicates_none),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 16.dp)
+                        )
+                    }
+                    else -> {
+                        Text(
+                            text = stringResource(
+                                R.string.duplicates_summary,
+                                selectedFiles.size,
+                                Formatters.formatSize(reclaimBytes)
+                            ),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 280.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            duplicateGroups.forEachIndexed { gIdx, group ->
+                                item(key = "dup_group_$gIdx") {
+                                    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+                                        Column(modifier = Modifier.padding(8.dp)) {
+                                            Text(
+                                                text = "Grup #${gIdx + 1} • ${Formatters.formatSize(group.first().length())} (${group.size} file)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            group.forEach { file ->
+                                                val checked = file.absolutePath in selectedToDelete
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clickable {
+                                                            selectedToDelete = if (checked) {
+                                                                selectedToDelete - file.absolutePath
+                                                            } else {
+                                                                selectedToDelete + file.absolutePath
+                                                            }
+                                                        }
+                                                        .padding(vertical = 2.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Checkbox(
+                                                        checked = checked,
+                                                        onCheckedChange = { isChecked ->
+                                                            selectedToDelete = if (isChecked) {
+                                                                selectedToDelete + file.absolutePath
+                                                            } else {
+                                                                selectedToDelete - file.absolutePath
+                                                            }
+                                                        }
+                                                    )
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = file.name,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            fontWeight = FontWeight.Medium,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        file.parentFile?.let { p ->
+                                                            Text(
+                                                                text = StorageModule.relativePath(p),
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (!isScanning && selectedFiles.isNotEmpty()) {
+                Button(onClick = { onDeleteDuplicates(selectedFiles) }) {
+                    Text(stringResource(R.string.duplicates_delete_selected, Formatters.formatSize(reclaimBytes)))
+                }
+            } else {
+                Button(onClick = onDismiss) { Text(stringResource(R.string.action_close)) }
+            }
+        },
+        dismissButton = {
+            if (!isScanning && selectedFiles.isNotEmpty()) {
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
+            }
         }
     )
 }

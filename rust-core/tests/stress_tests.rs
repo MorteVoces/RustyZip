@@ -1,0 +1,833 @@
+use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use rpr_core::archive::{
+    compress_files, compress_pro, extract_all, extract_all_pro, extract_single_entry,
+    hash_file_fast, list_archive, modify_zip, read_entry_text, test_archive, CANCELLED_ERR_MARKER,
+};
+use rpr_core::format::ArchiveFormat;
+use rpr_core::models::CompressionMode;
+use sha2::{Digest, Sha256};
+
+struct TempWorkspace(PathBuf);
+
+impl TempWorkspace {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "rpr_test_{}_{}",
+            name,
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp test workspace");
+        Self(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempWorkspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn sha256_file(path: &Path) -> String {
+    let mut hasher = Sha256::new();
+    let mut reader = BufReader::with_capacity(256 * 1024, File::open(path).unwrap());
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = reader.read(&mut buf).unwrap();
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+/// Deterministic fast pseudo-random bytes (incompressible, simulates JPG/MP4 media).
+fn write_incompressible_file(path: &Path, size_bytes: usize, seed: u64) {
+    if let Some(p) = path.parent() {
+        fs::create_dir_all(p).unwrap();
+    }
+    let mut w = BufWriter::with_capacity(256 * 1024, File::create(path).unwrap());
+    let mut state = seed.wrapping_add(0x9E3779B97F4A7C15);
+    let mut chunk = vec![0u8; 256 * 1024];
+    let mut remaining = size_bytes;
+    while remaining > 0 {
+        let n = remaining.min(chunk.len());
+        for b in chunk[..n].chunks_exact_mut(8) {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            b.copy_from_slice(&state.to_le_bytes());
+        }
+        w.write_all(&chunk[..n]).unwrap();
+        remaining -= n;
+    }
+    w.flush().unwrap();
+}
+
+/// Compressible text/JSON data (simulates documents, logs, source code).
+fn write_compressible_file(path: &Path, size_bytes: usize) {
+    if let Some(p) = path.parent() {
+        fs::create_dir_all(p).unwrap();
+    }
+    let mut w = BufWriter::with_capacity(256 * 1024, File::create(path).unwrap());
+    let pattern = b"{\"app\":\"RustyPhoneRar\",\"engine\":\"Rust\",\"lossless\":true,\"status\":\"verified\"}\n";
+    let mut remaining = size_bytes;
+    while remaining > 0 {
+        let n = remaining.min(pattern.len());
+        w.write_all(&pattern[..n]).unwrap();
+        remaining -= n;
+    }
+    w.flush().unwrap();
+}
+
+#[test]
+fn scenario_1_small_files_under_5mb_all_formats_sha256() {
+    let ws = TempWorkspace::new("small_5mb");
+    let src = ws.path().join("src");
+    let doc = src.join("report.json");
+    let photo = src.join("photo.jpg");
+    let nested = src.join("sub/notes.txt");
+
+    write_compressible_file(&doc, 2 * 1024 * 1024); // 2 MB JSON
+    write_incompressible_file(&photo, 1_500_000, 42); // 1.5 MB JPG
+    write_compressible_file(&nested, 512 * 1024); // 512 KB text
+
+    let h_doc = sha256_file(&doc);
+    let h_photo = sha256_file(&photo);
+    let h_nested = sha256_file(&nested);
+
+    for (fmt, mode) in [
+        ("zip", CompressionMode::FastSmart),
+        ("zip", CompressionMode::Max),
+        ("7z", CompressionMode::Balanced),
+        ("tar.gz", CompressionMode::Balanced),
+    ] {
+        let ext = if fmt == "tar.gz" { "tar.gz" } else { fmt };
+        let archive_path = ws.path().join(format!("small_{:?}.{}", mode, ext));
+        let t0 = Instant::now();
+        let (count, out_size) = compress_files(
+            &[src.clone()],
+            &archive_path,
+            fmt,
+            mode,
+            None,
+            None,
+        )
+        .expect("compress small");
+        let comp_ms = t0.elapsed().as_millis();
+        assert_eq!(count, 3);
+        assert!(out_size > 0);
+
+        let tested = test_archive(&archive_path, None).expect("test integrity");
+        assert_eq!(tested, 3);
+
+        let out_dir = ws.path().join(format!("out_{}_{:?}", fmt.replace('.', "_"), mode));
+        let t1 = Instant::now();
+        let extracted = extract_all(&archive_path, &out_dir, None, None).expect("extract small");
+        let ext_ms = t1.elapsed().as_millis();
+        assert_eq!(extracted, 3);
+
+        assert_eq!(sha256_file(&out_dir.join("src/report.json")), h_doc);
+        assert_eq!(sha256_file(&out_dir.join("src/photo.jpg")), h_photo);
+        assert_eq!(sha256_file(&out_dir.join("src/sub/notes.txt")), h_nested);
+
+        println!(
+            "[Scenario 1 <5MB] format={} mode={:?} -> size={} KB | compress={}ms | extract={}ms | SHA-256 OK",
+            fmt,
+            mode,
+            out_size / 1024,
+            comp_ms,
+            ext_ms
+        );
+    }
+}
+
+#[test]
+fn scenario_2_media_60mb_smart_lossless_and_single_entry() {
+    let ws = TempWorkspace::new("media_60mb");
+    let src = ws.path().join("gallery");
+    let vid = src.join("clip.mp4");
+    let img = src.join("camera.jpg");
+    let doc = src.join("backup.json");
+
+    write_incompressible_file(&vid, 40 * 1024 * 1024, 101); // 40 MB MP4
+    write_incompressible_file(&img, 10 * 1024 * 1024, 202); // 10 MB JPG
+    write_compressible_file(&doc, 10 * 1024 * 1024); // 10 MB JSON
+
+    let h_vid = sha256_file(&vid);
+    let h_img = sha256_file(&img);
+    let h_doc = sha256_file(&doc);
+
+    let zip_path = ws.path().join("gallery_smart.zip");
+    let t0 = Instant::now();
+    let (count, out_size) = compress_files(
+        &[src.clone()],
+        &zip_path,
+        "zip",
+        CompressionMode::FastSmart,
+        None,
+        None,
+    )
+    .expect("compress 60MB smart");
+    let comp_sec = t0.elapsed().as_secs_f64();
+    assert_eq!(count, 3);
+    // 10 MB JSON compresses to ~50 KB, while 50 MB media is Stored instantly -> ~50 MB total
+    assert!(out_size < 52 * 1024 * 1024, "Expected smart lossless to compress JSON well, got {}", out_size);
+
+    // Single-entry extract (Open With preview)
+    let single_dir = ws.path().join("preview_single");
+    let extracted_img = extract_single_entry(&zip_path, "gallery/camera.jpg", &single_dir, None)
+        .expect("single entry extract");
+    assert_eq!(sha256_file(&extracted_img), h_img);
+
+    let out_dir = ws.path().join("out_60mb");
+    let t1 = Instant::now();
+    extract_all(&zip_path, &out_dir, None, None).expect("extract 60MB");
+    let ext_sec = t1.elapsed().as_secs_f64();
+
+    assert_eq!(sha256_file(&out_dir.join("gallery/clip.mp4")), h_vid);
+    assert_eq!(sha256_file(&out_dir.join("gallery/camera.jpg")), h_img);
+    assert_eq!(sha256_file(&out_dir.join("gallery/backup.json")), h_doc);
+
+    println!(
+        "[Scenario 2 60MB Media Smart] 60 MB -> {:.1} MB | compress={:.2}s ({:.1} MB/s) | extract={:.2}s ({:.1} MB/s) | SHA-256 OK",
+        out_size as f64 / (1024.0 * 1024.0),
+        comp_sec,
+        60.0 / comp_sec.max(0.001),
+        ext_sec,
+        60.0 / ext_sec.max(0.001),
+    );
+}
+
+#[test]
+fn scenario_3_thousand_small_files_parallel_zip() {
+    let ws = TempWorkspace::new("1000_files");
+    let src = ws.path().join("many");
+    fs::create_dir_all(&src).unwrap();
+
+    for i in 0..1000 {
+        let f = src.join(format!("dir_{}/file_{:04}.txt", i % 10, i));
+        write_compressible_file(&f, 4 * 1024); // 4 KB each (~4 MB total)
+    }
+    let sample_hash = sha256_file(&src.join("dir_5/file_0555.txt"));
+
+    let zip_path = ws.path().join("many_1000.zip");
+    let t0 = Instant::now();
+    let (count, _) = compress_files(
+        &[src.clone()],
+        &zip_path,
+        "zip",
+        CompressionMode::FastSmart,
+        None,
+        None,
+    )
+    .expect("compress 1000 files");
+    let comp_ms = t0.elapsed().as_millis();
+    assert_eq!(count, 1000);
+
+    let out_dir = ws.path().join("out_1000");
+    let t1 = Instant::now();
+    let extracted = extract_all(&zip_path, &out_dir, None, None).expect("parallel extract 1000 files");
+    let ext_ms = t1.elapsed().as_millis();
+    assert_eq!(extracted, 1000);
+    assert_eq!(sha256_file(&out_dir.join("many/dir_5/file_0555.txt")), sample_hash);
+
+    println!(
+        "[Scenario 3 1000 Files Parallel] compress={}ms | parallel_extract={}ms | SHA-256 OK",
+        comp_ms, ext_ms
+    );
+}
+
+#[test]
+fn scenario_4_large_1gb_streaming_sha256_and_cancel_cleanup() {
+    let ws = TempWorkspace::new("large_1gb");
+    let big_file = ws.path().join("movie_1gb.mp4");
+    let one_gb: usize = 1024 * 1024 * 1024; // 1 GiB
+
+    let t_gen = Instant::now();
+    write_incompressible_file(&big_file, one_gb, 777);
+    let h_orig = sha256_file(&big_file);
+    println!("[Scenario 4 1GB] generated + hashed 1 GiB in {:.2}s", t_gen.elapsed().as_secs_f64());
+
+    // 4a. Test mid-stream cancellation + atomic .rprtmp cleanup
+    let cancel_zip = ws.path().join("cancelled_1gb.zip");
+    let mut calls = 0u32;
+    let mut cancel_cb = |_cur: u64, _tot: u64, _name: &str| -> bool {
+        calls += 1;
+        calls < 20 // cancel early (~5 MB into the 1 GiB file)
+    };
+    let cancel_res = compress_files(
+        &[big_file.clone()],
+        &cancel_zip,
+        "zip",
+        CompressionMode::FastSmart,
+        None,
+        Some(&mut cancel_cb),
+    );
+    assert!(cancel_res.is_err());
+    assert!(cancel_res.unwrap_err().to_string().contains(CANCELLED_ERR_MARKER));
+    assert!(!cancel_zip.exists(), "Final archive must NOT exist after cancel");
+    assert!(
+        !ws.path().join("cancelled_1gb.zip.rprtmp").exists(),
+        "Temp .rprtmp must be cleaned up after cancel"
+    );
+
+    // 4b. Full 1 GiB Smart Lossless ZIP compress + extract + SHA-256 verification
+    let zip_path = ws.path().join("movie_1gb.zip");
+    let t0 = Instant::now();
+    let (count, out_size) = compress_files(
+        &[big_file.clone()],
+        &zip_path,
+        "zip",
+        CompressionMode::FastSmart,
+        None,
+        None,
+    )
+    .expect("compress 1GB");
+    let comp_sec = t0.elapsed().as_secs_f64();
+    assert_eq!(count, 1);
+    assert!(out_size >= one_gb as u64);
+
+    let out_dir = ws.path().join("out_1gb");
+    let t1 = Instant::now();
+    let extracted = extract_all(&zip_path, &out_dir, None, None).expect("extract 1GB");
+    let ext_sec = t1.elapsed().as_secs_f64();
+    assert_eq!(extracted, 1);
+    assert_eq!(sha256_file(&out_dir.join("movie_1gb.mp4")), h_orig);
+
+    println!(
+        "[Scenario 4 1GB Full] compress={:.2}s ({:.1} MB/s) | extract={:.2}s ({:.1} MB/s) | Cancel & Atomic OK | SHA-256 OK",
+        comp_sec,
+        1024.0 / comp_sec.max(0.001),
+        ext_sec,
+        1024.0 / ext_sec.max(0.001),
+    );
+}
+
+#[test]
+fn scenario_5_password_aes256_and_corrupt_crc_detection() {
+    let ws = TempWorkspace::new("security_crc");
+    let secret = ws.path().join("secret.txt");
+    write_compressible_file(&secret, 512 * 1024);
+    let h_orig = sha256_file(&secret);
+
+    // 5a. AES-256 encrypted ZIP: wrong password fails, right password succeeds
+    let enc_zip = ws.path().join("encrypted.zip");
+    compress_files(
+        &[secret.clone()],
+        &enc_zip,
+        "zip",
+        CompressionMode::Balanced,
+        Some("RprSecret123!"),
+        None,
+    )
+    .expect("compress encrypted zip");
+
+    let (info, _) = list_archive(&enc_zip, None).expect("list encrypted");
+    assert!(info.encrypted);
+
+    assert!(test_archive(&enc_zip, Some("WrongPass")).is_err());
+    assert!(test_archive(&enc_zip, Some("RprSecret123!")).is_ok());
+
+    let out_enc = ws.path().join("out_enc");
+    extract_all(&enc_zip, &out_enc, Some("RprSecret123!"), None).expect("extract encrypted");
+    assert_eq!(sha256_file(&out_enc.join("secret.txt")), h_orig);
+
+    // 5b. Deliberately corrupt 1 byte in the middle of an archive -> must fail & leave NO partial file
+    let plain_zip = ws.path().join("plain.zip");
+    compress_files(
+        &[secret.clone()],
+        &plain_zip,
+        "zip",
+        CompressionMode::Balanced,
+        None,
+        None,
+    )
+    .expect("compress plain zip");
+
+    let mut bytes = fs::read(&plain_zip).unwrap();
+    let mid = bytes.len() / 2;
+    bytes[mid] ^= 0xFF;
+    fs::write(&plain_zip, &bytes).unwrap();
+
+    assert!(test_archive(&plain_zip, None).is_err(), "Corrupt ZIP must fail integrity test");
+    let out_corrupt = ws.path().join("out_corrupt");
+    assert!(extract_all(&plain_zip, &out_corrupt, None, None).is_err(), "Corrupt ZIP must fail extract");
+    assert!(!out_corrupt.join("secret.txt").exists(), "Corrupt extract must NOT leave partial file");
+    assert!(!out_corrupt.join("secret.txt.rprtmp").exists(), "Corrupt extract must clean .rprtmp");
+
+    println!("[Scenario 5 Security & Corrupt CRC] AES-256 OK | Corrupt CRC rejected & zero partial files left OK");
+}
+
+#[test]
+fn scenario_6_split_volume_single_pass_compress_and_extract() {
+    let ws = TempWorkspace::new("split_volumes");
+    let src = ws.path().join("bundle");
+    let media_a = src.join("video_a.mp4");
+    let media_b = src.join("sub/clip_b.mp4");
+    let notes = src.join("notes.json");
+
+    // ~2.8 MB incompressible + 512 KB JSON -> split at 700 KB => >= 4 volumes (.001 .. .004)
+    write_incompressible_file(&media_a, 1_800_000, 314);
+    write_incompressible_file(&media_b, 1_000_000, 271);
+    write_compressible_file(&notes, 512 * 1024);
+
+    let h_a = sha256_file(&media_a);
+    let h_b = sha256_file(&media_b);
+    let h_notes = sha256_file(&notes);
+
+    let target_base = ws.path().join("split_arc.zip");
+    let t0 = Instant::now();
+    let outcome = compress_pro(
+        &[src.clone()],
+        &target_base,
+        "zip",
+        CompressionMode::FastSmart,
+        None,
+        700 * 1024, // 700 KB per volume
+        0,
+        true,
+        None,
+    )
+    .expect("split compress pro");
+    let comp_ms = t0.elapsed().as_millis();
+
+    assert!(outcome.verified);
+    assert!(outcome.split_count >= 3, "Expected >=3 split volumes, got {}", outcome.split_count);
+    assert!(outcome.output_path.to_string_lossy().ends_with(".001"));
+    assert!(ws.path().join("split_arc.zip.001").exists());
+    assert!(ws.path().join("split_arc.zip.002").exists());
+    assert!(ws.path().join("split_arc.zip.003").exists());
+    // Ensure zero temp monolith or .rprtmp leftovers
+    assert!(!target_base.exists(), "Single-pass SplittingWriter must not write unsplit base file");
+    assert!(!ws.path().join("split_arc.zip.001.rprtmp").exists());
+
+    let (info, entries) = list_archive(&outcome.output_path, None).expect("list split zip");
+    assert_eq!(info.file_count, 3);
+    assert_eq!(entries.iter().filter(|e| !e.is_dir).count(), 3);
+
+    let out_dir = ws.path().join("out_split");
+    let t1 = Instant::now();
+    let ext = extract_all_pro(&outcome.output_path, &out_dir, None, false, true, None)
+        .expect("extract split zip");
+    let ext_ms = t1.elapsed().as_millis();
+    assert_eq!(ext.extracted_count, 3);
+    assert!(!ext.healed);
+
+    assert_eq!(sha256_file(&out_dir.join("bundle/video_a.mp4")), h_a);
+    assert_eq!(sha256_file(&out_dir.join("bundle/sub/clip_b.mp4")), h_b);
+    assert_eq!(sha256_file(&out_dir.join("bundle/notes.json")), h_notes);
+
+    // Also test split cancellation cleans all .001.rprtmp / .002.rprtmp parts
+    let cancel_base = ws.path().join("cancel_split.zip");
+    let mut calls = 0u32;
+    let mut cancel_cb = |_c: u64, _t: u64, _n: &str| -> bool {
+        calls += 1;
+        calls < 5
+    };
+    let cancel_res = compress_pro(
+        &[src],
+        &cancel_base,
+        "zip",
+        CompressionMode::FastSmart,
+        None,
+        512 * 1024,
+        0,
+        false,
+        Some(&mut cancel_cb),
+    );
+    assert!(cancel_res.is_err());
+    assert!(!ws.path().join("cancel_split.zip.001").exists());
+    assert!(!ws.path().join("cancel_split.zip.001.rprtmp").exists());
+    assert!(!ws.path().join("cancel_split.zip.002.rprtmp").exists());
+
+    println!(
+        "[Scenario 6 Split Volumes] parts={} total={} KB | compress={}ms | extract={}ms | SHA-256 100% OK",
+        outcome.split_count,
+        outcome.output_size / 1024,
+        comp_ms,
+        ext_ms
+    );
+}
+
+#[test]
+fn scenario_7_striped_reed_solomon_recovery_and_auto_heal() {
+    let ws = TempWorkspace::new("reed_solomon_heal");
+    let src = ws.path().join("important");
+    let payload = src.join("dataset.bin");
+    let doc = src.join("readme.txt");
+
+    write_incompressible_file(&payload, 4 * 1024 * 1024, 9001); // 4 MB
+    write_compressible_file(&doc, 256 * 1024);
+
+    let h_payload = sha256_file(&payload);
+    let h_doc = sha256_file(&doc);
+
+    let arc_path = ws.path().join("protected.zip");
+    let outcome = compress_pro(
+        &[src],
+        &arc_path,
+        "zip",
+        CompressionMode::FastSmart,
+        None,
+        0,
+        5, // 5% Reed-Solomon parity
+        true,
+        None,
+    )
+    .expect("compress with recovery record");
+
+    assert!(outcome.verified);
+    let rec_path = outcome.recovery_path.expect("recovery path created");
+    assert!(rec_path.exists());
+    let rec_size = fs::metadata(&rec_path).unwrap().len();
+
+    // Deliberately corrupt multiple regions of the archive (header/middle + near end, within 5% budget)
+    let arc_len = fs::metadata(&arc_path).unwrap().len();
+    {
+        let mut f = OpenOptions::new().read(true).write(true).open(&arc_path).unwrap();
+        // Corrupt 16 KB near 25% offset and 16 KB near 75% offset
+        let mut garbage = vec![0xAAu8; 16 * 1024];
+        for (i, b) in garbage.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(73).wrapping_add(0x5A);
+        }
+        f.seek(SeekFrom::Start(arc_len / 4)).unwrap();
+        f.write_all(&garbage).unwrap();
+        f.seek(SeekFrom::Start((arc_len * 3) / 4)).unwrap();
+        f.write_all(&garbage).unwrap();
+        f.sync_all().unwrap();
+    }
+
+    // Confirm normal unhealed test & extract fail!
+    assert!(test_archive(&arc_path, None).is_err(), "Corrupted archive must fail test_archive");
+    let out_no_heal = ws.path().join("out_no_heal");
+    assert!(
+        extract_all_pro(&arc_path, &out_no_heal, None, false, true, None).is_err(),
+        "auto_heal=false must fail on damaged archive"
+    );
+
+    // Run Auto-Heal!
+    let out_healed = ws.path().join("out_healed");
+    let t_heal = Instant::now();
+    let healed_res = extract_all_pro(&arc_path, &out_healed, None, true, true, None)
+        .expect("auto_heal with Reed-Solomon must succeed");
+    let heal_ms = t_heal.elapsed().as_millis();
+
+    assert!(healed_res.healed);
+    assert!(healed_res
+        .heal_message
+        .as_deref()
+        .unwrap_or("")
+        .contains("Reed-Solomon"));
+    assert_eq!(healed_res.extracted_count, 2);
+    assert_eq!(sha256_file(&out_healed.join("important/dataset.bin")), h_payload);
+    assert_eq!(sha256_file(&out_healed.join("important/readme.txt")), h_doc);
+    // Repaired archive itself now passes full integrity test again
+    assert_eq!(test_archive(&arc_path, None).unwrap(), 2);
+
+    println!(
+        "[Scenario 7 Reed-Solomon Auto-Heal] archive={} KB | .rprrec={} KB | 32 KB corrupted -> 100% SHA-256 restored in {}ms",
+        arc_len / 1024,
+        rec_size / 1024,
+        heal_ms
+    );
+}
+
+#[test]
+fn scenario_8_zip_central_directory_salvage() {
+    let ws = TempWorkspace::new("zip_salvage");
+    let f1 = ws.path().join("alpha.txt");
+    let f2 = ws.path().join("beta.bin");
+    let f3 = ws.path().join("gamma.bin");
+
+    write_compressible_file(&f1, 64 * 1024);
+    write_incompressible_file(&f2, 200 * 1024, 11);
+    write_incompressible_file(&f3, 400 * 1024, 22);
+
+    let h1 = sha256_file(&f1);
+    let h2 = sha256_file(&f2);
+
+    let zip_path = ws.path().join("truncated.zip");
+    compress_files(
+        &[f1, f2, f3],
+        &zip_path,
+        "zip",
+        CompressionMode::Balanced,
+        None,
+        None,
+    )
+    .expect("create zip");
+
+    // Truncate the last 200 KB of the ZIP: destroys Central Directory AND partially cuts gamma.bin
+    let orig_len = fs::metadata(&zip_path).unwrap().len();
+    let f = OpenOptions::new().write(true).open(&zip_path).unwrap();
+    f.set_len(orig_len - 200 * 1024).unwrap();
+    drop(f);
+
+    // Normal list/extract must fail because Central Directory is gone
+    assert!(list_archive(&zip_path, None).is_err());
+    assert!(extract_all_pro(&zip_path, &ws.path().join("no_heal"), None, false, true, None).is_err());
+
+    // Auto-Heal without .rprrec triggers ZIP Local Header Salvage -> rescues alpha.txt & beta.bin!
+    let salvage_dir = ws.path().join("salvaged");
+    let res = extract_all_pro(&zip_path, &salvage_dir, None, true, true, None)
+        .expect("zip salvage must rescue intact entries");
+    assert!(res.healed);
+    assert_eq!(res.extracted_count, 2);
+    assert_eq!(sha256_file(&salvage_dir.join("alpha.txt")), h1);
+    assert_eq!(sha256_file(&salvage_dir.join("beta.bin")), h2);
+    assert!(!salvage_dir.join("gamma.bin").exists(), "Truncated entry must NOT be left behind");
+
+    println!(
+        "[Scenario 8 ZIP Salvage] Central Dir + tail truncated -> rescued {}/3 intact entries | SHA-256 OK",
+        res.extracted_count
+    );
+}
+
+#[test]
+fn scenario_9_zstandard_tar_zst_and_raw_zst() {
+    let ws = TempWorkspace::new("zstd_formats");
+    let src = ws.path().join("docs");
+    let f1 = src.join("app.log");
+    let f2 = src.join("sub/blob.bin");
+    write_compressible_file(&f1, 1024 * 1024); // 1 MB compressible
+    write_incompressible_file(&f2, 512 * 1024, 555);
+    let h1 = sha256_file(&f1);
+    let h2 = sha256_file(&f2);
+
+    // 9a. .tar.zst compress & extract
+    let tar_zst = ws.path().join("archive.tar.zst");
+    let t0 = Instant::now();
+    let out_tar = compress_pro(
+        &[src],
+        &tar_zst,
+        "tar.zst",
+        CompressionMode::Balanced,
+        None,
+        0,
+        0,
+        true,
+        None,
+    )
+    .expect("compress tar.zst");
+    let comp_ms = t0.elapsed().as_millis();
+    assert_eq!(out_tar.file_count, 2);
+    assert!(out_tar.verified);
+    assert!(out_tar.output_size < 700 * 1024, "Expected high compression on 1MB JSON log");
+
+    let (info, entries) = list_archive(&tar_zst, None).expect("list tar.zst");
+    assert_eq!(info.format, "TAR.ZST");
+    assert_eq!(entries.iter().filter(|e| !e.is_dir).count(), 2);
+
+    let out_dir = ws.path().join("out_tar_zst");
+    let t1 = Instant::now();
+    let ext = extract_all_pro(&tar_zst, &out_dir, None, false, true, None).expect("extract tar.zst");
+    let ext_ms = t1.elapsed().as_millis();
+    assert_eq!(ext.extracted_count, 2);
+    assert_eq!(sha256_file(&out_dir.join("docs/app.log")), h1);
+    assert_eq!(sha256_file(&out_dir.join("docs/sub/blob.bin")), h2);
+
+    // 9b. Single-file .zst compress & extract
+    let raw_zst = ws.path().join("app.log.zst");
+    let out_zst = compress_pro(
+        &[f1.clone()],
+        &raw_zst,
+        "zst",
+        CompressionMode::FastSmart,
+        None,
+        0,
+        0,
+        true,
+        None,
+    )
+    .expect("compress .zst");
+    assert_eq!(out_zst.file_count, 1);
+    assert!(out_zst.verified);
+
+    let out_zst_dir = ws.path().join("out_raw_zst");
+    let ext_zst = extract_all_pro(&raw_zst, &out_zst_dir, None, false, true, None).expect("extract .zst");
+    assert_eq!(ext_zst.extracted_count, 1);
+    assert_eq!(sha256_file(&out_zst_dir.join("app.log")), h1);
+
+    // Check APK/XAPK/APKS/ISO format detection
+    assert_eq!(ArchiveFormat::detect(Path::new("app.apk")), Some(ArchiveFormat::Zip));
+    assert_eq!(ArchiveFormat::detect(Path::new("game.xapk")), Some(ArchiveFormat::Zip));
+    assert_eq!(ArchiveFormat::detect(Path::new("bundle.apks")), Some(ArchiveFormat::Zip));
+    assert_eq!(ArchiveFormat::detect(Path::new("os.iso")), Some(ArchiveFormat::Iso));
+    assert_eq!(ArchiveFormat::detect(Path::new("pkg.tar.zst")), Some(ArchiveFormat::TarZst));
+    assert_eq!(ArchiveFormat::detect(Path::new("file.zst")), Some(ArchiveFormat::Zst));
+
+    println!(
+        "[Scenario 9 Zstd & Formats] .tar.zst 1.5MB -> {} KB | compress={}ms | extract={}ms | .zst & APK/ISO detection OK",
+        out_tar.output_size / 1024,
+        comp_ms,
+        ext_ms
+    );
+}
+
+#[test]
+fn scenario_10_modify_zip_text_reader_blake3_hash_and_iso() {
+    let ws = TempWorkspace::new("pilar_2_3_4_iso");
+
+    // 10a. Modify ZIP (add, rename, delete) + raw copy untouched entry
+    let f_keep = ws.path().join("keep.txt");
+    let f_del = ws.path().join("delete_me.txt");
+    let f_ren = ws.path().join("old_name.json");
+    let f_add = ws.path().join("added.rs");
+    fs::write(&f_keep, b"Untouched entry payload\n").unwrap();
+    fs::write(&f_del, b"Will be deleted\n").unwrap();
+    fs::write(&f_ren, b"{\"status\":\"renamed\"}\n").unwrap();
+    let long_rust = "fn main() {\n    println!(\"Hello RustyPhoneRar!\");\n}\n".repeat(40);
+    fs::write(&f_add, long_rust.as_bytes()).unwrap();
+
+    let zip_path = ws.path().join("editable.zip");
+    compress_files(
+        &[f_keep.clone(), f_del, f_ren],
+        &zip_path,
+        "zip",
+        CompressionMode::Balanced,
+        None,
+        None,
+    )
+    .expect("create editable zip");
+
+    let mut rename_map = HashMap::new();
+    rename_map.insert("old_name.json".to_string(), "folder/new_name.json".to_string());
+    let modified = modify_zip(
+        &zip_path,
+        &[f_add.clone()],
+        &["delete_me.txt".to_string()],
+        &rename_map,
+        None,
+    )
+    .expect("modify_zip");
+    assert_eq!(modified, 3); // 1 deleted + 1 renamed + 1 added
+
+    let (info, entries) = list_archive(&zip_path, None).expect("list modified zip");
+    assert_eq!(info.file_count, 3);
+    let names: Vec<&str> = entries.iter().map(|e| e.path.as_str()).collect();
+    assert!(names.contains(&"keep.txt"));
+    assert!(names.contains(&"folder/new_name.json"));
+    assert!(names.contains(&"added.rs"));
+    assert!(!names.contains(&"delete_me.txt"));
+    assert!(!names.contains(&"old_name.json"));
+
+    // 10b. Fast built-in text reader (truncated + full) without temp files
+    let (full_txt, trunc_false) =
+        read_entry_text(&zip_path, "folder/new_name.json", None, 4096).expect("read text");
+    assert!(!trunc_false);
+    assert_eq!(full_txt, "{\"status\":\"renamed\"}\n");
+
+    let (part_txt, trunc_true) =
+        read_entry_text(&zip_path, "added.rs", None, 64).expect("read truncated text");
+    assert!(trunc_true);
+    assert!(part_txt.len() <= 64);
+    assert!(part_txt.starts_with("fn main()"));
+
+    // Also test overwrite=false on extract_all_pro
+    let out_ovr = ws.path().join("out_overwrite");
+    fs::create_dir_all(&out_ovr).unwrap();
+    fs::write(out_ovr.join("keep.txt"), b"EXISTING_DO_NOT_OVERWRITE").unwrap();
+    let ext_no_ovr = extract_all_pro(&zip_path, &out_ovr, None, false, false, None)
+        .expect("extract overwrite=false");
+    assert_eq!(ext_no_ovr.extracted_count, 2); // skipped keep.txt, extracted folder/new_name.json & added.rs
+    assert_eq!(
+        fs::read(out_ovr.join("keep.txt")).unwrap(),
+        b"EXISTING_DO_NOT_OVERWRITE"
+    );
+
+    // 10c. Fast BLAKE3 duplicate file hasher
+    let dup_copy = ws.path().join("added_copy.rs");
+    fs::copy(&f_add, &dup_copy).unwrap();
+    let (h1, s1) = hash_file_fast(&f_add).expect("hash original");
+    let (h2, s2) = hash_file_fast(&dup_copy).expect("hash duplicate");
+    let (h3, _) = hash_file_fast(&f_keep).expect("hash different");
+    assert_eq!(h1, h2);
+    assert_eq!(s1, s2);
+    assert_eq!(s1, long_rust.len() as u64);
+    assert_ne!(h1, h3);
+
+    // 10d. Pure-Rust ISO-9660 reader/extractor sanity check
+    let iso_path = ws.path().join("test.iso");
+    build_minimal_iso(&iso_path, "HELLO.TXT;1", b"ISO9660 pure rust works!");
+    let (iso_info, iso_entries) = list_archive(&iso_path, None).expect("list iso");
+    assert_eq!(iso_info.format, "ISO");
+    assert_eq!(iso_entries.len(), 1);
+    assert_eq!(iso_entries[0].path, "HELLO.TXT");
+    assert_eq!(test_archive(&iso_path, None).unwrap(), 1);
+    let (iso_text, iso_trunc) = read_entry_text(&iso_path, "HELLO.TXT", None, 1024).unwrap();
+    assert!(!iso_trunc);
+    assert_eq!(iso_text, "ISO9660 pure rust works!");
+    let out_iso = ws.path().join("out_iso");
+    extract_all_pro(&iso_path, &out_iso, None, false, true, None).expect("extract iso");
+    assert_eq!(fs::read(out_iso.join("HELLO.TXT")).unwrap(), b"ISO9660 pure rust works!");
+
+    println!("[Scenario 10 Edit/Text/Hash/ISO] modify_zip OK | read_entry_text OK | blake3 duplicate OK | ISO-9660 OK");
+}
+
+/// Build a valid minimal single-file ISO-9660 image on disk (PVD at sector 16, root dir at 18, file at 19).
+fn build_minimal_iso(path: &Path, iso_name: &str, content: &[u8]) {
+    let mut img = vec![0u8; 20 * 2048];
+    // Sector 16: Primary Volume Descriptor
+    let pvd = &mut img[16 * 2048..17 * 2048];
+    pvd[0] = 1;
+    pvd[1..6].copy_from_slice(b"CD001");
+    pvd[6] = 1;
+    pvd[128..130].copy_from_slice(&2048u16.to_le_bytes());
+    // Root directory record at offset 156 (34 bytes) -> LBA 18, len 2048
+    pvd[156] = 34;
+    pvd[158..162].copy_from_slice(&18u32.to_le_bytes());
+    pvd[166..170].copy_from_slice(&2048u32.to_le_bytes());
+    pvd[156 + 25] = 0x02;
+    pvd[156 + 32] = 1;
+    pvd[156 + 33] = 0x00;
+
+    // Sector 17: Volume Descriptor Set Terminator
+    let term = &mut img[17 * 2048..18 * 2048];
+    term[0] = 255;
+    term[1..6].copy_from_slice(b"CD001");
+    term[6] = 1;
+
+    // Sector 18: Root directory containing '.' , '..' , and our file at LBA 19
+    let dir = &mut img[18 * 2048..19 * 2048];
+    let mut off = 0usize;
+    // '.' entry
+    dir[off] = 34;
+    dir[off + 2..off + 6].copy_from_slice(&18u32.to_le_bytes());
+    dir[off + 10..off + 14].copy_from_slice(&2048u32.to_le_bytes());
+    dir[off + 25] = 0x02;
+    dir[off + 32] = 1;
+    dir[off + 33] = 0x00;
+    off += 34;
+    // '..' entry
+    dir[off] = 34;
+    dir[off + 2..off + 6].copy_from_slice(&18u32.to_le_bytes());
+    dir[off + 10..off + 14].copy_from_slice(&2048u32.to_le_bytes());
+    dir[off + 25] = 0x02;
+    dir[off + 32] = 1;
+    dir[off + 33] = 0x01;
+    off += 34;
+    // File entry
+    let name_bytes = iso_name.as_bytes();
+    let rec_len = 33 + name_bytes.len() + if name_bytes.len() % 2 == 0 { 1 } else { 0 };
+    dir[off] = rec_len as u8;
+    dir[off + 2..off + 6].copy_from_slice(&19u32.to_le_bytes());
+    dir[off + 10..off + 14].copy_from_slice(&(content.len() as u32).to_le_bytes());
+    dir[off + 25] = 0x00;
+    dir[off + 32] = name_bytes.len() as u8;
+    dir[off + 33..off + 33 + name_bytes.len()].copy_from_slice(name_bytes);
+
+    // Sector 19: File payload
+    img[19 * 2048..19 * 2048 + content.len()].copy_from_slice(content);
+    fs::write(path, &img).unwrap();
+}

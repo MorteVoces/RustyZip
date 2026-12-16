@@ -48,7 +48,9 @@ data class ExtractResult(
     val cancelled: Boolean = false,
     val extractedCount: Int = 0,
     val extractedPath: String? = null,
-    val error: String? = null
+    val error: String? = null,
+    val healed: Boolean = false,
+    val healMessage: String? = null
 )
 
 data class CompressResult(
@@ -57,13 +59,36 @@ data class CompressResult(
     val outputPath: String? = null,
     val fileCount: Int = 0,
     val outputSize: Long = 0,
-    val error: String? = null
+    val error: String? = null,
+    val splitCount: Int = 1,
+    val recoveryPath: String? = null,
+    val verified: Boolean = false
 )
 
 data class TestResult(
     val ok: Boolean,
     val valid: Boolean = false,
     val checkedFiles: Int = 0,
+    val error: String? = null
+)
+
+data class ModifyZipResult(
+    val ok: Boolean,
+    val modifiedCount: Int = 0,
+    val error: String? = null
+)
+
+data class ReadTextResult(
+    val ok: Boolean,
+    val text: String = "",
+    val truncated: Boolean = false,
+    val error: String? = null
+)
+
+data class HashFileResult(
+    val ok: Boolean,
+    val hash: String? = null,
+    val size: Long = 0L,
     val error: String? = null
 )
 
@@ -98,6 +123,44 @@ object NativeEngine {
         callback: ProgressCallback?
     ): String
     private external fun nativeTestArchive(archivePath: String, password: String?): String
+
+    private external fun nativeCompressPro(
+        inputPathsJson: String,
+        outputPath: String,
+        format: String,
+        mode: Int,
+        password: String?,
+        splitSizeBytes: Long,
+        recoveryPercent: Int,
+        autoVerify: Boolean,
+        callback: ProgressCallback?
+    ): String
+
+    private external fun nativeExtractAllPro(
+        archivePath: String,
+        destDir: String,
+        password: String?,
+        autoHeal: Boolean,
+        overwrite: Boolean,
+        callback: ProgressCallback?
+    ): String
+
+    private external fun nativeModifyZip(
+        archivePath: String,
+        addPathsJson: String?,
+        deleteEntriesJson: String?,
+        renameMapJson: String?,
+        password: String?
+    ): String
+
+    private external fun nativeReadEntryText(
+        archivePath: String,
+        entryPath: String,
+        password: String?,
+        maxBytes: Long
+    ): String
+
+    private external fun nativeHashFile(filePath: String): String
 
     suspend fun listArchive(archivePath: String, password: String? = null): ListResult =
         withContext(Dispatchers.IO) {
@@ -251,4 +314,169 @@ object NativeEngine {
                 TestResult(ok = false, valid = false, error = it.message)
             }
         }
+
+    suspend fun compressPro(
+        inputPaths: List<String>,
+        outputPath: String,
+        format: String,
+        mode: CompressionMode,
+        password: String? = null,
+        splitSizeBytes: Long = 0L,
+        recoveryPercent: Int = 0,
+        autoVerify: Boolean = true,
+        isCancelled: () -> Boolean = { false },
+        onProgress: ((Long, Long, String) -> Unit)? = null
+    ): CompressResult = withContext(Dispatchers.IO) {
+        runCatching {
+            val jsonArr = JSONArray()
+            inputPaths.forEach { jsonArr.put(it) }
+            val cb = object : ProgressCallback {
+                override fun onProgress(current: Long, total: Long, currentFile: String) {
+                    onProgress?.invoke(current, total, currentFile)
+                }
+
+                override fun isCancelled(): Boolean = isCancelled()
+            }
+            val raw = nativeCompressPro(
+                jsonArr.toString(),
+                outputPath,
+                format,
+                mode.code,
+                password?.ifEmpty { null },
+                splitSizeBytes,
+                recoveryPercent,
+                autoVerify,
+                cb
+            )
+            val obj = JSONObject(raw)
+            CompressResult(
+                ok = obj.optBoolean("ok", false),
+                cancelled = obj.optBoolean("cancelled", false),
+                outputPath = obj.optString("outputPath", "").ifEmpty { null },
+                fileCount = obj.optInt("fileCount", 0),
+                outputSize = obj.optLong("outputSize", 0L),
+                error = obj.optString("error", "").ifEmpty { null },
+                splitCount = obj.optInt("splitCount", 1),
+                recoveryPath = obj.optString("recoveryPath", "").ifEmpty { null },
+                verified = obj.optBoolean("verified", false)
+            )
+        }.getOrElse {
+            CompressResult(ok = false, error = it.message ?: "Gagal mengompres file")
+        }
+    }
+
+    suspend fun extractAllPro(
+        archivePath: String,
+        destDir: String,
+        password: String? = null,
+        autoHeal: Boolean = true,
+        overwrite: Boolean = false,
+        isCancelled: () -> Boolean = { false },
+        onProgress: ((Long, Long, String) -> Unit)? = null
+    ): ExtractResult = withContext(Dispatchers.IO) {
+        runCatching {
+            val cb = object : ProgressCallback {
+                override fun onProgress(current: Long, total: Long, currentFile: String) {
+                    onProgress?.invoke(current, total, currentFile)
+                }
+
+                override fun isCancelled(): Boolean = isCancelled()
+            }
+            val raw = nativeExtractAllPro(
+                archivePath,
+                destDir,
+                password?.ifEmpty { null },
+                autoHeal,
+                overwrite,
+                cb
+            )
+            val obj = JSONObject(raw)
+            ExtractResult(
+                ok = obj.optBoolean("ok", false),
+                cancelled = obj.optBoolean("cancelled", false),
+                extractedCount = obj.optInt("extractedCount", 0),
+                extractedPath = obj.optString("extractedPath", "").ifEmpty { null },
+                error = obj.optString("error", "").ifEmpty { null },
+                healed = obj.optBoolean("healed", false),
+                healMessage = obj.optString("healMessage", "").ifEmpty { null }
+            )
+        }.getOrElse {
+            ExtractResult(ok = false, error = it.message ?: "Gagal mengekstrak arsip")
+        }
+    }
+
+    suspend fun modifyZip(
+        archivePath: String,
+        addPaths: List<String>? = null,
+        deleteEntries: List<String>? = null,
+        renameMap: Map<String, String>? = null,
+        password: String? = null
+    ): ModifyZipResult = withContext(Dispatchers.IO) {
+        runCatching {
+            val addJson = addPaths?.takeIf { it.isNotEmpty() }?.let { list ->
+                JSONArray().apply { list.forEach { put(it) } }.toString()
+            }
+            val delJson = deleteEntries?.takeIf { it.isNotEmpty() }?.let { list ->
+                JSONArray().apply { list.forEach { put(it) } }.toString()
+            }
+            val renJson = renameMap?.takeIf { it.isNotEmpty() }?.let { map ->
+                JSONObject().apply { map.forEach { (k, v) -> put(k, v) } }.toString()
+            }
+            val raw = nativeModifyZip(
+                archivePath,
+                addJson,
+                delJson,
+                renJson,
+                password?.ifEmpty { null }
+            )
+            val obj = JSONObject(raw)
+            ModifyZipResult(
+                ok = obj.optBoolean("ok", false),
+                modifiedCount = obj.optInt("modifiedCount", 0),
+                error = obj.optString("error", "").ifEmpty { null }
+            )
+        }.getOrElse {
+            ModifyZipResult(ok = false, error = it.message ?: "Gagal mengubah arsip ZIP")
+        }
+    }
+
+    suspend fun readEntryText(
+        archivePath: String,
+        entryPath: String,
+        password: String? = null,
+        maxBytes: Long = 256L * 1024L
+    ): ReadTextResult = withContext(Dispatchers.IO) {
+        runCatching {
+            val raw = nativeReadEntryText(
+                archivePath,
+                entryPath,
+                password?.ifEmpty { null },
+                maxBytes
+            )
+            val obj = JSONObject(raw)
+            ReadTextResult(
+                ok = obj.optBoolean("ok", false),
+                text = obj.optString("text", ""),
+                truncated = obj.optBoolean("truncated", false),
+                error = obj.optString("error", "").ifEmpty { null }
+            )
+        }.getOrElse {
+            ReadTextResult(ok = false, error = it.message ?: "Gagal membaca teks entri")
+        }
+    }
+
+    suspend fun hashFile(filePath: String): HashFileResult = withContext(Dispatchers.IO) {
+        runCatching {
+            val raw = nativeHashFile(filePath)
+            val obj = JSONObject(raw)
+            HashFileResult(
+                ok = obj.optBoolean("ok", false),
+                hash = obj.optString("hash", "").ifEmpty { null },
+                size = obj.optLong("size", 0L),
+                error = obj.optString("error", "").ifEmpty { null }
+            )
+        }.getOrElse {
+            HashFileResult(ok = false, error = it.message ?: "Gagal menghitung hash file")
+        }
+    }
 }
