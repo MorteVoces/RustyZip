@@ -18,6 +18,7 @@ use crate::format::{is_already_compressed, normalize_entry_path, safe_join, Arch
 use crate::iso;
 use crate::models::{ArchiveEntry, ArchiveInfo, CompressionMode};
 use crate::recovery;
+use crate::rzx;
 use crate::stream_io::{
     adaptive_buf_for_path, adaptive_buf_size, advise_sequential, archive_total_size,
     open_sequential, temp_path_for, thermal_safe_threads, try_mmap_unsplit, ArchiveOutputWriter,
@@ -40,6 +41,8 @@ pub struct CompressProOutcome {
     pub output_size: u64,
     pub split_count: usize,
     pub recovery_path: Option<PathBuf>,
+    pub recovery_embedded: Option<bool>,
+    pub dedup_saved_bytes: Option<u64>,
     pub verified: bool,
 }
 
@@ -272,6 +275,7 @@ pub fn list_archive(
         ArchiveFormat::SevenZ => list_7z(archive_path, password)?,
         ArchiveFormat::Rar => list_rar(archive_path, password)?,
         ArchiveFormat::Iso => iso::list_iso_path(archive_path)?,
+        ArchiveFormat::Rzx => rzx::list_rzx(archive_path, password)?,
         ArchiveFormat::Tar => {
             let (reader, _) = ArchiveReader::open(archive_path)?;
             list_tar(reader)?
@@ -455,6 +459,18 @@ pub fn extract_all_pro(
     overwrite: bool,
     mut progress: Option<ProgressFn<'_>>,
 ) -> Result<ExtractProOutcome> {
+    if ArchiveFormat::detect(archive_path) == Some(ArchiveFormat::Rzx) {
+        return rzx::extract_rzx_all(
+            archive_path,
+            dest_dir,
+            password,
+            auto_heal,
+            overwrite,
+            progress,
+            None,
+        );
+    }
+
     let first_err = match extract_all_inner(
         archive_path,
         dest_dir,
@@ -557,6 +573,18 @@ fn extract_all_inner(
             overwrite,
             |cur, tot, name| check_progress(&mut progress, cur, tot, name),
         ),
+        ArchiveFormat::Rzx => {
+            rzx::extract_rzx_all(
+                archive_path,
+                dest_dir,
+                password,
+                false,
+                overwrite,
+                progress,
+                None,
+            )
+            .map(|o| o.extracted_count)
+        }
         ArchiveFormat::Tar => {
             let (reader, size) = ArchiveReader::open(archive_path)?;
             extract_tar_all(reader, dest_dir, adaptive_buf_size(size), overwrite, progress)
@@ -1658,6 +1686,9 @@ pub fn extract_single_entry(
         #[cfg(not(feature = "rar"))]
         ArchiveFormat::Rar => Err(anyhow!("Fitur RAR tidak aktif pada build ini")),
         ArchiveFormat::Iso => iso::extract_iso_entry_path(archive_path, &target_norm, dest_dir),
+        ArchiveFormat::Rzx => {
+            rzx::extract_rzx_single(archive_path, &target_norm, dest_dir, password)
+        }
         ArchiveFormat::Tar => {
             let (reader, _) = ArchiveReader::open(archive_path)?;
             extract_tar_single(reader, &target_norm, dest_dir)
@@ -1766,6 +1797,9 @@ pub fn read_entry_text(
         #[cfg(not(feature = "rar"))]
         ArchiveFormat::Rar => anyhow::bail!("Fitur RAR tidak aktif pada build ini"),
         ArchiveFormat::Iso => iso::read_iso_entry_bytes_path(archive_path, &target_norm, cap)?,
+        ArchiveFormat::Rzx => {
+            return rzx::read_rzx_entry_text_limited(archive_path, &target_norm, password, cap);
+        }
         ArchiveFormat::Tar => {
             let (reader, _) = ArchiveReader::open(archive_path)?;
             read_tar_entry_limited(reader, &target_norm, cap)?
@@ -2031,7 +2065,7 @@ fn read_rar_entry_limited(
     Err(anyhow!("Entri tidak ditemukan di RAR: {}", target_norm))
 }
 
-fn decode_utf8_lossy_clean(mut bytes: Vec<u8>, truncated: bool) -> String {
+pub(crate) fn decode_utf8_lossy_clean(mut bytes: Vec<u8>, truncated: bool) -> String {
     if truncated && !bytes.is_empty() {
         // Avoid splitting a multi-byte UTF-8 character right at the byte cap
         let tail_start = bytes.len().saturating_sub(4);
@@ -2364,6 +2398,7 @@ pub fn test_archive(archive_path: &Path, password: Option<&str>) -> Result<usize
         #[cfg(not(feature = "rar"))]
         ArchiveFormat::Rar => Err(anyhow!("Fitur RAR tidak aktif pada build ini")),
         ArchiveFormat::Iso => iso::test_iso_path(archive_path),
+        ArchiveFormat::Rzx => rzx::test_rzx(archive_path, password),
         ArchiveFormat::Zst => {
             let (reader, size) = ArchiveReader::open(archive_path)?;
             let mut dec = ZstdStreamDecoder::new(reader);
@@ -2399,6 +2434,7 @@ fn verify_archive_structure(archive_path: &Path, password: Option<&str>) -> Resu
             let _ = list_archive(archive_path, password)?;
             Ok(())
         }
+        ArchiveFormat::Rzx => rzx::verify_rzx_structure(archive_path, password),
         ArchiveFormat::Tar => {
             let (reader, _) = ArchiveReader::open(archive_path)?;
             let mut tar = tar::Archive::new(reader);
@@ -2433,8 +2469,16 @@ fn verify_archive_structure(archive_path: &Path, password: Option<&str>) -> Resu
     }
 }
 
+/// Repair a damaged archive (`.rzx` via embedded `RZXR` trailer, other formats via `.rprrec`).
+pub fn repair_archive(archive_path: &Path) -> Result<recovery::RepairStats> {
+    if ArchiveFormat::detect(archive_path) == Some(ArchiveFormat::Rzx) {
+        return rzx::repair_rzx(archive_path);
+    }
+    recovery::repair_with_recovery(archive_path)
+}
+
 /// Collect all files to compress with their archive-relative paths.
-fn collect_inputs(inputs: &[PathBuf]) -> Result<Vec<(PathBuf, String, bool)>> {
+pub(crate) fn collect_inputs(inputs: &[PathBuf]) -> Result<Vec<(PathBuf, String, bool)>> {
     let mut items = Vec::new();
     for input in inputs {
         if !input.exists() {
@@ -2512,6 +2556,42 @@ pub fn compress_pro(
         fs::create_dir_all(parent)?;
     }
 
+    let fmt_lower = format.to_lowercase();
+    if fmt_lower == "rzx" {
+        if split_size_bytes > 0 {
+            anyhow::bail!("Format .rzx tidak mendukung split volume");
+        }
+        let (count, output_size, dedup_saved_bytes) = rzx::create_rzx(
+            input_paths,
+            output_path,
+            mode,
+            password,
+            recovery_percent,
+            progress,
+            None,
+        )?;
+        let verified = if auto_verify {
+            if output_size < SMART_VERIFY_THRESHOLD {
+                let _ = test_archive(output_path, password)?;
+            } else {
+                verify_archive_structure(output_path, password)?;
+            }
+            true
+        } else {
+            false
+        };
+        return Ok(CompressProOutcome {
+            output_path: output_path.to_path_buf(),
+            file_count: count,
+            output_size,
+            split_count: 1,
+            recovery_path: None,
+            recovery_embedded: Some(recovery_percent != 0),
+            dedup_saved_bytes: Some(dedup_saved_bytes),
+            verified,
+        });
+    }
+
     let items = collect_inputs(input_paths)?;
     let total_files = items.iter().filter(|(_, _, is_dir)| !*is_dir).count() as u64;
     let total_input_bytes: u64 = items
@@ -2523,7 +2603,6 @@ pub fn compress_pro(
     let split_opt = (split_size_bytes > 0).then_some(split_size_bytes);
 
     let mut out_writer = ArchiveOutputWriter::new(output_path, split_opt, buf_sz)?;
-    let fmt_lower = format.to_lowercase();
 
     let count = match fmt_lower.as_str() {
         "zip" => compress_zip(
@@ -2583,6 +2662,8 @@ pub fn compress_pro(
         output_size,
         split_count,
         recovery_path,
+        recovery_embedded: None,
+        dedup_saved_bytes: None,
         verified,
     })
 }

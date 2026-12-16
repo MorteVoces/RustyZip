@@ -15,6 +15,7 @@ pub enum ArchiveFormat {
     Xz,
     Zst,
     Iso,
+    Rzx,
 }
 
 impl ArchiveFormat {
@@ -33,6 +34,7 @@ impl ArchiveFormat {
             ArchiveFormat::Xz => "XZ",
             ArchiveFormat::Zst => "ZST",
             ArchiveFormat::Iso => "ISO",
+            ArchiveFormat::Rzx => "RZX",
         }
     }
 
@@ -78,6 +80,8 @@ impl ArchiveFormat {
             Some(ArchiveFormat::Rar)
         } else if effective.ends_with(".iso") {
             Some(ArchiveFormat::Iso)
+        } else if effective.ends_with(".rzx") {
+            Some(ArchiveFormat::Rzx)
         } else if effective.ends_with(".tar") {
             Some(ArchiveFormat::Tar)
         } else if effective.ends_with(".gz") {
@@ -89,6 +93,13 @@ impl ArchiveFormat {
         } else if effective.ends_with(".zst") {
             Some(ArchiveFormat::Zst)
         } else {
+            if let Ok(mut f) = std::fs::File::open(path) {
+                use std::io::Read;
+                let mut magic = [0u8; 4];
+                if f.read_exact(&mut magic).is_ok() && &magic == b"RZX\0" {
+                    return Some(ArchiveFormat::Rzx);
+                }
+            }
             None
         }
     }

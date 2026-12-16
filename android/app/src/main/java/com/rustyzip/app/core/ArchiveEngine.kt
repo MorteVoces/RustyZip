@@ -230,6 +230,7 @@ class FakeArchiveEngine(
 
     val shreddedPaths: MutableList<String> = mutableListOf()
     val optimizedInputs: MutableList<String> = mutableListOf()
+    var simulatedDedupSavedBytes: Long = 0L
 
     fun registerArchive(archivePath: String, entries: List<ArchiveEntry>) {
         entriesByArchive[archivePath] = entries
@@ -355,10 +356,12 @@ class FakeArchiveEngine(
             ((base.outputSize + splitSizeBytes - 1L) / splitSizeBytes).coerceAtLeast(1L).toInt()
         } else 1
         val recPath = if (recoveryPercent != 0) "$outputPath.rprrec" else null
+        val dedupSaved = if (format.equals("rzx", ignoreCase = true)) simulatedDedupSavedBytes else 0L
         return base.copy(
             splitCount = splitCount,
             recoveryPath = recPath,
-            verified = autoVerify
+            verified = autoVerify,
+            dedupSavedBytes = dedupSaved
         )
     }
 

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.InstallMobile
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -68,6 +69,9 @@ import com.rustyzip.app.core.FileCategory
 import com.rustyzip.app.core.FileItem
 import com.rustyzip.app.core.Formatters
 import com.rustyzip.app.core.JniArchiveEngine
+import com.rustyzip.app.core.PairedPc
+import com.rustyzip.app.core.PcLinkManager
+import com.rustyzip.app.core.PcLinkSettings
 import com.rustyzip.app.core.RprPrefs
 import com.rustyzip.app.core.SortBy
 import com.rustyzip.app.core.StorageModule
@@ -85,19 +89,24 @@ import com.rustyzip.app.ui.components.NewFolderDialog
 import com.rustyzip.app.ui.components.PasswordVaultDialog
 import com.rustyzip.app.ui.components.ProgressDialog
 import com.rustyzip.app.ui.components.RenameDialog
+import com.rustyzip.app.ui.screens.ActivePcTransferState
 import com.rustyzip.app.ui.screens.AppBackupScreen
 import com.rustyzip.app.ui.screens.ArchiveViewerScreen
 import com.rustyzip.app.ui.screens.ArchivesTab
+import com.rustyzip.app.ui.screens.ComputerTab
 import com.rustyzip.app.ui.screens.FileManagerTab
 import com.rustyzip.app.ui.screens.HomeTab
 import com.rustyzip.app.ui.screens.PermissionScreen
 import com.rustyzip.app.ui.screens.SettingsScreen
 import com.rustyzip.app.ui.theme.RustyZipTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : FragmentActivity() {
 
@@ -105,6 +114,9 @@ class MainActivity : FragmentActivity() {
     private var openedArchiveFile by mutableStateOf<File?>(null)
     private var pendingGalleryStage by mutableStateOf<Pair<File?, List<File>>?>(null)
     private var pendingDirectInstallFile by mutableStateOf<File?>(null)
+    private var pendingOpenTab by mutableStateOf<Int?>(null)
+    private var pendingPcSendStage by mutableStateOf<Triple<File?, List<File>, Pair<PairedPc, PcLinkSettings>>?>(null)
+    private var pendingPcSendTarget: Pair<PairedPc, PcLinkSettings>? = null
     private var currentTheme by mutableStateOf(AppThemeOption.RUSTY_COPPER)
 
     private val legacyPermissionLauncher = registerForActivityResult(
@@ -194,6 +206,46 @@ class MainActivity : FragmentActivity() {
         )
     }
 
+    private val pcFilePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode != Activity.RESULT_OK) return@registerForActivityResult
+        val data = result.data ?: return@registerForActivityResult
+        val target = pendingPcSendTarget ?: return@registerForActivityResult
+        val uris = buildList {
+            val clip = data.clipData
+            if (clip != null) {
+                for (i in 0 until clip.itemCount) {
+                    clip.getItemAt(i)?.uri?.let { add(it) }
+                }
+            } else {
+                data.data?.let { add(it) }
+            }
+        }
+        if (uris.isNotEmpty()) {
+            lifecycleScope.launch {
+                val staged = CacheManager.resolveUrisForCompress(this@MainActivity, uris)
+                if (staged.second.isNotEmpty()) {
+                    pendingPcSendStage = Triple(staged.first, staged.second, target)
+                } else {
+                    Toast.makeText(this@MainActivity, "Gagal membaca file terpilih", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun launchPcFilePicker(pc: PairedPc, settings: PcLinkSettings) {
+        pendingPcSendTarget = pc to settings
+        val pickIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+            type = "*/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            addCategory(Intent.CATEGORY_OPENABLE)
+        }
+        pcFilePickerLauncher.launch(
+            Intent.createChooser(pickIntent, getString(R.string.send_to_pc_choose_files))
+        )
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -233,6 +285,10 @@ class MainActivity : FragmentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        val requestedTab = intent.getIntExtra("open_tab", -1)
+        if (requestedTab in 0..3) {
+            pendingOpenTab = requestedTab
+        }
         val extraPath = intent.getStringExtra("open_archive_path")
         if (!extraPath.isNullOrBlank()) {
             val f = File(extraPath)
@@ -305,7 +361,18 @@ class MainActivity : FragmentActivity() {
         var homeScrollTrigger by remember { mutableIntStateOf(0) }
         var archivesScrollTrigger by remember { mutableIntStateOf(0) }
         var filesScrollTrigger by remember { mutableIntStateOf(0) }
+        var computerScrollTrigger by remember { mutableIntStateOf(0) }
         var lastBackPressMs by remember { mutableLongStateOf(0L) }
+
+        var activePcTransfer by remember { mutableStateOf<ActivePcTransferState?>(null) }
+        var pcTransferHistoryVersion by remember { mutableIntStateOf(0) }
+        val pcTransferCancelFlag = remember { AtomicBoolean(false) }
+
+        LaunchedEffect(pendingOpenTab) {
+            val tab = pendingOpenTab ?: return@LaunchedEffect
+            pendingOpenTab = null
+            selectedTab = tab
+        }
 
         var archiveItems by remember { mutableStateOf<List<ArchiveItem>>(emptyList()) }
         var storageStats by remember { mutableStateOf(StorageModule.getStorageStats()) }
@@ -427,6 +494,93 @@ class MainActivity : FragmentActivity() {
             }
         }
 
+        fun startSendPathsToPc(
+            pc: PairedPc,
+            paths: List<String>,
+            autoPackRzx: Boolean?,
+            settings: PcLinkSettings,
+            stageDirToClean: File? = null
+        ) {
+            if (paths.isEmpty()) return
+            pcTransferCancelFlag.set(false)
+            val startMs = System.currentTimeMillis()
+            activePcTransfer = ActivePcTransferState(
+                peerName = pc.deviceName,
+                currentFile = File(paths.first()).name
+            )
+            scope.launch {
+                val res = PcLinkManager.sendFilesToPc(
+                    context = this@MainActivity,
+                    pc = pc,
+                    inputPaths = paths,
+                    autoPackRzx = autoPackRzx,
+                    settings = settings,
+                    isCancelled = { pcTransferCancelFlag.get() },
+                    onProgress = { cur, tot, name ->
+                        val elapsedSec = ((System.currentTimeMillis() - startMs).coerceAtLeast(200L)) / 1000.0
+                        val speed = if (cur > 0L) (cur / elapsedSec).toLong() else 0L
+                        activePcTransfer = ActivePcTransferState(
+                            peerName = pc.deviceName,
+                            currentBytes = cur,
+                            totalBytes = tot,
+                            currentFile = name,
+                            speedBytesPerSec = speed
+                        )
+                    }
+                )
+                stageDirToClean?.deleteRecursively()
+                activePcTransfer = null
+                pcTransferHistoryVersion++
+                val toastMsg = when {
+                    res.ok -> getString(R.string.pc_transfer_sent_ok, paths.size, pc.deviceName)
+                    res.cancelled -> getString(R.string.pc_transfer_cancelled)
+                    else -> getString(R.string.pc_transfer_failed, res.error ?: "Error")
+                }
+                Toast.makeText(this@MainActivity, toastMsg, Toast.LENGTH_LONG).show()
+            }
+        }
+
+        fun sendFilesToActivePc(files: List<File>, forceAutoPackRzx: Boolean? = null) {
+            if (files.isEmpty()) return
+            scope.launch {
+                val pair = withContext(Dispatchers.IO) {
+                    val active = PcLinkManager.getActivePc(this@MainActivity)
+                    val cfg = PcLinkManager.getSettings(this@MainActivity)
+                    active to cfg
+                }
+                val activePc = pair.first
+                if (activePc == null) {
+                    selectedTab = 3
+                    Toast.makeText(
+                        this@MainActivity,
+                        getString(R.string.send_to_pc_no_paired),
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@launch
+                }
+                selectedTab = 3
+                startSendPathsToPc(
+                    pc = activePc,
+                    paths = files.map { it.absolutePath },
+                    autoPackRzx = forceAutoPackRzx,
+                    settings = pair.second
+                )
+            }
+        }
+
+        LaunchedEffect(pendingPcSendStage) {
+            val staged = pendingPcSendStage ?: return@LaunchedEffect
+            pendingPcSendStage = null
+            val (stageDir, files, target) = staged
+            startSendPathsToPc(
+                pc = target.first,
+                paths = files.map { it.absolutePath },
+                autoPackRzx = target.second.autoPackRzx,
+                settings = target.second,
+                stageDirToClean = stageDir
+            )
+        }
+
         fun toggleFileInActivePack(file: File) {
             val safeIdx = activePackIndex.coerceIn(0, (multiZipPacks.size - 1).coerceAtLeast(0))
             val currentPack = multiZipPacks.getOrElse(safeIdx) { emptyList() }
@@ -505,6 +659,14 @@ class MainActivity : FragmentActivity() {
                                 icon = { Icon(Icons.Default.Folder, contentDescription = null) },
                                 label = { Text(stringResource(R.string.tab_files)) }
                             )
+                            NavigationBarItem(
+                                selected = selectedTab == 3,
+                                onClick = {
+                                    if (selectedTab == 3) computerScrollTrigger++ else selectedTab = 3
+                                },
+                                icon = { Icon(Icons.Rounded.Computer, contentDescription = null) },
+                                label = { Text(stringResource(R.string.tab_computer)) }
+                            )
                         }
                     }
                 }
@@ -559,6 +721,7 @@ class MainActivity : FragmentActivity() {
                                     onZipFromGallery = ::launchGalleryChooser,
                                     onMoveSelected = { pendingMoveFiles = it },
                                     onShareSelected = { files -> shareFilesWithToast(files, expandSplit = true) },
+                                    onSendToPc = { files -> sendFilesToActivePc(files) },
                                     onExtractArchives = { pendingExtractArchives = it },
                                     onRenameArchive = { pendingRenameFile = it },
                                     onDetailsArchive = { pendingDetailsFile = it },
@@ -572,7 +735,7 @@ class MainActivity : FragmentActivity() {
                                     }
                                 )
                             }
-                            else -> {
+                            2 -> {
                                 FileManagerTab(
                                     currentDir = currentFileDir,
                                     items = currentDirItems,
@@ -637,6 +800,7 @@ class MainActivity : FragmentActivity() {
                                     onMoveSelected = { pendingMoveFiles = it },
                                     onCopySelected = { pendingCopyFiles = it },
                                     onShareSelected = { files -> shareFilesWithToast(files, expandSplit = false) },
+                                    onSendToPc = { files -> sendFilesToActivePc(files) },
                                     onRenameFile = { pendingRenameFile = it },
                                     onDetailsFile = { pendingDetailsFile = it },
                                     onDeleteSelected = {
@@ -648,6 +812,18 @@ class MainActivity : FragmentActivity() {
                                         pendingDeleteFiles = it
                                     },
                                     onNewFolder = { pendingNewFolderParent = it }
+                                )
+                            }
+                            else -> {
+                                ComputerTab(
+                                    scrollToTopTrigger = computerScrollTrigger,
+                                    activeTransfer = activePcTransfer,
+                                    transferHistoryVersion = pcTransferHistoryVersion,
+                                    onCancelTransfer = { pcTransferCancelFlag.set(true) },
+                                    onPickFilesToSend = { pc, cfg -> launchPcFilePicker(pc, cfg) },
+                                    onSendPathsToPc = { pc, paths, packRzx, cfg ->
+                                        startSendPathsToPc(pc, paths, packRzx, cfg)
+                                    }
                                 )
                             }
                         }

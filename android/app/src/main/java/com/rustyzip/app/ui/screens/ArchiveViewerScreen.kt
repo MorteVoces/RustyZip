@@ -289,7 +289,10 @@ fun ArchiveViewerScreen(
                 }
             } else {
                 val err = res.error ?: "Gagal mengekstrak file"
-                if (err.contains("password", ignoreCase = true) || err.contains("dekripsi", ignoreCase = true)) {
+                if (err.contains("password", ignoreCase = true) ||
+                    err.contains("encrypt", ignoreCase = true) ||
+                    err.contains("dekripsi", ignoreCase = true)
+                ) {
                     pendingActionAfterPassword = { openSingleEntryExternally(entry, password) }
                     showPasswordDialog = true
                 } else {
@@ -371,7 +374,10 @@ fun ArchiveViewerScreen(
                     Toast.makeText(context, "Ekstraksi dibatalkan", Toast.LENGTH_SHORT).show()
                 } else {
                     val err = res.error ?: "Gagal mengekstrak"
-                    if (err.contains("password", ignoreCase = true) || err.contains("dekripsi", ignoreCase = true)) {
+                    if (err.contains("password", ignoreCase = true) ||
+                        err.contains("encrypt", ignoreCase = true) ||
+                        err.contains("dekripsi", ignoreCase = true)
+                    ) {
                         pendingActionAfterPassword = { runExtract(cfg, false) }
                         showPasswordDialog = true
                     } else {

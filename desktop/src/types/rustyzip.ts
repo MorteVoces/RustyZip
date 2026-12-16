@@ -1,0 +1,282 @@
+export type NavTab =
+  | "home"
+  | "archives"
+  | "files"
+  | "phone-link"
+  | "toolkit"
+  | "settings";
+
+export interface ProgressPayload {
+  current: number;
+  total: number;
+  message: string;
+  phase: string;
+}
+
+export interface DriveInfo {
+  name: string;
+  mountPoint: string;
+  fileSystem: string;
+  totalBytes: number;
+  availableBytes: number;
+  usedBytes: number;
+  usagePercent: number;
+  isRemovable: boolean;
+  kind: string;
+}
+
+export interface FsEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  size: number;
+  modifiedMs: number;
+  extension: string;
+  isArchive: boolean;
+}
+
+export interface ArchiveEntry {
+  path: string;
+  name: string;
+  isDir: boolean;
+  size: number;
+  compressedSize: number;
+  encrypted: boolean;
+  modified: number;
+}
+
+export interface ArchiveInfo {
+  format: string;
+  fileCount: number;
+  dirCount: number;
+  totalSize: number;
+  compressedSize: number;
+  encrypted: boolean;
+}
+
+export interface CompressProRequest {
+  inputPaths: string[];
+  outputPath: string;
+  format: string;
+  mode: number;
+  password: string | null;
+  splitSizeBytes: number;
+  recoveryPercent: number;
+  autoVerify: boolean;
+}
+
+export interface CompressProResult {
+  ok: boolean;
+  cancelled: boolean;
+  outputPath?: string;
+  fileCount?: number;
+  outputSize?: number;
+  splitCount?: number;
+  recoveryPath?: string;
+  recoveryEmbedded?: boolean;
+  dedupSavedBytes?: number;
+  verified: boolean;
+  error?: string;
+}
+
+export interface ListArchiveResult {
+  ok: boolean;
+  info?: ArchiveInfo;
+  entries: ArchiveEntry[];
+  error?: string;
+}
+
+export interface ExtractProResult {
+  ok: boolean;
+  cancelled: boolean;
+  extractedCount?: number;
+  extractedPath?: string;
+  healed: boolean;
+  healMessage?: string;
+  error?: string;
+}
+
+export interface ReadEntryTextResult {
+  ok: boolean;
+  text?: string;
+  truncated: boolean;
+  error?: string;
+}
+
+export interface TestArchiveResult {
+  ok: boolean;
+  valid: boolean;
+  checkedFiles: number;
+  error?: string;
+}
+
+export interface RepairArchiveResult {
+  ok: boolean;
+  repairedShards: number;
+  totalStripes: number;
+  error?: string;
+}
+
+export interface ArchiveSearchMatch {
+  archivePath: string;
+  archiveName: string;
+  entryPath: string;
+  entryName: string;
+  size: number;
+  isDir: boolean;
+}
+
+export interface SearchArchivesResult {
+  ok: boolean;
+  matches: ArchiveSearchMatch[];
+  scannedArchives: number;
+  error?: string;
+}
+
+export interface DuplicateFileItem {
+  path: string;
+  name: string;
+  modifiedMs: number;
+}
+
+export interface DuplicateGroup {
+  blake3Hex: string;
+  fileSize: number;
+  wastedBytes: number;
+  files: DuplicateFileItem[];
+}
+
+export interface DuplicateScanResult {
+  ok: boolean;
+  cancelled: boolean;
+  groups: DuplicateGroup[];
+  scannedFiles: number;
+  totalWastedBytes: number;
+  error?: string;
+}
+
+export interface ShredResult {
+  ok: boolean;
+  shreddedCount: number;
+  failedCount: number;
+  error?: string;
+}
+
+export interface DiscoveredArchiveItem {
+  name: string;
+  path: string;
+  parentDir: string;
+  sizeBytes: number;
+  format: string;
+  modifiedMs: number;
+}
+
+export interface LinkConfig {
+  deviceName: string;
+  saveDir: string;
+  sharedArchiveDirs: string[];
+  autoAccept: boolean;
+  autoPackRzx: boolean;
+  allowLan: boolean;
+  allowUsb: boolean;
+  allowP2p: boolean;
+  pin: string;
+  secretHex: string;
+}
+
+export interface PairingInfo {
+  version: number;
+  deviceId: string;
+  deviceName: string;
+  lanAddrs: string[];
+  usbAddr: string;
+  port: number;
+  pin: string;
+  secretHex: string;
+  p2pEnabled: boolean;
+}
+
+export interface TrustedPeer {
+  deviceId: string;
+  deviceName: string;
+  lastAddr: string;
+  lastRoute: string;
+  pairedAtMs: number;
+}
+
+export interface TransferRecord {
+  id: string;
+  direction: string;
+  peerName: string;
+  fileName: string;
+  savedPath?: string;
+  totalBytes: number;
+  transferredBytes: number;
+  speedBytesPerSec: number;
+  status: string;
+  route: string;
+  timestampMs: number;
+  error?: string;
+}
+
+export interface DiscoveredDevice {
+  deviceId: string;
+  deviceName: string;
+  addr: string;
+  port: number;
+  route: string;
+}
+
+export interface RemoteArchiveItem {
+  name: string;
+  path: string;
+  sizeBytes: number;
+  format: string;
+  modifiedMs: number;
+}
+
+export interface LinkStatusResponse {
+  running: boolean;
+  port: number;
+  config: LinkConfig;
+  pairingInfo: PairingInfo;
+  trustedPeers: TrustedPeer[];
+  transfers: TransferRecord[];
+}
+
+export interface DesktopSettings {
+  accent: "copper" | "amber" | "teal" | "emerald";
+  defaultFormat: string;
+  defaultMode: number;
+  autoStartLink: boolean;
+  recentArchives: string[];
+}
+
+export interface DefaultPathsInfo {
+  homeDir: string;
+  downloadsDir: string;
+  documentsDir: string;
+  desktopDir: string;
+  defaultSaveDir: string;
+}
+
+export interface StartupAction {
+  action: "compress" | "extract" | "send_to_phone" | "inspect";
+  paths: string[];
+}
+
+export interface ActiveJobState {
+  title: string;
+  phase: string;
+  current: number;
+  total: number;
+  message: string;
+  cancellable: boolean;
+}
+
+export type InspectorContext =
+  | { kind: "none" }
+  | { kind: "archive"; path: string; name: string; size?: number; format?: string }
+  | { kind: "files"; items: FsEntry[] }
+  | { kind: "drive"; drive: DriveInfo }
+  | { kind: "phone-link"; peer?: TrustedPeer };

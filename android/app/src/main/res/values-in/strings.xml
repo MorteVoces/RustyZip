@@ -6,6 +6,7 @@
     <string name="tab_home">Beranda</string>
     <string name="tab_archives">Arsip</string>
     <string name="tab_files">File</string>
+    <string name="tab_computer">Komputer</string>
 
     <!-- Home Dashboard -->
     <string name="home_storage_title">Penyimpanan Internal</string>
@@ -287,4 +288,105 @@
     <string name="delete_shred_checkbox">Hapus permanen (Shred — anti recovery)</string>
     <string name="shred_success_toast">%1$d item dihapus permanen (Shred)</string>
     <string name="shred_failed_toast">Gagal menghapus permanen file</string>
+
+    <!-- Paket RZX (.rzx) -->
+    <string name="compress_rzx_hint">Format eksklusif RustyZip • Deduplikasi, enkripsi XChaCha20 &amp; perbaikan otomatis</string>
+    <string name="compress_password_aes_optional">Password AES-256 (Opsional)</string>
+    <string name="compress_password_xchacha_optional">Password XChaCha20 (Opsional)</string>
+    <string name="result_dedup_saved">Deduplikasi hemat %1$s</string>
+
+    <!-- Tab Komputer & PC Link -->
+    <string name="send_to_pc_label">Kirim ke PC</string>
+    <string name="action_send_to_pc">Kirim ke PC</string>
+    <string name="computer_title">Komputer</string>
+    <string name="computer_subtitle">Tautan LAN, USB &amp; Jarak Jauh Terenkripsi</string>
+    <string name="pc_no_active_title">Belum Ada PC Terhubung</string>
+    <string name="pc_no_active_desc">Hubungkan ke RustyZip Desktop di Windows lewat QR, PIN, atau pemindaian jaringan lokal.</string>
+    <string name="pc_status_online">Online</string>
+    <string name="pc_status_offline">Offline</string>
+    <string name="pc_status_checking">Memeriksa…</string>
+    <string name="pc_route_auto">Otomatis</string>
+    <string name="pc_route_wifi">Wi-Fi</string>
+    <string name="pc_route_usb">USB</string>
+    <string name="pc_route_p2p">P2P</string>
+    <string name="pc_route_badge_lan">Wi-Fi LAN</string>
+    <string name="pc_route_badge_usb">USB</string>
+    <string name="pc_route_badge_p2p">P2P Jarak Jauh</string>
+    <string name="pc_action_pair">Pasangkan QR / PIN</string>
+    <string name="pc_action_discover">Cari PC di Sekitar</string>
+    <string name="pc_discovering">Memindai jaringan lokal…</string>
+    <string name="pc_discovered_none">Tidak ada PC ditemukan di LAN</string>
+    <string name="pc_discovered_title">PC di Sekitar</string>
+    <string name="pc_trusted_title">PC Terpercaya</string>
+    <string name="pc_active_badge">Aktif</string>
+    <string name="pc_ping_action">Tes</string>
+    <string name="pc_remove_action">Hapus</string>
+    <string name="pc_ping_ok">%1$s online (%2$d arsip dibagikan)</string>
+    <string name="pc_ping_failed">PC tidak terjangkau: %1$s</string>
+
+    <string name="pc_quick_actions_title">Aksi Cepat</string>
+    <string name="pc_quick_send">Kirim ke PC</string>
+    <string name="pc_quick_send_sub">Kirim terenkripsi</string>
+    <string name="pc_quick_peek">Intip Arsip PC</string>
+    <string name="pc_quick_peek_sub">Tarik 1 file</string>
+    <string name="pc_quick_backup">Backup (.rzx)</string>
+    <string name="pc_quick_backup_sub">Kemas &amp; kirim</string>
+
+    <string name="pc_pair_dialog_title">Pasangkan dengan PC Windows</string>
+    <string name="pc_pair_tab_qr">QR JSON</string>
+    <string name="pc_pair_tab_pin">Alamat &amp; PIN</string>
+    <string name="pc_pair_qr_hint">Tempel JSON kode QR dari RustyZip Desktop…</string>
+    <string name="pc_pair_paste_clipboard">Tempel dari Papan Klip</string>
+    <string name="pc_pair_qr_invalid">Format payload QR tidak valid</string>
+    <string name="pc_pair_addr_label">Alamat PC (IP:Port)</string>
+    <string name="pc_pair_pin_label">PIN Pairing 6 Digit</string>
+    <string name="pc_pair_connect">Pasangkan</string>
+    <string name="pc_pair_pairing">Menghubungkan…</string>
+    <string name="pc_pair_success">Terhubung dengan %1$s!</string>
+    <string name="pc_pair_failed">Pairing gagal: %1$s</string>
+
+    <string name="pc_peek_title">Arsip Dibagikan di PC</string>
+    <string name="pc_peek_loading">Memuat arsip PC…</string>
+    <string name="pc_peek_empty">Belum ada arsip dibagikan di PC ini.</string>
+    <string name="pc_peek_entries_loading">Membaca isi arsip…</string>
+    <string name="pc_peek_entries_empty">Arsip kosong.</string>
+    <string name="pc_peek_pull_action">Tarik</string>
+    <string name="pc_peek_pulling">Menarik %1$s…</string>
+    <string name="pc_peek_pulled_ok">Disimpan ke %1$s</string>
+    <string name="pc_peek_password_hint">Password (opsional)</string>
+
+    <string name="pc_transfers_title">Transfer &amp; Riwayat</string>
+    <string name="pc_transfer_sending">Mengirim ke %1$s…</string>
+    <string name="pc_transfer_empty">Belum ada riwayat transfer. Kirim file dari sini atau menu Bagikan Android.</string>
+    <string name="pc_transfer_sent_ok">Berhasil mengirim %1$d item ke %2$s</string>
+    <string name="pc_transfer_failed">Transfer gagal: %1$s</string>
+    <string name="pc_transfer_cancelled">Transfer dibatalkan</string>
+    <string name="pc_direction_send">Terkirim</string>
+    <string name="pc_direction_recv">Diterima</string>
+
+    <string name="pc_settings_title">Pengaturan Koneksi</string>
+    <string name="pc_setting_receive">Terima dari Windows</string>
+    <string name="pc_setting_receive_sub">Izinkan drag-and-drop dari PC ke HP ini</string>
+    <string name="pc_setting_receive_running">Aktif mendengarkan di port %1$d</string>
+    <string name="pc_setting_route">Jalur Koneksi Utama</string>
+    <string name="pc_setting_allow_lan">Wi-Fi LAN</string>
+    <string name="pc_setting_allow_usb">USB (ADB)</string>
+    <string name="pc_setting_allow_p2p">P2P Jarak Jauh</string>
+    <string name="pc_setting_autopack">Auto-Pack .rzx</string>
+    <string name="pc_setting_autopack_sub">Kemas banyak file jadi 1 stream .rzx terenkripsi</string>
+    <string name="pc_setting_autoaccept">Terima Otomatis dari PC Terpercaya</string>
+    <string name="pc_setting_autoaccept_sub">Simpan file masuk tanpa konfirmasi tiap kali</string>
+    <string name="pc_setting_savedir">Folder Penyimpanan</string>
+    <string name="pc_backup_no_dirs">Pilih folder untuk dibackup sebagai .rzx ke PC</string>
+    <string name="pc_backup_pick_folder">Pilih Folder Backup</string>
+
+    <string name="send_to_pc_title">Kirim ke PC</string>
+    <string name="send_to_pc_items_summary">%1$d item siap dikirim</string>
+    <string name="send_to_pc_target_label">PC Tujuan</string>
+    <string name="send_to_pc_no_paired">Belum ada PC terhubung. Buka RustyZip → tab Komputer untuk memasangkan PC terlebih dahulu.</string>
+    <string name="send_to_pc_open_app">Buka RustyZip</string>
+    <string name="send_to_pc_start">Kirim Sekarang</string>
+    <string name="send_to_pc_preparing">Menyiapkan %1$d file…</string>
+    <string name="send_to_pc_success_title">Terkirim ke PC!</string>
+    <string name="send_to_pc_choose_files">Pilih File untuk Dikirim ke PC</string>
 </resources>

@@ -1,4 +1,4 @@
-name: Build RustyZip APK
+name: Build RustyZip Release (Android + Windows)
 
 on:
   push:
@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build-android:
-    name: Test Rust + Build Native Libs + Build Signed APK
+    name: Android — Test Rust + NDK Libs + Signed APK
     runs-on: ubuntu-latest
 
     env:
@@ -52,7 +52,7 @@ jobs:
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "ndk;${ANDROID_NDK_VERSION}"
           echo "ANDROID_NDK_HOME=${SDK_ROOT}/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
 
-      - name: Run Rust Core Stress & Recovery Tests (10 Scenarios)
+      - name: Run Rust Core Stress, RZX & Link Tests (16 Scenarios)
         working-directory: rust-core
         run: cargo test --no-default-features --release --test stress_tests -- --nocapture
 
@@ -121,48 +121,130 @@ jobs:
           echo "build_type=${BUILD_TYPE}" >> "$GITHUB_OUTPUT"
           ls -lh "dist/${APK_NAME}"
 
-      - name: Write English Changelog & Build Summary
+      - name: Write Android Build Summary
         run: |
           {
-            echo "# RustyZip v${{ steps.pkg.outputs.version }} — Build Summary"
+            echo "# RustyZip v${{ steps.pkg.outputs.version }} — Android Build Summary"
             echo ""
             echo "| Check | Status |"
             echo "| --- | --- |"
             echo "| **Build Type** | \`${{ steps.pkg.outputs.build_type }}\` |"
             echo "| **APK Artifact** | \`${{ steps.pkg.outputs.apk_name }}\` (${{ steps.pkg.outputs.apk_size }}) |"
-            echo "| **Rust Core Stress & Recovery Tests** | ✅ 10/10 Passed (SHA-256 verified) |"
+            echo "| **Rust Core Stress, RZX & Link Tests** | ✅ 16/16 Passed (SHA-256 verified) |"
             echo "| **Native NDK Libraries (\`arm64-v8a\`, \`x86_64\`)** | ✅ 0 undefined C++ symbols |"
             echo "| **Android Unit Tests** | ✅ Passed |"
-            echo ""
-            echo "## What's Changed (Latest Release Notes)"
-            echo ""
-            awk '/^## \[/{if(found) exit; found=1} found{print}' CHANGELOG.md
-            echo ""
-            echo "## Recent Commits"
-            echo ""
-            git log -n 8 --pretty=format:"- \`%h\` %s (%an)"
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: RustyZip-v${{ steps.pkg.outputs.version }}-apk
+          name: rustyzip-android-release
           path: dist/${{ steps.pkg.outputs.apk_name }}
           retention-days: 30
 
-      - name: Extract Release Notes for Tag Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          awk '/^## \[/{if(found) exit; found=1; next} found{print}' CHANGELOG.md > dist/RELEASE_NOTES.md
-          if [ ! -s dist/RELEASE_NOTES.md ]; then
-            echo "RustyZip ${{ github.ref_name }} release." > dist/RELEASE_NOTES.md
-          fi
+  build-windows:
+    name: Windows — Build RustyZip Desktop (Tauri v2 NSIS)
+    runs-on: windows-latest
 
-      - name: Publish GitHub Release (on tag push v*)
-        if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build & cargo registry
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Install Frontend Dependencies & Build UI
+        working-directory: desktop
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Windows Installer (Tauri v2 NSIS)
+        working-directory: desktop
+        run: npx tauri build --bundles nsis
+
+      - name: Prepare Windows Installer Artifact
+        id: winpkg
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $ver = (Get-Content desktop/src-tauri/tauri.conf.json | ConvertFrom-Json).version
+          $nsis = Get-ChildItem -Path "desktop/src-tauri/target/release/bundle/nsis" -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $nsis) { throw "NSIS installer not found!" }
+          $outName = "RustyZip-v${ver}-windows-setup.exe"
+          Copy-Item $nsis.FullName "dist/$outName"
+          $sizeMb = [math]::Round((Get-Item "dist/$outName").Length / 1MB, 2)
+          "version=$ver" >> $env:GITHUB_OUTPUT
+          "exe_name=$outName" >> $env:GITHUB_OUTPUT
+          "exe_size=${sizeMb} MB" >> $env:GITHUB_OUTPUT
+          Write-Host "Prepared dist/$outName (${sizeMb} MB)"
+
+      - name: Write Windows Build Summary
+        shell: pwsh
+        run: |
+          @(
+            "# RustyZip v${{ steps.winpkg.outputs.version }} — Windows Desktop Summary"
+            ""
+            "| Check | Status |"
+            "| --- | --- |"
+            "| **Installer Artifact** | ``${{ steps.winpkg.outputs.exe_name }}`` (${{ steps.winpkg.outputs.exe_size }}) |"
+            "| **Frontend TypeScript + Vite Build** | ✅ Passed |"
+            "| **Tauri v2 + Rust Core NSIS Bundle** | ✅ Built |"
+          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Upload Windows Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustyzip-windows-release
+          path: dist/${{ steps.winpkg.outputs.exe_name }}
+          retention-days: 30
+
+  publish-release:
+    name: Publish GitHub Release (Android + Windows)
+    needs: [ build-android, build-windows ]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download Android & Windows Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Extract Release Notes from CHANGELOG.md
+        run: |
+          awk '/^## \[/{if(found) exit; found=1; next} found{print}' CHANGELOG.md > release-assets/RELEASE_NOTES.md
+          if [ ! -s release-assets/RELEASE_NOTES.md ]; then
+            echo "RustyZip ${{ github.ref_name }} release (Android APK + Windows Setup)." > release-assets/RELEASE_NOTES.md
+          fi
+          ls -lh release-assets/
+
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           name: RustyZip ${{ github.ref_name }}
-          body_path: dist/RELEASE_NOTES.md
-          files: dist/${{ steps.pkg.outputs.apk_name }}
+          body_path: release-assets/RELEASE_NOTES.md
+          files: |
+            release-assets/*.apk
+            release-assets/*.exe

@@ -1,0 +1,531 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use base64::Engine as _;
+use rpr_core::archive::{self, CANCELLED_ERR_MARKER};
+use rpr_core::models::CompressionMode;
+use rpr_core::recovery;
+use tauri::ipc::Channel;
+use tauri::State;
+
+use crate::models::{
+    CompressProRequest, CompressProResult, ExtractProResult, ListArchiveResult, ProgressPayload,
+    ReadEntryTextResult, RepairArchiveResult, TestArchiveResult,
+};
+use crate::state::AppState;
+
+fn make_progress_cb<'a>(
+    channel: &'a Channel<ProgressPayload>,
+    cancel_flag: &'a Arc<std::sync::atomic::AtomicBool>,
+    phase: &'a str,
+    last_emit: &'a mut Instant,
+) -> impl FnMut(u64, u64, &str) -> bool + 'a {
+    move |cur: u64, tot: u64, name: &str| {
+        if cancel_flag.load(Ordering::Relaxed) {
+            return false;
+        }
+        let is_final = tot > 0 && cur >= tot;
+        if is_final || last_emit.elapsed() >= Duration::from_millis(65) {
+            *last_emit = Instant::now();
+            let _ = channel.send(ProgressPayload {
+                current: cur,
+                total: tot,
+                message: name.to_string(),
+                phase: phase.to_string(),
+            });
+        }
+        true
+    }
+}
+
+#[tauri::command]
+pub async fn compress_pro_cmd(
+    request: CompressProRequest,
+    state: State<'_, AppState>,
+    on_progress: Channel<ProgressPayload>,
+) -> Result<CompressProResult, String> {
+    state.cancel_flag.store(false, Ordering::SeqCst);
+    let cancel = Arc::clone(&state.cancel_flag);
+    let out_str_for_recent = request.output_path.clone();
+
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let inputs: Vec<PathBuf> = request.input_paths.into_iter().map(PathBuf::from).collect();
+        let mode = CompressionMode::from(request.mode);
+        let mut last_emit = Instant::now() - Duration::from_millis(200);
+        let mut cb = make_progress_cb(&on_progress, &cancel, "compress", &mut last_emit);
+
+        archive::compress_pro(
+            &inputs,
+            Path::new(&request.output_path),
+            &request.format,
+            mode,
+            request.password.as_deref(),
+            request.split_size_bytes,
+            request.recovery_percent,
+            request.auto_verify,
+            Some(&mut cb),
+        )
+    })
+    .await
+    .map_err(|e| format!("Compression task failed: {}", e))?;
+
+    match res {
+        Ok(outcome) => {
+            let out_p = outcome.output_path.to_string_lossy().into_owned();
+            state.add_recent_archive(&out_p);
+            Ok(CompressProResult {
+                ok: true,
+                cancelled: false,
+                output_path: Some(out_p),
+                file_count: Some(outcome.file_count),
+                output_size: Some(outcome.output_size),
+                split_count: Some(outcome.split_count),
+                recovery_path: outcome
+                    .recovery_path
+                    .map(|p| p.to_string_lossy().into_owned()),
+                recovery_embedded: outcome.recovery_embedded,
+                dedup_saved_bytes: outcome.dedup_saved_bytes,
+                verified: outcome.verified,
+                error: None,
+            })
+        }
+        Err(e) => {
+            let _ = out_str_for_recent;
+            let msg = e.to_string();
+            let cancelled = msg.contains(CANCELLED_ERR_MARKER);
+            Ok(CompressProResult {
+                ok: false,
+                cancelled,
+                output_path: None,
+                file_count: None,
+                output_size: None,
+                split_count: None,
+                recovery_path: None,
+                recovery_embedded: None,
+                dedup_saved_bytes: None,
+                verified: false,
+                error: Some(if cancelled {
+                    "Operation cancelled by user".to_string()
+                } else {
+                    msg
+                }),
+            })
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn list_archive_cmd(
+    path: String,
+    password: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<ListArchiveResult, String> {
+    let path_for_recent = path.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        archive::list_archive(Path::new(&path), password.as_deref())
+    })
+    .await
+    .map_err(|e| format!("List archive task failed: {}", e))?;
+
+    match res {
+        Ok((info, entries)) => {
+            state.add_recent_archive(&path_for_recent);
+            Ok(ListArchiveResult {
+                ok: true,
+                info: Some(info),
+                entries,
+                error: None,
+            })
+        }
+        Err(e) => Ok(ListArchiveResult {
+            ok: false,
+            info: None,
+            entries: Vec::new(),
+            error: Some(e.to_string()),
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn extract_all_cmd(
+    path: String,
+    dest_dir: String,
+    password: Option<String>,
+    auto_heal: bool,
+    overwrite: bool,
+    state: State<'_, AppState>,
+    on_progress: Channel<ProgressPayload>,
+) -> Result<ExtractProResult, String> {
+    state.cancel_flag.store(false, Ordering::SeqCst);
+    let cancel = Arc::clone(&state.cancel_flag);
+    let path_for_recent = path.clone();
+    let dest_for_resp = dest_dir.clone();
+
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let mut last_emit = Instant::now() - Duration::from_millis(200);
+        let mut cb = make_progress_cb(&on_progress, &cancel, "extract", &mut last_emit);
+
+        archive::extract_all_pro(
+            Path::new(&path),
+            Path::new(&dest_dir),
+            password.as_deref(),
+            auto_heal,
+            overwrite,
+            Some(&mut cb),
+        )
+    })
+    .await
+    .map_err(|e| format!("Extraction task failed: {}", e))?;
+
+    match res {
+        Ok(outcome) => {
+            state.add_recent_archive(&path_for_recent);
+            Ok(ExtractProResult {
+                ok: true,
+                cancelled: false,
+                extracted_count: Some(outcome.extracted_count),
+                extracted_path: Some(dest_for_resp),
+                healed: outcome.healed,
+                heal_message: outcome.heal_message,
+                error: None,
+            })
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            let cancelled = msg.contains(CANCELLED_ERR_MARKER);
+            Ok(ExtractProResult {
+                ok: false,
+                cancelled,
+                extracted_count: None,
+                extracted_path: None,
+                healed: false,
+                heal_message: None,
+                error: Some(if cancelled {
+                    "Operation cancelled by user".to_string()
+                } else {
+                    msg
+                }),
+            })
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn extract_single_cmd(
+    path: String,
+    entry_path: String,
+    dest_dir: String,
+    password: Option<String>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        archive::extract_single_entry(
+            Path::new(&path),
+            &entry_path,
+            Path::new(&dest_dir),
+            password.as_deref(),
+        )
+        .map(|p| p.to_string_lossy().into_owned())
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Extract entry task failed: {}", e))?
+}
+
+#[tauri::command]
+pub async fn read_entry_text_cmd(
+    path: String,
+    entry_path: String,
+    password: Option<String>,
+    max_bytes: Option<usize>,
+) -> Result<ReadEntryTextResult, String> {
+    let limit = max_bytes.unwrap_or(512 * 1024);
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        archive::read_entry_text(Path::new(&path), &entry_path, password.as_deref(), limit)
+    })
+    .await
+    .map_err(|e| format!("Read text task failed: {}", e))?;
+
+    match res {
+        Ok((text, truncated)) => Ok(ReadEntryTextResult {
+            ok: true,
+            text: Some(text),
+            truncated,
+            error: None,
+        }),
+        Err(e) => Ok(ReadEntryTextResult {
+            ok: false,
+            text: None,
+            truncated: false,
+            error: Some(e.to_string()),
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn read_entry_preview_image_cmd(
+    path: String,
+    entry_path: String,
+    password: Option<String>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp_dir = std::env::temp_dir().join(format!("rzy_img_{}_{}", std::process::id(), stamp));
+        let extracted = archive::extract_single_entry(
+            Path::new(&path),
+            &entry_path,
+            &tmp_dir,
+            password.as_deref(),
+        )
+        .map_err(|e| {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            e.to_string()
+        })?;
+
+        let meta = fs::metadata(&extracted).map_err(|e| {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            e.to_string()
+        })?;
+        if meta.len() > 15 * 1024 * 1024 {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            return Err("Image preview exceeds 15 MB limit".to_string());
+        }
+
+        let bytes = fs::read(&extracted).map_err(|e| {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            e.to_string()
+        })?;
+        let _ = fs::remove_dir_all(&tmp_dir);
+
+        let ext = Path::new(&entry_path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let mime = match ext.as_str() {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "webp" => "image/webp",
+            "gif" => "image/gif",
+            "bmp" => "image/bmp",
+            "svg" => "image/svg+xml",
+            "ico" => "image/x-icon",
+            _ => "application/octet-stream",
+        };
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        Ok(format!("data:{};base64,{}", mime, encoded))
+    })
+    .await
+    .map_err(|e| format!("Image preview task failed: {}", e))?
+}
+
+#[tauri::command]
+pub async fn modify_zip_cmd(
+    path: String,
+    add_paths: Vec<String>,
+    delete_entries: Vec<String>,
+    rename_map: HashMap<String, String>,
+    password: Option<String>,
+) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let adds: Vec<PathBuf> = add_paths.into_iter().map(PathBuf::from).collect();
+        archive::modify_zip(
+            Path::new(&path),
+            &adds,
+            &delete_entries,
+            &rename_map,
+            password.as_deref(),
+        )
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Modify ZIP task failed: {}", e))?
+}
+
+#[tauri::command]
+pub async fn test_archive_cmd(
+    path: String,
+    password: Option<String>,
+) -> Result<TestArchiveResult, String> {
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        archive::test_archive(Path::new(&path), password.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Test archive task failed: {}", e))?;
+
+    match res {
+        Ok(checked) => Ok(TestArchiveResult {
+            ok: true,
+            valid: true,
+            checked_files: checked,
+            error: None,
+        }),
+        Err(e) => Ok(TestArchiveResult {
+            ok: false,
+            valid: false,
+            checked_files: 0,
+            error: Some(e.to_string()),
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn repair_archive_cmd(path: String) -> Result<RepairArchiveResult, String> {
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        archive::repair_archive(Path::new(&path))
+    })
+    .await
+    .map_err(|e| format!("Repair archive task failed: {}", e))?;
+
+    match res {
+        Ok(stats) => Ok(RepairArchiveResult {
+            ok: true,
+            repaired_shards: stats.repaired_shards,
+            total_stripes: stats.total_stripes,
+            error: None,
+        }),
+        Err(e) => Ok(RepairArchiveResult {
+            ok: false,
+            repaired_shards: 0,
+            total_stripes: 0,
+            error: Some(e.to_string()),
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn generate_recovery_cmd(
+    path: String,
+    recovery_percent: i32,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        recovery::generate_recovery_record(Path::new(&path), recovery_percent)
+            .map(|opt| opt.map(|p| p.to_string_lossy().into_owned()))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Generate recovery task failed: {}", e))?
+}
+
+#[tauri::command]
+pub async fn convert_to_rzx_cmd(
+    source_path: String,
+    output_path: String,
+    mode: i32,
+    password: Option<String>,
+    recovery_percent: i32,
+    state: State<'_, AppState>,
+    on_progress: Channel<ProgressPayload>,
+) -> Result<CompressProResult, String> {
+    state.cancel_flag.store(false, Ordering::SeqCst);
+    let cancel = Arc::clone(&state.cancel_flag);
+
+    let res = tauri::async_runtime::spawn_blocking(move || -> Result<archive::CompressProOutcome, String> {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp_dir = std::env::temp_dir().join(format!("rzy_conv_{}_{}", std::process::id(), stamp));
+        fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
+
+        let mut last_emit = Instant::now() - Duration::from_millis(200);
+        let extract_res = {
+            let mut cb = make_progress_cb(&on_progress, &cancel, "extract", &mut last_emit);
+            archive::extract_all_pro(
+                Path::new(&source_path),
+                &tmp_dir,
+                password.as_deref(),
+                true,
+                true,
+                Some(&mut cb),
+            )
+        };
+        if let Err(e) = extract_res {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            return Err(e.to_string());
+        }
+
+        let mut top_inputs = Vec::new();
+        for item in fs::read_dir(&tmp_dir).map_err(|e| e.to_string())? {
+            if let Ok(entry) = item {
+                top_inputs.push(entry.path());
+            }
+        }
+        if top_inputs.is_empty() {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            return Err("Source archive has no extractable items".to_string());
+        }
+
+        let mut last_emit2 = Instant::now() - Duration::from_millis(200);
+        let comp_res = {
+            let mut cb2 = make_progress_cb(&on_progress, &cancel, "compress", &mut last_emit2);
+            archive::compress_pro(
+                &top_inputs,
+                Path::new(&output_path),
+                "rzx",
+                CompressionMode::from(mode),
+                password.as_deref(),
+                0,
+                recovery_percent,
+                true,
+                Some(&mut cb2),
+            )
+        };
+        let _ = fs::remove_dir_all(&tmp_dir);
+        comp_res.map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("Convert to .rzx task failed: {}", e))?;
+
+    match res {
+        Ok(outcome) => {
+            let out_p = outcome.output_path.to_string_lossy().into_owned();
+            state.add_recent_archive(&out_p);
+            Ok(CompressProResult {
+                ok: true,
+                cancelled: false,
+                output_path: Some(out_p),
+                file_count: Some(outcome.file_count),
+                output_size: Some(outcome.output_size),
+                split_count: Some(outcome.split_count),
+                recovery_path: None,
+                recovery_embedded: outcome.recovery_embedded,
+                dedup_saved_bytes: outcome.dedup_saved_bytes,
+                verified: outcome.verified,
+                error: None,
+            })
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            let cancelled = msg.contains(CANCELLED_ERR_MARKER);
+            Ok(CompressProResult {
+                ok: false,
+                cancelled,
+                output_path: None,
+                file_count: None,
+                output_size: None,
+                split_count: None,
+                recovery_path: None,
+                recovery_embedded: None,
+                dedup_saved_bytes: None,
+                verified: false,
+                error: Some(if cancelled {
+                    "Operation cancelled by user".to_string()
+                } else {
+                    msg
+                }),
+            })
+        }
+    }
+}
+
+#[tauri::command]
+pub fn cancel_active_job_cmd(state: State<'_, AppState>) {
+    state.cancel_flag.store(true, Ordering::SeqCst);
+}

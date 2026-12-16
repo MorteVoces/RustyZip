@@ -368,8 +368,13 @@ fun HomeTab(
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                val isRzx = item.extLabel == "RZX"
                                 Surface(
-                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    color = if (isRzx) {
+                                        MaterialTheme.colorScheme.tertiaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.secondaryContainer
+                                    },
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.size(42.dp)
                                 ) {
@@ -378,7 +383,11 @@ fun HomeTab(
                                             text = item.extLabel,
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            color = if (isRzx) {
+                                                MaterialTheme.colorScheme.onTertiaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSecondaryContainer
+                                            },
                                             maxLines = 1
                                         )
                                     }

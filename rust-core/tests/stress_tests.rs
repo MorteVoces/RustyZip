@@ -2,15 +2,25 @@ use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use rpr_core::archive::{
     compress_files, compress_pro, extract_all, extract_all_pro, extract_single_entry,
-    hash_file_fast, list_archive, modify_zip, read_entry_text, test_archive, CANCELLED_ERR_MARKER,
+    hash_file_fast, list_archive, modify_zip, read_entry_text, repair_archive, test_archive,
+    CANCELLED_ERR_MARKER,
 };
 use rpr_core::format::ArchiveFormat;
+use rpr_core::link::{
+    get_local_lan_ips, list_remote_archives, pair_with_peer, peek_remote_archive, ping_peer,
+    pull_remote_entry, resolve_best_route, send_files_to_peer, LinkConfig, LinkEvent, LinkServer,
+};
 use rpr_core::media_opt::optimize_and_strip_media;
 use rpr_core::models::CompressionMode;
+use rpr_core::rzx::{
+    create_rzx, extract_rzx_all, extract_rzx_single, list_rzx, read_rzx_entry_text, test_rzx,
+};
 use rpr_core::search::search_in_archives;
 use rpr_core::shred::shred_paths;
 use sha2::{Digest, Sha256};
@@ -1126,5 +1136,633 @@ fn scenario_13_secure_file_shredder() {
     println!(
         "[Scenario 13 Secure Shredder] shredded={} files + nested dirs in {}ms | partial error count OK",
         shredded, shred_ms
+    );
+}
+
+#[test]
+fn scenario_14_rzx_fastcdc_dedup_and_benchmark() {
+    let ws = TempWorkspace::new("rzx_dedup_bench");
+    let src = ws.path().join("repo_versions");
+    let empty_dir = src.join("empty_folder");
+    fs::create_dir_all(&empty_dir).unwrap();
+
+    // Create deterministic 2 MB incompressible binary + two slightly edited copies (simulates VM/APK/model versions)
+    let bin_v1 = src.join("v1_model.bin");
+    let bin_v2 = src.join("v2_model.bin");
+    let bin_v3 = src.join("sub/v3_model.bin");
+    write_incompressible_file(&bin_v1, 2 * 1024 * 1024, 2026);
+    let mut v2_bytes = fs::read(&bin_v1).unwrap();
+    // Edit 256 bytes near 1 MB mark (FastCDC localizes change to ~1 chunk)
+    for b in &mut v2_bytes[1024 * 1024..1024 * 1024 + 256] {
+        *b ^= 0xA5;
+    }
+    fs::write(&bin_v2, &v2_bytes).unwrap();
+
+    fs::create_dir_all(bin_v3.parent().unwrap()).unwrap();
+    let mut v3_bytes = v2_bytes.clone();
+    // Prepend 4 KB header + tweak tail
+    let mut v3_full = vec![0x5Au8; 4096];
+    v3_full.append(&mut v3_bytes);
+    fs::write(&bin_v3, &v3_full).unwrap();
+
+    // Repeated & slightly edited compressible documents + empty file
+    let doc_v1 = src.join("doc_v1.json");
+    let doc_v2 = src.join("doc_v2.json");
+    let empty_f = src.join("empty.txt");
+    write_compressible_file(&doc_v1, 512 * 1024);
+    let mut doc2_bytes = fs::read(&doc_v1).unwrap();
+    let mid_doc = doc2_bytes.len() / 2;
+    doc2_bytes[mid_doc..mid_doc + 16].copy_from_slice(b"EDITED_REVISION!");
+    fs::write(&doc_v2, &doc2_bytes).unwrap();
+    fs::write(&empty_f, b"").unwrap();
+
+    let raw_total: u64 = [&bin_v1, &bin_v2, &bin_v3, &doc_v1, &doc_v2, &empty_f]
+        .iter()
+        .map(|p| fs::metadata(p).unwrap().len())
+        .sum();
+
+    let h_v1 = sha256_file(&bin_v1);
+    let h_v2 = sha256_file(&bin_v2);
+    let h_v3 = sha256_file(&bin_v3);
+    let h_d1 = sha256_file(&doc_v1);
+    let h_d2 = sha256_file(&doc_v2);
+    let h_empty = sha256_file(&empty_f);
+
+    // 14a. Compress to .rzx, .zip, and .7z
+    let rzx_path = ws.path().join("dedup_bench.rzx");
+    let zip_path = ws.path().join("dedup_bench.zip");
+    let sz_path = ws.path().join("dedup_bench.7z");
+
+    let t_rzx = Instant::now();
+    let rzx_outcome = compress_pro(
+        &[src.clone()],
+        &rzx_path,
+        "rzx",
+        CompressionMode::Balanced,
+        None,
+        0,
+        0,
+        true,
+        None,
+    )
+    .expect("compress rzx");
+    let rzx_ms = t_rzx.elapsed().as_millis();
+
+    let t_zip = Instant::now();
+    let (_, zip_size) = compress_files(
+        &[src.clone()],
+        &zip_path,
+        "zip",
+        CompressionMode::Balanced,
+        None,
+        None,
+    )
+    .expect("compress zip");
+    let zip_ms = t_zip.elapsed().as_millis();
+
+    let t_7z = Instant::now();
+    let (_, sz_size) = compress_files(
+        &[src],
+        &sz_path,
+        "7z",
+        CompressionMode::Balanced,
+        None,
+        None,
+    )
+    .expect("compress 7z");
+    let sz_ms = t_7z.elapsed().as_millis();
+
+    assert!(rzx_outcome.verified);
+    assert!(rzx_outcome.recovery_path.is_none());
+    assert_eq!(rzx_outcome.file_count, 6);
+    let saved = rzx_outcome
+        .dedup_saved_bytes
+        .expect("dedupSavedBytes present for rzx");
+    assert!(
+        saved > 2 * 1024 * 1024,
+        "Expected > 2 MB dedup savings across versions, got {}",
+        saved
+    );
+    assert!(
+        rzx_outcome.output_size < zip_size / 2,
+        "Expected .rzx ({} B) to be < 50% of .zip ({} B)",
+        rzx_outcome.output_size,
+        zip_size
+    );
+
+    // Magic-byte format detection even without .rzx extension
+    let magic_copy = ws.path().join("magic_only_archive");
+    fs::copy(&rzx_path, &magic_copy).unwrap();
+    assert_eq!(ArchiveFormat::detect(&rzx_path), Some(ArchiveFormat::Rzx));
+    assert_eq!(ArchiveFormat::detect(&magic_copy), Some(ArchiveFormat::Rzx));
+
+    // 14b. Fast listing via list_rzx & list_archive
+    let t_list = Instant::now();
+    let rzx_entries = list_rzx(&rzx_path, None).expect("list_rzx");
+    let list_ms = t_list.elapsed().as_millis();
+    assert_eq!(rzx_entries.iter().filter(|e| !e.is_dir).count(), 6);
+    assert!(rzx_entries.iter().any(|e| e.is_dir && e.path.ends_with("empty_folder")));
+
+    let (info, _) = list_archive(&rzx_path, None).expect("list_archive rzx");
+    assert_eq!(info.format, "RZX");
+    assert_eq!(info.file_count, 6);
+
+    // 14c. Random-access single-file extraction & text preview
+    let single_dir = ws.path().join("single_rzx");
+    let single_v2 = extract_rzx_single(&rzx_path, "repo_versions/v2_model.bin", &single_dir, None)
+        .expect("extract_rzx_single");
+    assert_eq!(sha256_file(&single_v2), h_v2);
+
+    let preview = read_rzx_entry_text(&rzx_path, "repo_versions/doc_v2.json", None, 128)
+        .expect("read_rzx_entry_text");
+    assert_eq!(preview.len(), 128);
+    assert!(preview.starts_with("{\"app\":\"RustyZip\""));
+
+    let (search_hits, scanned) = search_in_archives(&[rzx_path.clone()], "v3_model", 50);
+    assert_eq!(scanned, 1);
+    assert_eq!(search_hits.len(), 1);
+    assert_eq!(search_hits[0].entry_path, "repo_versions/sub/v3_model.bin");
+
+    // 14d. Full extraction with 100% SHA-256 verification
+    let out_dir = ws.path().join("out_rzx");
+    let t_ext = Instant::now();
+    let ext = extract_rzx_all(&rzx_path, &out_dir, None, false, true, None, None)
+        .expect("extract_rzx_all");
+    let ext_ms = t_ext.elapsed().as_millis();
+    assert_eq!(ext.extracted_count, 6);
+    assert!(!ext.healed);
+    assert!(out_dir.join("repo_versions/empty_folder").is_dir());
+
+    assert_eq!(sha256_file(&out_dir.join("repo_versions/v1_model.bin")), h_v1);
+    assert_eq!(sha256_file(&out_dir.join("repo_versions/v2_model.bin")), h_v2);
+    assert_eq!(sha256_file(&out_dir.join("repo_versions/sub/v3_model.bin")), h_v3);
+    assert_eq!(sha256_file(&out_dir.join("repo_versions/doc_v1.json")), h_d1);
+    assert_eq!(sha256_file(&out_dir.join("repo_versions/doc_v2.json")), h_d2);
+    assert_eq!(sha256_file(&out_dir.join("repo_versions/empty.txt")), h_empty);
+
+    println!(
+        "[Scenario 14 RZX Dedup Benchmark] raw={} KB | .rzx={} KB ({}ms, dedup_saved={} KB) vs .zip={} KB ({}ms) vs .7z={} KB ({}ms) | list={}ms | extract={}ms | SHA-256 100% OK",
+        raw_total / 1024,
+        rzx_outcome.output_size / 1024,
+        rzx_ms,
+        saved / 1024,
+        zip_size / 1024,
+        zip_ms,
+        sz_size / 1024,
+        sz_ms,
+        list_ms,
+        ext_ms
+    );
+}
+
+#[test]
+fn scenario_15_rzx_aead_zero_metadata_leak_and_self_healing() {
+    let ws = TempWorkspace::new("rzx_aead_heal");
+    let src = ws.path().join("vault_rzx");
+    let secret_txt = src.join("top_secret_launch_codes.txt");
+    let secret_json = src.join("confidential_roadmap_2026.json");
+    let secret_bin = src.join("private_key_backup.bin");
+
+    write_compressible_file(&secret_txt, 128 * 1024);
+    write_compressible_file(&secret_json, 256 * 1024);
+    write_incompressible_file(&secret_bin, 1024 * 1024, 9911); // 1 MB
+
+    let h_txt = sha256_file(&secret_txt);
+    let h_json = sha256_file(&secret_json);
+    let h_bin = sha256_file(&secret_bin);
+
+    let pw = "UltraSecretRzx!2026";
+    let rzx_path = ws.path().join("encrypted_healed.rzx");
+
+    // 15a. Cancel flag test: must abort cleanly and delete .rprtmp
+    let cancel_path = ws.path().join("cancelled.rzx");
+    let cancel_flag = AtomicBool::new(true);
+    let cancel_res = create_rzx(
+        &[src.clone()],
+        &cancel_path,
+        CompressionMode::Balanced,
+        Some(pw),
+        10,
+        None,
+        Some(&cancel_flag),
+    );
+    assert!(cancel_res
+        .unwrap_err()
+        .to_string()
+        .contains(CANCELLED_ERR_MARKER));
+    assert!(!cancel_path.exists());
+    assert!(!ws.path().join("cancelled.rzx.rprtmp").exists());
+
+    // 15b. Compress with Argon2id + XChaCha20Poly1305 + 10% embedded Reed-Solomon
+    let outcome = compress_pro(
+        &[src],
+        &rzx_path,
+        "rzx",
+        CompressionMode::Balanced,
+        Some(pw),
+        0,
+        10,
+        true,
+        None,
+    )
+    .expect("compress encrypted rzx with recovery");
+    assert!(outcome.verified);
+    assert!(outcome.recovery_path.is_none());
+    assert_eq!(outcome.recovery_embedded, Some(true));
+    assert_eq!(outcome.file_count, 3);
+
+    // 15c. Zero-Metadata-Leak verification: no plaintext filename or folder name in raw bytes
+    let raw_bytes = fs::read(&rzx_path).unwrap();
+    assert!(raw_bytes.starts_with(b"RZX\0"));
+    assert!(raw_bytes.ends_with(b"RZXE"));
+    for leak in [
+        b"top_secret_launch_codes".as_slice(),
+        b"confidential_roadmap_2026".as_slice(),
+        b"private_key_backup".as_slice(),
+        b"vault_rzx".as_slice(),
+        b"RustyZip".as_slice(),
+    ] {
+        assert!(
+            !contains_subslice(&raw_bytes, leak),
+            "Metadata/plaintext leak detected for {:?}",
+            String::from_utf8_lossy(leak)
+        );
+    }
+
+    // 15d. Missing/wrong password rejected with standard password error & skipped in search
+    let err_none = list_rzx(&rzx_path, None)
+        .expect_err("list without password must fail")
+        .to_string();
+    assert!(
+        err_none.to_lowercase().contains("password"),
+        "Expected password prompt trigger error, got: {}",
+        err_none
+    );
+
+    let err_wrong = list_rzx(&rzx_path, Some("wrong_password"))
+        .expect_err("list with wrong password must fail")
+        .to_string();
+    assert!(
+        err_wrong.to_lowercase().contains("password")
+            || err_wrong.to_lowercase().contains("dekripsi"),
+        "Expected password/decrypt error, got: {}",
+        err_wrong
+    );
+
+    let (enc_hits, enc_scanned) = search_in_archives(&[rzx_path.clone()], "top_secret", 50);
+    assert_eq!(enc_scanned, 0);
+    assert!(enc_hits.is_empty());
+
+    // Wrong password with auto_heal=true must NOT report healed and must fail with password error
+    let out_wrong = ws.path().join("out_wrong");
+    assert!(extract_rzx_all(&rzx_path, &out_wrong, Some("wrong_password"), true, true, None, None).is_err());
+
+    // Correct password lists all 3 encrypted entries cleanly
+    let entries_ok = list_rzx(&rzx_path, Some(pw)).expect("list with right password");
+    assert_eq!(entries_ok.iter().filter(|e| !e.is_dir).count(), 3);
+    assert!(entries_ok.iter().all(|e| e.encrypted));
+
+    // 15e. Deliberately corrupt 8 KB inside the solid block payload!
+    {
+        let mut f = OpenOptions::new().read(true).write(true).open(&rzx_path).unwrap();
+        let corrupt_offset = 64 + 9 + 128; // inside Solid Block 0 payload
+        let mut garbage = vec![0u8; 8 * 1024];
+        for (i, b) in garbage.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(131).wrapping_add(0x3C);
+        }
+        f.seek(SeekFrom::Start(corrupt_offset)).unwrap();
+        f.write_all(&garbage).unwrap();
+        f.sync_all().unwrap();
+    }
+
+    assert!(test_rzx(&rzx_path, Some(pw)).is_err(), "Corrupted solid block must fail test_rzx");
+    let no_heal_dir = ws.path().join("out_no_heal");
+    assert!(
+        extract_rzx_all(&rzx_path, &no_heal_dir, Some(pw), false, true, None, None).is_err(),
+        "auto_heal=false must fail on damaged solid block"
+    );
+
+    // 15f. Run extract_rzx_all with auto_heal=true and correct password -> self-heals in-place & restores 100% SHA-256!
+    let healed_dir = ws.path().join("out_healed");
+    let t_heal = Instant::now();
+    let healed_res = extract_rzx_all(&rzx_path, &healed_dir, Some(pw), true, true, None, None)
+        .expect("auto_heal=true must repair and extract");
+    let heal_ms = t_heal.elapsed().as_millis();
+
+    assert!(healed_res.healed);
+    assert_eq!(healed_res.extracted_count, 3);
+    assert_eq!(sha256_file(&healed_dir.join("vault_rzx/top_secret_launch_codes.txt")), h_txt);
+    assert_eq!(sha256_file(&healed_dir.join("vault_rzx/confidential_roadmap_2026.json")), h_json);
+    assert_eq!(sha256_file(&healed_dir.join("vault_rzx/private_key_backup.bin")), h_bin);
+    assert_eq!(test_rzx(&rzx_path, Some(pw)).unwrap(), 3);
+
+    // 15g. Corrupt the 64-byte header AND RZXE tail magic -> verify repair_archive backwards RZXR scan heals both!
+    {
+        let mut f = OpenOptions::new().read(true).write(true).open(&rzx_path).unwrap();
+        f.seek(SeekFrom::Start(0)).unwrap();
+        f.write_all(&[0xFFu8; 64]).unwrap();
+        let flen = f.metadata().unwrap().len();
+        f.seek(SeekFrom::Start(flen - 4)).unwrap();
+        f.write_all(b"DEAD").unwrap();
+        f.sync_all().unwrap();
+    }
+    let rep = repair_archive(&rzx_path).expect("repair_archive fallback backwards RZXR scan");
+    assert!(rep.repaired_shards > 0);
+    assert_eq!(test_archive(&rzx_path, Some(pw)).unwrap(), 3);
+
+    println!(
+        "[Scenario 15 RZX AEAD + Zero-Leak + Self-Heal] size={} KB | 8KB payload + header/tail healed in {}ms | SHA-256 100% OK",
+        outcome.output_size / 1024,
+        heal_ms
+    );
+}
+
+#[test]
+fn scenario_16_encrypted_pc_phone_link_protocol_and_security() {
+    let ws = TempWorkspace::new("link_protocol");
+    let shared_dir = ws.path().join("shared_archives");
+    let save_dir = ws.path().join("received_files");
+    let client_files = ws.path().join("client_files");
+    let outside_dir = ws.path().join("outside_secret");
+    let pull_dest = ws.path().join("pulled_from_pc");
+
+    fs::create_dir_all(&shared_dir).unwrap();
+    fs::create_dir_all(&save_dir).unwrap();
+    fs::create_dir_all(&client_files).unwrap();
+    fs::create_dir_all(&outside_dir).unwrap();
+    fs::create_dir_all(&pull_dest).unwrap();
+
+    // Prepare a shared .rzx archive on the server side + an outside .rzx archive that MUST NOT be accessible
+    let shared_src = ws.path().join("shared_src");
+    let shared_doc = shared_src.join("notes/project_plan.txt");
+    let shared_bin = shared_src.join("assets/firmware.bin");
+    write_compressible_file(&shared_doc, 128 * 1024);
+    write_incompressible_file(&shared_bin, 512 * 1024, 2027);
+    let h_shared_doc = sha256_file(&shared_doc);
+    let h_shared_bin = sha256_file(&shared_bin);
+
+    let shared_rzx = shared_dir.join("pc_backup.rzx");
+    create_rzx(
+        &[shared_src],
+        &shared_rzx,
+        CompressionMode::FastSmart,
+        None,
+        0,
+        None,
+        None,
+    )
+    .expect("create shared rzx");
+
+    let outside_src = ws.path().join("outside_src/private.txt");
+    write_compressible_file(&outside_src, 16 * 1024);
+    let outside_rzx = outside_dir.join("private_outside.rzx");
+    create_rzx(
+        &[outside_src],
+        &outside_rzx,
+        CompressionMode::Balanced,
+        None,
+        0,
+        None,
+        None,
+    )
+    .expect("create outside rzx");
+
+    // 16a. Start real LinkServer on loopback with ephemeral port 0
+    let events: Arc<Mutex<Vec<LinkEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let events_cb = Arc::clone(&events);
+    let config = LinkConfig {
+        device_name: "TestPC-Desktop".to_string(),
+        save_dir: save_dir.to_string_lossy().to_string(),
+        shared_archive_dirs: vec![shared_dir.to_string_lossy().to_string()],
+        auto_accept: true,
+        auto_pack_rzx: true,
+        allow_lan: true,
+        allow_usb: true,
+        allow_p2p: false,
+        pin: "482913".to_string(),
+        secret_hex: String::new(), // auto-generate 32-byte secret
+    };
+
+    let server = LinkServer::start(
+        config,
+        0,
+        Some(Arc::new(move |ev| {
+            events_cb.lock().unwrap().push(ev);
+        })),
+    )
+    .expect("start LinkServer");
+
+    let port = server.local_port();
+    assert!(port > 0);
+    let info = server.pairing_info();
+    assert_eq!(info.version, 1);
+    assert_eq!(info.pin, "482913");
+    assert_eq!(info.secret_hex.len(), 64);
+    assert_eq!(info.usb_addr, format!("127.0.0.1:{}", port));
+
+    let _lan_ips = get_local_lan_ips();
+    let addr = format!("127.0.0.1:{}", port);
+
+    // Resolve route prefers USB over unreachable LAN IP
+    let best = resolve_best_route(
+        &["192.0.2.254:47821".to_string()],
+        Some(&addr),
+        true,
+        true,
+    )
+    .expect("resolve_best_route should find loopback usb");
+    assert_eq!(best.0, addr);
+    assert_eq!(best.1, "usb");
+
+    // 16b. Wrong PIN fails, valid PIN succeeds (and wrong secret fails)
+    assert!(
+        pair_with_peer(&addr, "000000", &info.secret_hex, "phone-1", "Pixel Test").is_err(),
+        "Wrong PIN must be rejected"
+    );
+    let wrong_secret = "00".repeat(32);
+    assert!(
+        pair_with_peer(&addr, "482913", &wrong_secret, "phone-1", "Pixel Test").is_err(),
+        "Wrong secret_hex must fail AEAD authentication"
+    );
+
+    let paired_peer = pair_with_peer(&addr, "482913", &info.secret_hex, "phone-1", "Pixel Test")
+        .expect("valid PIN pairing must succeed");
+    assert_eq!(paired_peer.device_id, info.device_id);
+    assert_eq!(paired_peer.device_name, "TestPC-Desktop");
+
+    // Verify Ping
+    let ping = ping_peer(&addr, &info.secret_hex).expect("ping_peer");
+    assert_eq!(ping["ok"], serde_json::json!(true));
+    assert_eq!(ping["deviceName"], serde_json::json!("TestPC-Desktop"));
+    assert_eq!(ping["sharedArchiveCount"], serde_json::json!(1));
+
+    // 16c. Send single file AND verify collision avoidance + 100% SHA-256
+    let single_file = client_files.join("camera_shot.bin");
+    write_incompressible_file(&single_file, 320 * 1024, 5150);
+    let h_single = sha256_file(&single_file);
+
+    let single_progress_hits = std::sync::atomic::AtomicUsize::new(0);
+    let progress_cb = |_cur: u64, _tot: u64, _name: &str| {
+        single_progress_hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    };
+
+    let t_send = Instant::now();
+    let tx_single = send_files_to_peer(
+        &addr,
+        &info.secret_hex,
+        "Pixel Test",
+        &[single_file.to_string_lossy().to_string()],
+        false,
+        "usb",
+        Some(&progress_cb),
+        None,
+    )
+    .expect("send single file");
+    assert_eq!(tx_single.len(), 1);
+    assert_eq!(tx_single[0].status, "completed");
+    assert!(single_progress_hits.load(std::sync::atomic::Ordering::Relaxed) >= 1);
+
+    let recv_single = save_dir.join("camera_shot.bin");
+    assert!(recv_single.exists());
+    assert_eq!(sha256_file(&recv_single), h_single);
+
+    // Send same file again -> collision avoidance creates "camera_shot (1).bin"
+    let _ = send_files_to_peer(
+        &addr,
+        &info.secret_hex,
+        "Pixel Test",
+        &[single_file.to_string_lossy().to_string()],
+        false,
+        "usb",
+        None,
+        None,
+    )
+    .expect("send duplicate filename");
+    let recv_dup = save_dir.join("camera_shot (1).bin");
+    assert!(recv_dup.exists(), "Duplicate filename should use (1) suffix");
+    assert_eq!(sha256_file(&recv_dup), h_single);
+
+    // 16d. Multi-file send with auto_pack_rzx = true -> verify received .rzx unpacks 100% SHA-256
+    let multi_a = client_files.join("notes.txt");
+    let multi_b = client_files.join("clip.mp4");
+    write_compressible_file(&multi_a, 96 * 1024);
+    write_incompressible_file(&multi_b, 256 * 1024, 8080);
+    let h_multi_a = sha256_file(&multi_a);
+    let h_multi_b = sha256_file(&multi_b);
+
+    let tx_multi = send_files_to_peer(
+        &addr,
+        &info.secret_hex,
+        "Pixel Test",
+        &[
+            multi_a.to_string_lossy().to_string(),
+            multi_b.to_string_lossy().to_string(),
+        ],
+        true,
+        "lan",
+        None,
+        None,
+    )
+    .expect("send multi-file auto-packed rzx");
+    let send_ms = t_send.elapsed().as_millis();
+
+    assert_eq!(tx_multi.len(), 1);
+    assert!(tx_multi[0].file_name.ends_with(".rzx"));
+    let received_rzx_path = PathBuf::from(tx_multi[0].saved_path.as_ref().expect("saved path"));
+    assert!(received_rzx_path.exists());
+
+    let unpacked_multi_dir = ws.path().join("unpacked_multi");
+    extract_rzx_all(&received_rzx_path, &unpacked_multi_dir, None, false, true, None, None)
+        .expect("extract received auto-packed rzx");
+    assert_eq!(sha256_file(&unpacked_multi_dir.join("notes.txt")), h_multi_a);
+    assert_eq!(sha256_file(&unpacked_multi_dir.join("clip.mp4")), h_multi_b);
+
+    // 16e. list_remote_archives, peek_remote_archive, and pull_remote_entry
+    let remote_archives = list_remote_archives(&addr, &info.secret_hex).expect("list_remote_archives");
+    assert_eq!(remote_archives.len(), 1);
+    assert_eq!(remote_archives[0].name, "pc_backup.rzx");
+    assert_eq!(remote_archives[0].format, "RZX");
+
+    let entries = peek_remote_archive(&addr, &info.secret_hex, &remote_archives[0].path, None)
+        .expect("peek_remote_archive");
+    assert_eq!(entries.iter().filter(|e| !e.is_dir).count(), 2);
+    assert!(entries.iter().any(|e| e.path == "shared_src/assets/firmware.bin"));
+    assert!(entries.iter().any(|e| e.path == "shared_src/notes/project_plan.txt"));
+
+    let pulled_bin = pull_remote_entry(
+        &addr,
+        &info.secret_hex,
+        &remote_archives[0].path,
+        "shared_src/assets/firmware.bin",
+        &pull_dest.to_string_lossy(),
+        None,
+    )
+    .expect("pull_remote_entry firmware.bin");
+    assert_eq!(sha256_file(Path::new(&pulled_bin)), h_shared_bin);
+
+    let pulled_doc = pull_remote_entry(
+        &addr,
+        &info.secret_hex,
+        &remote_archives[0].path,
+        "shared_src/notes/project_plan.txt",
+        &pull_dest.to_string_lossy(),
+        None,
+    )
+    .expect("pull_remote_entry project_plan.txt");
+    assert_eq!(sha256_file(Path::new(&pulled_doc)), h_shared_doc);
+
+    // 16f. Path security: peek & pull outside shared_archive_dirs MUST be rejected!
+    assert!(
+        peek_remote_archive(&addr, &info.secret_hex, &outside_rzx.to_string_lossy(), None).is_err(),
+        "peek_remote_archive outside shared_archive_dirs MUST be rejected"
+    );
+    let traversal_path = shared_dir
+        .join("..")
+        .join("outside_secret")
+        .join("private_outside.rzx");
+    assert!(
+        peek_remote_archive(&addr, &info.secret_hex, &traversal_path.to_string_lossy(), None).is_err(),
+        "peek_remote_archive with .. path traversal MUST be rejected"
+    );
+    assert!(
+        pull_remote_entry(
+            &addr,
+            &info.secret_hex,
+            &outside_rzx.to_string_lossy(),
+            "outside_src/private.txt",
+            &pull_dest.to_string_lossy(),
+            None,
+        )
+        .is_err(),
+        "pull_remote_entry outside shared_archive_dirs MUST be rejected"
+    );
+
+    // Verify LinkServer status snapshot & LinkEvent::TransferCompleted
+    let snap = server.status();
+    assert!(snap.running);
+    assert_eq!(snap.trusted_peers.len(), 1);
+    assert!(snap.transfers.iter().filter(|t| t.status == "completed").count() >= 3);
+
+    {
+        let evs = events.lock().unwrap();
+        let completed_cnt = evs
+            .iter()
+            .filter(|e| matches!(e, LinkEvent::TransferCompleted(_)))
+            .count();
+        assert!(completed_cnt >= 3, "Expected LinkEvent::TransferCompleted events");
+    }
+
+    // 16g. Stop server cleanly
+    server.stop();
+    let snap_after = server.status();
+    assert!(!snap_after.running);
+    assert!(
+        ping_peer(&addr, &info.secret_hex).is_err(),
+        "Stopped server must reject new connections"
+    );
+
+    println!(
+        "[Scenario 16 Link Protocol] port={} | single+dup+autoRZX+peek+pull SHA-256 100% OK | path security & clean stop OK ({}ms)",
+        port, send_ms
     );
 }

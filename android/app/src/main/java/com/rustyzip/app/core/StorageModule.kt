@@ -76,7 +76,7 @@ object StorageModule {
     private val skippedDirs = setOf("Android/data", "Android/obb", ".thumbnails")
 
     private val archiveSqlExtensions = listOf(
-        ".rar", ".zip", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".zst",
+        ".rzx", ".rar", ".zip", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".zst",
         ".iso", ".apk", ".xapk", ".apks", ".cbz", ".cbr", ".001", ".r00"
     )
 

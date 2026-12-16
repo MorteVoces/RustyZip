@@ -65,6 +65,7 @@
                 <data android:scheme="file" />
                 <data android:host="*" />
                 <data android:pathPattern=".*\\.zip" />
+                <data android:pathPattern=".*\\.rzx" />
                 <data android:pathPattern=".*\\.rar" />
                 <data android:pathPattern=".*\\.7z" />
                 <data android:pathPattern=".*\\.tar" />
@@ -81,6 +82,25 @@
             android:excludeFromRecents="true"
             android:exported="true"
             android:label="@string/quick_zip_label"
+            android:theme="@style/Theme.RustyZip.Translucent">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
+        <!-- Share Sheet Receiver: 1-Tap Send to PC -->
+        <activity
+            android:name=".SendToPcActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/send_to_pc_label"
             android:theme="@style/Theme.RustyZip.Translucent">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

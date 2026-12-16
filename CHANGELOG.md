@@ -2,6 +2,26 @@
 
 All notable changes to **RustyZip** are documented in this file.
 
+## [2.0.0] - 2026-12-16
+
+### Added
+- **Exclusive `.rzx` v1 Archive Format (RustyZip Exclusive):**
+  - **Streaming FastCDC + BLAKE3 Deduplication (`16 KB / 64 KB / 256 KB`):** Eliminates duplicate content across files and versions before compression (up to 2.79× smaller and 3.37×–36× faster than `.zip`/`.7z` on versioned folders) with zero OOM streaming.
+  - **4 MB Solid Blocks + `< 50 ms` Random Access:** Compact Footer Index allows instant listing, in-app preview, and single-entry extraction without decompressing the entire archive.
+  - **Zero-Metadata-Leak Authenticated Encryption:** `Argon2id` (32 MiB, `t=3`, `p=2`, 16B CSPRNG salt) + in-place **`XChaCha20-Poly1305`** (192-bit `XNonce` + per-block AAD) encrypts both solid blocks and the entire file index so filenames, paths, and sizes remain invisible without the password.
+  - **Single-File Embedded Striped Reed-Solomon Self-Healing (`RZXR`):** Built-in corruption recovery inside the `.rzx` file itself (no external `.rprrec` sidecar needed).
+  - Full `.rzx` support in Rust Core, Android Compress/Multi-Zip sheets (with deduplication savings badge), Archives tab, and `ACTION_VIEW` file associations.
+- **RustyZip Desktop for Windows (Tauri v2 + Rust Core):**
+  - Lightweight native Windows app sharing the exact same `rust-core` engine with a **3-panel minimalist modern dark UI** and **Rusty Copper** accent (6-tab sidebar, visual Drive `C:/D:/F:` capacity bars, contextual right action inspector).
+  - **Drag & Drop Everywhere:** Drop files to compress/extract, drop onto Phone Link cards or the persistent **Mini Phone Pill** in the sidebar to send straight to your phone.
+  - **1-Click Windows Explorer Right-Click Integration (HKCU, zero UAC):** *"Compress with RustyZip"*, *"Extract with RustyZip"*, and *"Send to Phone (RustyZip)"*.
+  - Full **Toolkit** for Windows: Auto-Heal & Repair, Global Archive Search, BLAKE3 Duplicate Finder, Secure Shredder, and Convert to `.rzx`.
+- **Direct Encrypted PC ↔ Phone Link (Zero Paid Cloud):**
+  - End-to-end **`XChaCha20-Poly1305`** encrypted direct transfer protocol (`rust-core/src/link.rs`) shared by Windows and Android with QR Code + 6-digit PIN pairing, automatic Wi-Fi LAN discovery (`UDP 47822`), USB Direct (`127.0.0.1:47821`), and Smart Auto-Route.
+  - **Android `Computer` (`Komputer`) Tab:** Dedicated 4th bottom tab for PC pairing, 1-tap Send to PC, **Remote Peek** (browse PC archives & pull 1 single file without downloading the whole archive), incremental `.rzx` folder backup, live transfer queue, and easy route/Auto-Pack `.rzx` toggles.
+  - **Android Share Sheet `"Send to PC"` / `"Kirim ke PC"`:** Share files or photos from Gallery, WhatsApp, or File Manager directly to your paired Windows PC in 1 tap.
+- **Dual-Platform Release CI/CD:** GitHub Actions now builds and publishes both **Android Signed Release APK** (`RustyZip-v2.0.0.apk`) and **Windows NSIS Installer** (`RustyZip-v2.0.0-windows-setup.exe`) together on every `v*` tag release.
+
 ## [1.2.0] - 2026-12-16
 
 ### Added

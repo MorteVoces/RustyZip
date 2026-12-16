@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Unarchive
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -100,6 +101,7 @@ fun ArchivesTab(
     onZipFromGallery: () -> Unit,
     onMoveSelected: (List<File>) -> Unit,
     onShareSelected: (List<File>) -> Unit,
+    onSendToPc: (List<File>) -> Unit = {},
     onExtractArchives: (List<File>) -> Unit,
     onRenameArchive: (File) -> Unit,
     onDetailsArchive: (File) -> Unit,
@@ -467,6 +469,21 @@ fun ArchivesTab(
                     )
                     AssistChip(
                         onClick = {
+                            val chosen = filtered.filter { it.file.absolutePath in selectedPaths }.map { it.file }
+                            if (chosen.isNotEmpty()) onSendToPc(chosen)
+                            selectedPaths = emptySet()
+                        },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Rounded.Computer,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        label = { Text(stringResource(R.string.action_send_to_pc)) }
+                    )
+                    AssistChip(
+                        onClick = {
                             selectedPaths = filtered.map { it.file.absolutePath }.toSet()
                         },
                         leadingIcon = {
@@ -695,6 +712,7 @@ fun ArchivesTab(
                                         onOpen = { onOpenArchive(file) },
                                         onExtract = { onExtractArchives(listOf(file)) },
                                         onShare = { onShareSelected(listOf(file)) },
+                                        onSendToPc = { onSendToPc(listOf(file)) },
                                         onMove = { onMoveSelected(listOf(file)) },
                                         onRename = { onRenameArchive(file) },
                                         onDetails = { onDetailsArchive(file) },
@@ -737,6 +755,7 @@ fun ArchivesTab(
                                     onOpen = { onOpenArchive(file) },
                                     onExtract = { onExtractArchives(listOf(file)) },
                                     onShare = { onShareSelected(listOf(file)) },
+                                    onSendToPc = { onSendToPc(listOf(file)) },
                                     onMove = { onMoveSelected(listOf(file)) },
                                     onRename = { onRenameArchive(file) },
                                     onDetails = { onDetailsArchive(file) },
@@ -841,6 +860,7 @@ private fun ArchiveRowCard(
     onOpen: () -> Unit,
     onExtract: () -> Unit,
     onShare: () -> Unit,
+    onSendToPc: () -> Unit = {},
     onMove: () -> Unit,
     onRename: () -> Unit,
     onDetails: () -> Unit,
@@ -866,8 +886,13 @@ private fun ArchiveRowCard(
                 .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val isRzx = item.extLabel == "RZX"
             Surface(
-                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer,
+                color = when {
+                    selected -> MaterialTheme.colorScheme.primary
+                    isRzx -> MaterialTheme.colorScheme.tertiaryContainer
+                    else -> MaterialTheme.colorScheme.secondaryContainer
+                },
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.size(44.dp)
             ) {
@@ -883,7 +908,11 @@ private fun ArchiveRowCard(
                             text = item.extLabel,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            color = if (isRzx) {
+                                MaterialTheme.colorScheme.onTertiaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            },
                             maxLines = 1
                         )
                     }
@@ -968,6 +997,14 @@ private fun ArchiveRowCard(
                             onClick = {
                                 menuExpanded = false
                                 onShare()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_send_to_pc)) },
+                            leadingIcon = { Icon(Icons.Rounded.Computer, null) },
+                            onClick = {
+                                menuExpanded = false
+                                onSendToPc()
                             }
                         )
                         DropdownMenuItem(

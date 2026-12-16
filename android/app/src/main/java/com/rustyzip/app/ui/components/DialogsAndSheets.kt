@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -1021,6 +1022,24 @@ fun JobResultSummaryDialog(
                         )
                     }
                 }
+                if (result.dedupSavedBytes > 0L) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.result_dedup_saved,
+                                Formatters.formatSize(result.dedupSavedBytes)
+                            ),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
                 if (onShare != null) {
                     OutlinedButton(
                         onClick = onShare,
@@ -1177,7 +1196,8 @@ fun CompressSheetContent(
                 "zip" to "ZIP",
                 "7z" to "7Z",
                 "tar.gz" to "TAR.GZ",
-                "tar.zst" to "TAR.ZST"
+                "tar.zst" to "TAR.ZST",
+                "rzx" to "RZX"
             ).forEach { (fmt, label) ->
                 FilterChip(
                     selected = selectedFormat == fmt,
@@ -1192,6 +1212,14 @@ fun CompressSheetContent(
                     label = { Text(label) }
                 )
             }
+        }
+        if (selectedFormat == "rzx") {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = stringResource(R.string.compress_rzx_hint),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
         }
 
         Spacer(Modifier.height(12.dp))
@@ -1266,13 +1294,20 @@ fun CompressSheetContent(
                     }
                 }
 
-                // 2. Password AES-256 + Save to Vault
-                if (selectedFormat == "zip" || selectedFormat == "7z") {
+                // 2. Password AES-256 / XChaCha20 + Save to Vault
+                if (selectedFormat == "zip" || selectedFormat == "7z" || selectedFormat == "rzx") {
                     Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
                         value = password,
                         onValueChange = { password = it },
-                        label = { Text("Password AES-256 (Opsional)") },
+                        label = {
+                            Text(
+                                stringResource(
+                                    if (selectedFormat == "rzx") R.string.compress_password_xchacha_optional
+                                    else R.string.compress_password_aes_optional
+                                )
+                            )
+                        },
                         leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
@@ -2291,7 +2326,8 @@ fun BatchCompressConfirmSheet(
                     "zip" to "ZIP",
                     "7z" to "7Z",
                     "tar.gz" to "TAR.GZ",
-                    "tar.zst" to "TAR.ZST"
+                    "tar.zst" to "TAR.ZST",
+                    "rzx" to "RZX"
                 ).forEach { (fmt, label) ->
                     FilterChip(
                         selected = selectedFormat == fmt,
@@ -2306,6 +2342,14 @@ fun BatchCompressConfirmSheet(
                         label = { Text(label) }
                     )
                 }
+            }
+            if (selectedFormat == "rzx") {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = stringResource(R.string.compress_rzx_hint),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
             }
 
             Spacer(Modifier.height(12.dp))
@@ -2378,12 +2422,19 @@ fun BatchCompressConfirmSheet(
                         }
                     }
 
-                    if (selectedFormat == "zip" || selectedFormat == "7z") {
+                    if (selectedFormat == "zip" || selectedFormat == "7z" || selectedFormat == "rzx") {
                         Spacer(Modifier.height(10.dp))
                         OutlinedTextField(
                             value = password,
                             onValueChange = { password = it },
-                            label = { Text("Password AES-256 (Opsional)") },
+                            label = {
+                                Text(
+                                    stringResource(
+                                        if (selectedFormat == "rzx") R.string.compress_password_xchacha_optional
+                                        else R.string.compress_password_aes_optional
+                                    )
+                                )
+                            },
                             leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
                             visualTransformation = PasswordVisualTransformation(),
                             singleLine = true,

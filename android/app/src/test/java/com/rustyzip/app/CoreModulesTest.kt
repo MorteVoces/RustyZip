@@ -14,6 +14,10 @@ import com.rustyzip.app.core.CompressionMode
 import com.rustyzip.app.core.DefaultArchiveJobRunner
 import com.rustyzip.app.core.FakeArchiveEngine
 import com.rustyzip.app.core.Formatters
+import com.rustyzip.app.core.LinkRouteMode
+import com.rustyzip.app.core.PairedPc
+import com.rustyzip.app.core.PcLinkManager
+import com.rustyzip.app.core.PcLinkSettings
 import com.rustyzip.app.core.SortBy
 import com.rustyzip.app.core.StorageModule
 import com.rustyzip.app.core.VaultCodec
@@ -601,5 +605,179 @@ class CoreModulesTest {
         assertTrue(batchPhoto.absolutePath in fake.optimizedInputs)
         assertFalse(batchPhoto.exists())
         assertTrue(batchPhoto.absolutePath in fake.shreddedPaths)
+    }
+
+    @Test
+    fun archiveFormat_detectsRzxAndStorageModuleScansRzx() = runTest {
+        assertEquals(ArchiveFormat.RZX, ArchiveFormat.detect("backup.rzx"))
+        assertEquals(ArchiveFormat.RZX, ArchiveFormat.detect("PROJECT_VAULT.RZX"))
+        assertEquals("rzx", ArchiveFormat.RZX.id)
+        assertEquals("RZX", ArchiveFormat.extensionLabel("backup.rzx"))
+        assertTrue(ArchiveFormat.RZX.supportsCompression)
+        assertTrue(ArchiveFormat.isArchiveFile("backup.rzx"))
+        assertEquals("backup", ArchiveFormat.stripArchiveExtension("backup.rzx"))
+
+        val root = tempFolder.newFolder("rzx_storage")
+        val docs = File(root, "Documents").apply { mkdirs() }
+        val rzxFile = File(docs, "photos.rzx").apply { writeText("RZX1") }
+        val scanned = StorageModule.scanAllArchives(root)
+        assertEquals(listOf(rzxFile), scanned)
+    }
+
+    @Test
+    fun rzxCompressResult_andJobRunner_propagatesDedupSavedBytes() = runTest {
+        // Default dedupSavedBytes is 0L for backward compatibility
+        assertEquals(0L, CompressResult(ok = true).dedupSavedBytes)
+        assertEquals(262_144L, CompressResult(ok = true, dedupSavedBytes = 262_144L).dedupSavedBytes)
+
+        val fake = FakeArchiveEngine().apply {
+            simulatedDedupSavedBytes = 524_288L
+        }
+        val runner = DefaultArchiveJobRunner(fake)
+
+        val srcDir = tempFolder.newFolder("rzx_src")
+        val destDir = tempFolder.newFolder("rzx_dest")
+        val f1 = File(srcDir, "a.bin").apply { writeBytes(ByteArray(1024) { 7 }) }
+        val f2 = File(srcDir, "b.bin").apply { writeBytes(ByteArray(1024) { 7 }) }
+
+        // Single RZX compress propagates dedupSavedBytes into ArchiveJobState.Completed
+        val rzxOut = File(destDir, "dedup_pack.rzx")
+        val rzxRes = runner.runCompressPro(
+            context = null,
+            title = "Kompres RZX",
+            inputPaths = listOf(f1.absolutePath, f2.absolutePath),
+            outputPath = rzxOut.absolutePath,
+            format = "rzx",
+            mode = CompressionMode.BALANCED,
+            password = "xchacha-secret",
+            recoveryPercent = 5,
+            autoVerify = true
+        )
+        assertTrue(rzxRes.ok)
+        assertEquals(524_288L, rzxRes.dedupSavedBytes)
+        val completedSingle = runner.state.value as ArchiveJobState.Completed
+        assertEquals(524_288L, completedSingle.dedupSavedBytes)
+
+        // Non-RZX format keeps dedupSavedBytes = 0L
+        val zipOut = File(destDir, "plain.zip")
+        val zipRes = runner.runCompressPro(
+            context = null,
+            title = "Kompres ZIP",
+            inputPaths = listOf(f1.absolutePath),
+            outputPath = zipOut.absolutePath,
+            format = "zip",
+            mode = CompressionMode.FAST_SMART
+        )
+        assertTrue(zipRes.ok)
+        assertEquals(0L, zipRes.dedupSavedBytes)
+        val completedZip = runner.state.value as ArchiveJobState.Completed
+        assertEquals(0L, completedZip.dedupSavedBytes)
+
+        // Batch RZX compress sums dedupSavedBytes across all packs
+        val batchRes = runner.runBatchCompressPro(
+            context = null,
+            packs = listOf(
+                BatchCompressPack("PackOne", listOf(f1.absolutePath)),
+                BatchCompressPack("PackTwo", listOf(f2.absolutePath))
+            ),
+            destDir = destDir,
+            format = "rzx",
+            mode = CompressionMode.BALANCED
+        )
+        assertEquals(2, batchRes.succeededCount)
+        assertEquals(1_048_576L, batchRes.totalDedupSavedBytes)
+        assertEquals("PackOne.rzx", batchRes.createdFiles[0].name)
+        assertEquals("PackTwo.rzx", batchRes.createdFiles[1].name)
+        val completedBatch = runner.state.value as ArchiveJobState.Completed
+        assertEquals(1_048_576L, completedBatch.dedupSavedBytes)
+    }
+
+    @Test
+    fun pcLinkManager_parsePairingQrJson_parsesValidAndRejectsInvalid() {
+        val validJson = """
+            {
+              "version": 1,
+              "deviceId": "win-pc-01",
+              "deviceName": "Workstation \"Pro\"",
+              "lanAddrs": ["192.168.1.42:47821", "10.0.0.5:47821"],
+              "usbAddr": "127.0.0.1:47821",
+              "port": 47821,
+              "pin": "482910",
+              "secretHex": "0123456789abcdef0123456789abcdef",
+              "p2pEnabled": true
+            }
+        """.trimIndent()
+
+        val parsed = PcLinkManager.parsePairingQrJson(validJson)
+        assertTrue(parsed != null)
+        assertEquals(1, parsed!!.version)
+        assertEquals("win-pc-01", parsed.deviceId)
+        assertEquals("Workstation \"Pro\"", parsed.deviceName)
+        assertEquals(listOf("192.168.1.42:47821", "10.0.0.5:47821"), parsed.lanAddrs)
+        assertEquals("127.0.0.1:47821", parsed.usbAddr)
+        assertEquals(47821, parsed.port)
+        assertEquals("482910", parsed.pin)
+        assertEquals("0123456789abcdef0123456789abcdef", parsed.secretHex)
+        assertTrue(parsed.p2pEnabled)
+
+        // Invalid / incomplete payloads return null
+        assertNull(PcLinkManager.parsePairingQrJson(""))
+        assertNull(PcLinkManager.parsePairingQrJson("not json"))
+        assertNull(PcLinkManager.parsePairingQrJson("""{"deviceId":"pc1","port":47821}"""))
+        assertNull(PcLinkManager.parsePairingQrJson("""{"deviceId":"pc1","pin":"123456","port":99999}"""))
+    }
+
+    @Test
+    fun pcLinkSettings_defaultsAndLinkRouteModeSelection() {
+        val defaults = PcLinkSettings()
+        assertEquals(LinkRouteMode.AUTO, defaults.routeMode)
+        assertTrue(defaults.allowLan)
+        assertTrue(defaults.allowUsb)
+        assertFalse(defaults.allowP2p)
+        assertTrue(defaults.autoPackRzx)
+        assertTrue(defaults.autoAcceptFromPc)
+        assertFalse(defaults.receiveServerEnabled)
+        assertTrue(defaults.autoBackupDirs.isEmpty())
+
+        assertEquals(LinkRouteMode.AUTO, LinkRouteMode.fromId("auto"))
+        assertEquals(LinkRouteMode.WIFI_LAN, LinkRouteMode.fromId("lan"))
+        assertEquals(LinkRouteMode.USB, LinkRouteMode.fromId("USB"))
+        assertEquals(LinkRouteMode.REMOTE_P2P, LinkRouteMode.fromId("p2p"))
+        assertEquals(LinkRouteMode.AUTO, LinkRouteMode.fromId("unknown"))
+        assertEquals(LinkRouteMode.AUTO, LinkRouteMode.fromId(null))
+
+        val pc = PairedPc(
+            deviceId = "win-1",
+            deviceName = "My Windows PC",
+            lastAddr = "192.168.1.20:47821",
+            usbAddr = "127.0.0.1:47821",
+            lastRoute = "lan",
+            secretHex = "aabbcc"
+        )
+
+        assertEquals(
+            "192.168.1.20:47821" to "lan",
+            PcLinkManager.resolveTargetAddress(pc, defaults)
+        )
+        assertEquals(
+            "127.0.0.1:47821" to "usb",
+            PcLinkManager.resolveTargetAddress(pc, defaults.copy(routeMode = LinkRouteMode.USB))
+        )
+        assertEquals(
+            "192.168.1.20:47821" to "p2p",
+            PcLinkManager.resolveTargetAddress(pc, defaults.copy(routeMode = LinkRouteMode.REMOTE_P2P))
+        )
+        // AUTO falls back to USB when LAN is disabled
+        assertEquals(
+            "127.0.0.1:47821" to "usb",
+            PcLinkManager.resolveTargetAddress(pc, defaults.copy(allowLan = false, allowUsb = true))
+        )
+
+        // Pairing QR route resolution
+        val qr = PcLinkManager.parsePairingQrJson(
+            """{"deviceId":"win-1","deviceName":"PC","lanAddrs":["192.168.1.99"],"usbAddr":"127.0.0.1:47821","port":47821,"pin":"111222","secretHex":"ff"}"""
+        )!!
+        assertEquals("192.168.1.99:47821" to "lan", PcLinkManager.resolvePairingAddress(qr, LinkRouteMode.AUTO))
+        assertEquals("127.0.0.1:47821" to "usb", PcLinkManager.resolvePairingAddress(qr, LinkRouteMode.USB))
     }
 }

@@ -78,6 +78,10 @@ pub struct CompressProResponse {
     pub split_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recovery_path: Option<String>,
+    #[serde(rename = "recoveryEmbedded", skip_serializing_if = "Option::is_none")]
+    pub recovery_embedded: Option<bool>,
+    #[serde(rename = "dedupSavedBytes", skip_serializing_if = "Option::is_none")]
+    pub dedup_saved_bytes: Option<u64>,
     pub verified: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,

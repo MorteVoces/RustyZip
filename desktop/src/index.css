@@ -1,0 +1,65 @@
+@import "tailwindcss";
+
+:root {
+  --bg-app: #151619;
+  --bg-panel: #1B1D22;
+  --bg-card: #1E2026;
+  --bg-card-hover: #242730;
+  --border-subtle: #2A2D36;
+  --accent: #E07A5F;
+  --accent-hover: #EB8B72;
+  --accent-soft: rgba(224, 122, 95, 0.14);
+}
+
+[data-accent="amber"] {
+  --accent: #E59A45;
+  --accent-hover: #F0AA59;
+  --accent-soft: rgba(229, 154, 69, 0.14);
+}
+
+[data-accent="teal"] {
+  --accent: #38BDF8;
+  --accent-hover: #5CCBFB;
+  --accent-soft: rgba(56, 189, 248, 0.14);
+}
+
+[data-accent="emerald"] {
+  --accent: #34D399;
+  --accent-hover: #52E0AC;
+  --accent-soft: rgba(52, 211, 153, 0.14);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-app);
+  color: #f1f3f5;
+  font-family: "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom sleek dark scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #2e323d;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #404656;
+}

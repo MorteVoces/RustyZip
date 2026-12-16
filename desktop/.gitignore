@@ -1,0 +1,15 @@
+# Dependencies
+node_modules/
+
+# Vite production build
+dist/
+dist-ssr/
+
+# Tauri / Rust build artifacts
+src-tauri/target/
+src-tauri/gen/
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db

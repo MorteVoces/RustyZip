@@ -1,0 +1,123 @@
+pub mod commands;
+pub mod context_menu;
+pub mod models;
+pub mod state;
+
+use rpr_core::format::ArchiveFormat;
+use std::path::Path;
+use tauri::{Manager, RunEvent};
+
+use crate::commands::{
+    archive_commands, fs_commands, link_commands, system_commands, toolkit_commands,
+};
+use crate::models::StartupAction;
+use crate::state::AppState;
+
+fn parse_startup_args() -> Option<StartupAction> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        return None;
+    }
+
+    let mut action: Option<&str> = None;
+    let mut paths = Vec::new();
+
+    for arg in args {
+        match arg.as_str() {
+            "--compress" => action = Some("compress"),
+            "--extract" => action = Some("extract"),
+            "--send-to-phone" => action = Some("send_to_phone"),
+            "--inspect" => action = Some("inspect"),
+            other if !other.starts_with('-') => paths.push(other.to_string()),
+            _ => {}
+        }
+    }
+
+    if paths.is_empty() {
+        return None;
+    }
+
+    let resolved_action = match action {
+        Some(a) => a.to_string(),
+        None => {
+            if paths.len() == 1 && ArchiveFormat::detect(Path::new(&paths[0])).is_some() {
+                "inspect".to_string()
+            } else {
+                "compress".to_string()
+            }
+        }
+    };
+
+    Some(StartupAction {
+        action: resolved_action,
+        paths,
+    })
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let startup_action = parse_startup_args();
+
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .setup(move |app| {
+            let state = AppState::init(app.handle().clone(), startup_action);
+            let auto_start = state.settings.lock().unwrap().auto_start_link;
+            if auto_start {
+                let _ = state.start_link_server_internal(None);
+            }
+            app.manage(state);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            fs_commands::list_drives,
+            fs_commands::list_directory,
+            fs_commands::open_in_explorer_cmd,
+            fs_commands::scan_folder_archives_cmd,
+            archive_commands::compress_pro_cmd,
+            archive_commands::list_archive_cmd,
+            archive_commands::extract_all_cmd,
+            archive_commands::extract_single_cmd,
+            archive_commands::read_entry_text_cmd,
+            archive_commands::read_entry_preview_image_cmd,
+            archive_commands::modify_zip_cmd,
+            archive_commands::test_archive_cmd,
+            archive_commands::repair_archive_cmd,
+            archive_commands::generate_recovery_cmd,
+            archive_commands::convert_to_rzx_cmd,
+            archive_commands::cancel_active_job_cmd,
+            toolkit_commands::search_archives_cmd,
+            toolkit_commands::find_duplicates_cmd,
+            toolkit_commands::shred_paths_cmd,
+            link_commands::get_link_status_cmd,
+            link_commands::start_link_server_cmd,
+            link_commands::stop_link_server_cmd,
+            link_commands::update_link_config_cmd,
+            link_commands::regenerate_link_credentials_cmd,
+            link_commands::discover_phones_cmd,
+            link_commands::pair_phone_cmd,
+            link_commands::ping_phone_cmd,
+            link_commands::send_files_to_phone_cmd,
+            link_commands::list_remote_archives_cmd,
+            link_commands::peek_remote_archive_cmd,
+            link_commands::pull_remote_entry_cmd,
+            link_commands::forget_trusted_peer_cmd,
+            system_commands::get_context_menu_status_cmd,
+            system_commands::set_context_menu_enabled_cmd,
+            system_commands::get_startup_action_cmd,
+            system_commands::get_desktop_settings_cmd,
+            system_commands::save_desktop_settings_cmd,
+            system_commands::get_default_paths_cmd,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building RustyZip Desktop");
+
+    app.run(|app_handle, event| {
+        if let RunEvent::Exit = event {
+            if let Some(state) = app_handle.try_state::<AppState>() {
+                let _ = state.stop_link_server_internal();
+            }
+        }
+    });
+}

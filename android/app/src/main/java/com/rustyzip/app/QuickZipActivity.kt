@@ -41,6 +41,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -120,6 +121,7 @@ class QuickZipActivity : FragmentActivity() {
 
         var completedArchive by remember { mutableStateOf<File?>(null) }
         var completedSize by remember { mutableStateOf(0L) }
+        var completedDedupSavedBytes by remember { mutableStateOf(0L) }
         var errorMessage by remember { mutableStateOf<String?>(null) }
 
         LaunchedEffect(uris) {
@@ -223,6 +225,18 @@ class QuickZipActivity : FragmentActivity() {
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
                             )
+                            if (completedDedupSavedBytes > 0L) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = stringResource(
+                                        R.string.result_dedup_saved,
+                                        Formatters.formatSize(completedDedupSavedBytes)
+                                    ),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
                             Spacer(Modifier.height(20.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -325,6 +339,7 @@ class QuickZipActivity : FragmentActivity() {
                                         res.ok -> {
                                             completedArchive = res.outputPath?.let { File(it) } ?: outFile
                                             completedSize = res.outputSize
+                                            completedDedupSavedBytes = res.dedupSavedBytes
                                         }
                                         res.cancelled -> {
                                             Toast.makeText(

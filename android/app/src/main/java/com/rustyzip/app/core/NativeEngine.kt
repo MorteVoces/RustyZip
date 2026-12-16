@@ -62,7 +62,8 @@ data class CompressResult(
     val error: String? = null,
     val splitCount: Int = 1,
     val recoveryPath: String? = null,
-    val verified: Boolean = false
+    val verified: Boolean = false,
+    val dedupSavedBytes: Long = 0L
 )
 
 data class TestResult(
@@ -208,6 +209,29 @@ object NativeEngine {
         optimizePng: Boolean
     ): String
 
+    private external fun nativeLinkDiscover(timeoutMs: Long): String
+    private external fun nativeLinkPair(requestJson: String): String
+    private external fun nativeLinkPing(addr: String, secretHex: String): String
+    private external fun nativeLinkSendFiles(requestJson: String, listener: ProgressCallback?): String
+    private external fun nativeLinkListRemoteArchives(addr: String, secretHex: String): String
+    private external fun nativeLinkPeekRemoteArchive(
+        addr: String,
+        secretHex: String,
+        archivePath: String,
+        password: String?
+    ): String
+    private external fun nativeLinkPullRemoteEntry(
+        addr: String,
+        secretHex: String,
+        archivePath: String,
+        entryPath: String,
+        destDir: String,
+        password: String?
+    ): String
+    private external fun nativeLinkStartServer(configJson: String): String
+    private external fun nativeLinkStopServer(): String
+    private external fun nativeLinkServerStatus(): String
+
     suspend fun listArchive(archivePath: String, password: String? = null): ListResult =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -338,7 +362,8 @@ object NativeEngine {
                 outputPath = obj.optString("outputPath", "").ifEmpty { null },
                 fileCount = obj.optInt("fileCount", 0),
                 outputSize = obj.optLong("outputSize", 0L),
-                error = obj.optString("error", "").ifEmpty { null }
+                error = obj.optString("error", "").ifEmpty { null },
+                dedupSavedBytes = obj.optLong("dedupSavedBytes", 0L)
             )
         }.getOrElse {
             CompressResult(ok = false, error = it.message ?: "Gagal mengompres file")
@@ -404,7 +429,8 @@ object NativeEngine {
                 error = obj.optString("error", "").ifEmpty { null },
                 splitCount = obj.optInt("splitCount", 1),
                 recoveryPath = obj.optString("recoveryPath", "").ifEmpty { null },
-                verified = obj.optBoolean("verified", false)
+                verified = obj.optBoolean("verified", false),
+                dedupSavedBytes = obj.optLong("dedupSavedBytes", 0L)
             )
         }.getOrElse {
             CompressResult(ok = false, error = it.message ?: "Gagal mengompres file")
@@ -605,6 +631,368 @@ object NativeEngine {
             )
         }.getOrElse {
             MediaOptResult(ok = false, error = it.message ?: "Gagal mengoptimasi media")
+        }
+    }
+
+    // ---- RustyZip Link (PC Link Engine) ----
+
+    suspend fun linkDiscover(timeoutMs: Long = 1500L): List<DiscoveredPc> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val raw = nativeLinkDiscover(timeoutMs)
+                val arr = JSONArray(raw)
+                buildList(arr.length()) {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        val addr = o.optString("addr", "")
+                        if (addr.isNotBlank()) {
+                            add(
+                                DiscoveredPc(
+                                    deviceId = o.optString("deviceId", addr),
+                                    deviceName = o.optString("deviceName", addr),
+                                    addr = addr,
+                                    port = o.optInt("port", PcLinkManager.DEFAULT_PORT),
+                                    route = o.optString("route", "lan")
+                                )
+                            )
+                        }
+                    }
+                }
+            }.getOrDefault(emptyList())
+        }
+
+    suspend fun linkPair(
+        addr: String,
+        pin: String,
+        secretHex: String = "",
+        myDeviceId: String = "",
+        myDeviceName: String = ""
+    ): LinkPairResult = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = JSONObject().apply {
+                put("addr", addr)
+                put("pin", pin)
+                put("secretHex", secretHex)
+                put("myDeviceId", myDeviceId)
+                put("myDeviceName", myDeviceName)
+            }
+            val raw = nativeLinkPair(req.toString())
+            val obj = JSONObject(raw)
+            val ok = obj.optBoolean("ok", false)
+            val returnedSecret = obj.optString("secretHex", "").ifEmpty { secretHex.ifEmpty { null } }
+            val peerObj = obj.optJSONObject("peer")
+            val peer = peerObj?.let { p ->
+                PairedPc(
+                    deviceId = p.optString("deviceId", ""),
+                    deviceName = p.optString("deviceName", "PC"),
+                    lastAddr = p.optString("lastAddr", addr),
+                    lastRoute = p.optString("lastRoute", "lan"),
+                    secretHex = returnedSecret.orEmpty(),
+                    pairedAtMs = p.optLong("pairedAtMs", System.currentTimeMillis())
+                )
+            }
+            LinkPairResult(
+                ok = ok,
+                peer = peer,
+                secretHex = returnedSecret,
+                error = obj.optString("error", "").ifEmpty { null }
+            )
+        }.getOrElse {
+            LinkPairResult(ok = false, error = it.message ?: "Gagal pairing dengan PC")
+        }
+    }
+
+    suspend fun linkPing(addr: String, secretHex: String): LinkPingResult =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val raw = nativeLinkPing(addr, secretHex)
+                val obj = JSONObject(raw)
+                LinkPingResult(
+                    ok = obj.optBoolean("ok", false),
+                    deviceName = obj.optString("deviceName", ""),
+                    deviceId = obj.optString("deviceId", ""),
+                    version = obj.optInt("version", 1),
+                    sharedArchiveCount = obj.optInt("sharedArchiveCount", 0),
+                    error = obj.optString("error", "").ifEmpty { null }
+                )
+            }.getOrElse {
+                LinkPingResult(ok = false, error = it.message ?: "PC tidak dapat dijangkau")
+            }
+        }
+
+    suspend fun linkSendFiles(
+        addr: String,
+        secretHex: String,
+        myDeviceName: String,
+        inputPaths: List<String>,
+        autoPackRzx: Boolean,
+        route: String,
+        isCancelled: () -> Boolean = { false },
+        onProgress: ((Long, Long, String) -> Unit)? = null
+    ): LinkSendResult = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = JSONObject().apply {
+                put("addr", addr)
+                put("secretHex", secretHex)
+                put("myDeviceName", myDeviceName)
+                put("inputPaths", JSONArray().apply { inputPaths.forEach { put(it) } })
+                put("autoPackRzx", autoPackRzx)
+                put("route", route)
+            }
+            val cb = if (onProgress != null) {
+                object : ProgressCallback {
+                    override fun onProgress(current: Long, total: Long, currentFile: String) {
+                        onProgress.invoke(current, total, currentFile)
+                    }
+
+                    override fun isCancelled(): Boolean = isCancelled()
+                }
+            } else {
+                null
+            }
+            val raw = nativeLinkSendFiles(req.toString(), cb)
+            val obj = JSONObject(raw)
+            LinkSendResult(
+                ok = obj.optBoolean("ok", false),
+                cancelled = obj.optBoolean("cancelled", false),
+                transfers = parseTransferRecords(obj.optJSONArray("transfers")),
+                error = obj.optString("error", "").ifEmpty { null }
+            )
+        }.getOrElse {
+            LinkSendResult(ok = false, error = it.message ?: "Gagal mengirim file ke PC")
+        }
+    }
+
+    suspend fun linkListRemoteArchives(addr: String, secretHex: String): LinkRemoteArchivesResult =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val raw = nativeLinkListRemoteArchives(addr, secretHex)
+                val obj = JSONObject(raw)
+                val ok = obj.optBoolean("ok", false)
+                if (!ok) {
+                    return@runCatching LinkRemoteArchivesResult(
+                        ok = false,
+                        error = obj.optString("error", "Gagal memuat daftar arsip PC")
+                    )
+                }
+                val arr = obj.optJSONArray("archives") ?: JSONArray()
+                val archives = buildList(arr.length()) {
+                    for (i in 0 until arr.length()) {
+                        val a = arr.getJSONObject(i)
+                        add(
+                            RemoteArchive(
+                                name = a.optString("name", ""),
+                                path = a.optString("path", ""),
+                                sizeBytes = a.optLong("sizeBytes", 0L),
+                                format = a.optString("format", ""),
+                                modifiedMs = a.optLong("modifiedMs", 0L)
+                            )
+                        )
+                    }
+                }
+                LinkRemoteArchivesResult(ok = true, archives = archives)
+            }.getOrElse {
+                LinkRemoteArchivesResult(ok = false, error = it.message ?: "Gagal memuat arsip PC")
+            }
+        }
+
+    suspend fun linkPeekRemoteArchive(
+        addr: String,
+        secretHex: String,
+        archivePath: String,
+        password: String? = null
+    ): LinkPeekResult = withContext(Dispatchers.IO) {
+        runCatching {
+            val raw = nativeLinkPeekRemoteArchive(addr, secretHex, archivePath, password?.ifEmpty { null })
+            val obj = JSONObject(raw)
+            val ok = obj.optBoolean("ok", false)
+            if (!ok) {
+                return@runCatching LinkPeekResult(
+                    ok = false,
+                    error = obj.optString("error", "Gagal mengintip isi arsip PC")
+                )
+            }
+            val arr = obj.optJSONArray("entries") ?: JSONArray()
+            val entries = buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val e = arr.getJSONObject(i)
+                    add(
+                        ArchiveEntry(
+                            path = e.optString("path", ""),
+                            name = e.optString("name", ""),
+                            isDir = e.optBoolean("isDir", false),
+                            size = e.optLong("size", 0L),
+                            compressedSize = e.optLong("compressedSize", 0L),
+                            encrypted = e.optBoolean("encrypted", false),
+                            modified = e.optLong("modified", 0L)
+                        )
+                    )
+                }
+            }
+            LinkPeekResult(ok = true, entries = entries)
+        }.getOrElse {
+            LinkPeekResult(ok = false, error = it.message ?: "Gagal mengintip isi arsip PC")
+        }
+    }
+
+    suspend fun linkPullRemoteEntry(
+        addr: String,
+        secretHex: String,
+        archivePath: String,
+        entryPath: String,
+        destDir: String,
+        password: String? = null
+    ): LinkPullResult = withContext(Dispatchers.IO) {
+        runCatching {
+            val raw = nativeLinkPullRemoteEntry(
+                addr,
+                secretHex,
+                archivePath,
+                entryPath,
+                destDir,
+                password?.ifEmpty { null }
+            )
+            val obj = JSONObject(raw)
+            LinkPullResult(
+                ok = obj.optBoolean("ok", false),
+                savedPath = obj.optString("savedPath", "").ifEmpty { null },
+                error = obj.optString("error", "").ifEmpty { null }
+            )
+        }.getOrElse {
+            LinkPullResult(ok = false, error = it.message ?: "Gagal menarik file dari arsip PC")
+        }
+    }
+
+    suspend fun linkStartServer(
+        deviceName: String,
+        saveDir: String,
+        sharedArchiveDirs: List<String>,
+        autoAccept: Boolean,
+        autoPackRzx: Boolean,
+        allowLan: Boolean,
+        allowUsb: Boolean,
+        allowP2p: Boolean,
+        secretHex: String = "",
+        port: Int = PcLinkManager.DEFAULT_PORT
+    ): LinkServerStatusResult = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = JSONObject().apply {
+                put("deviceName", deviceName)
+                put("saveDir", saveDir)
+                put("sharedArchiveDirs", JSONArray().apply { sharedArchiveDirs.forEach { put(it) } })
+                put("autoAccept", autoAccept)
+                put("autoPackRzx", autoPackRzx)
+                put("allowLan", allowLan)
+                put("allowUsb", allowUsb)
+                put("allowP2p", allowP2p)
+                put("pin", "")
+                put("secretHex", secretHex)
+                put("port", port)
+            }
+            parseServerStatusResponse(nativeLinkStartServer(req.toString()))
+        }.getOrElse {
+            LinkServerStatusResult(ok = false, error = it.message ?: "Gagal menyalakan server terima PC")
+        }
+    }
+
+    suspend fun linkStopServer(): LinkServerStatusResult = withContext(Dispatchers.IO) {
+        runCatching {
+            val raw = nativeLinkStopServer()
+            val obj = JSONObject(raw)
+            LinkServerStatusResult(
+                ok = obj.optBoolean("ok", true),
+                running = false,
+                error = obj.optString("error", "").ifEmpty { null }
+            )
+        }.getOrElse {
+            LinkServerStatusResult(ok = false, running = false, error = it.message)
+        }
+    }
+
+    suspend fun linkServerStatus(): LinkServerStatusResult = withContext(Dispatchers.IO) {
+        runCatching {
+            parseServerStatusResponse(nativeLinkServerStatus())
+        }.getOrElse {
+            LinkServerStatusResult(ok = false, running = false, error = it.message)
+        }
+    }
+
+    private fun parseServerStatusResponse(raw: String): LinkServerStatusResult {
+        val obj = JSONObject(raw)
+        val ok = obj.optBoolean("ok", false)
+        val pairingObj = obj.optJSONObject("pairingInfo")
+        val pairing = pairingObj?.let { p ->
+            val lanArr = p.optJSONArray("lanAddrs")
+            val lanAddrs = buildList {
+                if (lanArr != null) {
+                    for (i in 0 until lanArr.length()) {
+                        lanArr.optString(i).takeIf { it.isNotBlank() }?.let { add(it) }
+                    }
+                }
+            }
+            PairingQrPayload(
+                version = p.optInt("version", 1),
+                deviceId = p.optString("deviceId", ""),
+                deviceName = p.optString("deviceName", ""),
+                lanAddrs = lanAddrs,
+                usbAddr = p.optString("usbAddr", PcLinkManager.DEFAULT_USB_ADDR),
+                port = p.optInt("port", PcLinkManager.DEFAULT_PORT),
+                pin = p.optString("pin", ""),
+                secretHex = p.optString("secretHex", ""),
+                p2pEnabled = p.optBoolean("p2pEnabled", false)
+            )
+        }
+        val peersArr = obj.optJSONArray("trustedPeers")
+        val peers = buildList {
+            if (peersArr != null) {
+                for (i in 0 until peersArr.length()) {
+                    val p = peersArr.getJSONObject(i)
+                    add(
+                        PairedPc(
+                            deviceId = p.optString("deviceId", ""),
+                            deviceName = p.optString("deviceName", ""),
+                            lastAddr = p.optString("lastAddr", ""),
+                            lastRoute = p.optString("lastRoute", "lan"),
+                            secretHex = "",
+                            pairedAtMs = p.optLong("pairedAtMs", 0L)
+                        )
+                    )
+                }
+            }
+        }
+        return LinkServerStatusResult(
+            ok = ok,
+            running = obj.optBoolean("running", false),
+            port = obj.optInt("port", PcLinkManager.DEFAULT_PORT),
+            pairingInfo = pairing,
+            trustedPeers = peers,
+            transfers = parseTransferRecords(obj.optJSONArray("transfers")),
+            error = obj.optString("error", "").ifEmpty { null }
+        )
+    }
+
+    private fun parseTransferRecords(arr: JSONArray?): List<LinkTransferItem> {
+        if (arr == null) return emptyList()
+        return buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                val t = arr.getJSONObject(i)
+                add(
+                    LinkTransferItem(
+                        id = t.optString("id", ""),
+                        direction = t.optString("direction", "send"),
+                        peerName = t.optString("peerName", ""),
+                        fileName = t.optString("fileName", ""),
+                        savedPath = t.optString("savedPath", "").ifEmpty { null },
+                        totalBytes = t.optLong("totalBytes", 0L),
+                        transferredBytes = t.optLong("transferredBytes", 0L),
+                        speedBytesPerSec = t.optLong("speedBytesPerSec", 0L),
+                        status = t.optString("status", "done"),
+                        route = t.optString("route", "lan"),
+                        timestampMs = t.optLong("timestampMs", 0L),
+                        error = t.optString("error", "").ifEmpty { null }
+                    )
+                )
+            }
         }
     }
 }

@@ -1,9 +1,11 @@
 pub mod archive;
 pub mod format;
 pub mod iso;
+pub mod link;
 pub mod media_opt;
 pub mod models;
 pub mod recovery;
+pub mod rzx;
 pub mod search;
 pub mod shred;
 pub mod stream_io;
@@ -444,6 +446,8 @@ pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeCompressPro
                 output_size: None,
                 split_count: None,
                 recovery_path: None,
+                recovery_embedded: None,
+                dedup_saved_bytes: None,
                 verified: false,
                 error: Some(format!("Input path tidak valid: {}", e)),
             };
@@ -496,6 +500,8 @@ pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeCompressPro
             recovery_path: outcome
                 .recovery_path
                 .map(|p| p.to_string_lossy().to_string()),
+            recovery_embedded: outcome.recovery_embedded,
+            dedup_saved_bytes: outcome.dedup_saved_bytes,
             verified: outcome.verified,
             error: None,
         },
@@ -510,6 +516,8 @@ pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeCompressPro
                 output_size: None,
                 split_count: None,
                 recovery_path: None,
+                recovery_embedded: None,
+                dedup_saved_bytes: None,
                 verified: false,
                 error: Some(if is_cancelled {
                     "Dibatalkan oleh pengguna".to_string()
@@ -526,6 +534,8 @@ pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeCompressPro
             output_size: None,
             split_count: None,
             recovery_path: None,
+            recovery_embedded: None,
+            dedup_saved_bytes: None,
             verified: false,
             error: Some("Terjadi kesalahan internal saat mengompres arsip".to_string()),
         },
@@ -1013,5 +1023,537 @@ pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeOptimizeAnd
         },
     };
 
+    to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkPairRequest {
+    addr: String,
+    pin: String,
+    #[serde(default)]
+    secret_hex: String,
+    #[serde(default)]
+    my_device_id: String,
+    #[serde(default)]
+    my_device_name: String,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkPairResponse {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    peer: Option<link::TrustedPeer>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    secret_hex: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkSendFilesRequest {
+    addr: String,
+    secret_hex: String,
+    #[serde(default)]
+    my_device_name: String,
+    input_paths: Vec<String>,
+    #[serde(default = "default_true")]
+    auto_pack_rzx: bool,
+    #[serde(default)]
+    route: String,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkSendFilesResponse {
+    ok: bool,
+    cancelled: bool,
+    transfers: Vec<link::TransferRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkListArchivesResponse {
+    ok: bool,
+    archives: Vec<link::RemoteArchiveItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkPeekArchiveResponse {
+    ok: bool,
+    entries: Vec<crate::models::ArchiveEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkPullEntryResponse {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkStartServerRequest {
+    #[serde(flatten)]
+    config: link::LinkConfig,
+    #[serde(default)]
+    port: Option<u16>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkServerStatusResponse {
+    ok: bool,
+    running: bool,
+    port: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pairing_info: Option<link::PairingInfo>,
+    trusted_peers: Vec<link::TrustedPeer>,
+    transfers: Vec<link::TransferRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkSimpleResponse {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+impl From<link::LinkStatusSnapshot> for LinkServerStatusResponse {
+    fn from(s: link::LinkStatusSnapshot) -> Self {
+        Self {
+            ok: true,
+            running: s.running,
+            port: s.port,
+            pairing_info: Some(s.pairing_info),
+            trusted_peers: s.trusted_peers,
+            transfers: s.transfers,
+            error: None,
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeLinkDiscover(
+    mut env: JNIEnv,
+    _class: JClass,
+    timeout_ms: jlong,
+) -> jstring {
+    let ms = if timeout_ms <= 0 { 800 } else { timeout_ms as u64 };
+    let result = panic::catch_unwind(AssertUnwindSafe(|| link::discover_lan_devices(ms)));
+    let json = match result {
+        Ok(devices) => serde_json::to_string(&devices).unwrap_or_else(|_| "[]".to_string()),
+        Err(_) => "[]".to_string(),
+    };
+    to_jstring(&mut env, json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeLinkPair(
+    mut env: JNIEnv,
+    _class: JClass,
+    request_json: JString,
+) -> jstring {
+    let raw = jstring_to_string(&mut env, &request_json).unwrap_or_default();
+    let req: LinkPairRequest = match serde_json::from_str(&raw) {
+        Ok(r) => r,
+        Err(e) => {
+            let resp = LinkPairResponse {
+                ok: false,
+                peer: None,
+                secret_hex: None,
+                error: Some(format!("Request pair JSON tidak valid: {}", e)),
+            };
+            return to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default());
+        }
+    };
+
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        link::pair_with_peer_with_secret(
+            &req.addr,
+            &req.pin,
+            &req.secret_hex,
+            &req.my_device_id,
+            &req.my_device_name,
+        )
+    }));
+
+    let resp = match result {
+        Ok(Ok((peer, secret_hex))) => LinkPairResponse {
+            ok: true,
+            peer: Some(peer),
+            secret_hex: Some(secret_hex),
+            error: None,
+        },
+        Ok(Err(e)) => LinkPairResponse {
+            ok: false,
+            peer: None,
+            secret_hex: None,
+            error: Some(e.to_string()),
+        },
+        Err(_) => LinkPairResponse {
+            ok: false,
+            peer: None,
+            secret_hex: None,
+            error: Some("Terjadi kesalahan internal saat pairing Link".to_string()),
+        },
+    };
+    to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeLinkPing(
+    mut env: JNIEnv,
+    _class: JClass,
+    addr: JString,
+    secret_hex: JString,
+) -> jstring {
+    let addr_str = jstring_to_string(&mut env, &addr).unwrap_or_default();
+    let secret_str = jstring_to_string(&mut env, &secret_hex).unwrap_or_default();
+
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        link::ping_peer(&addr_str, &secret_str)
+    }));
+
+    let json = match result {
+        Ok(Ok(val)) => serde_json::to_string(&val).unwrap_or_default(),
+        Ok(Err(e)) => serde_json::to_string(&LinkSimpleResponse {
+            ok: false,
+            error: Some(e.to_string()),
+        })
+        .unwrap_or_default(),
+        Err(_) => serde_json::to_string(&LinkSimpleResponse {
+            ok: false,
+            error: Some("Terjadi kesalahan internal saat ping Link".to_string()),
+        })
+        .unwrap_or_default(),
+    };
+    to_jstring(&mut env, json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeLinkSendFiles(
+    mut env: JNIEnv,
+    _class: JClass,
+    request_json: JString,
+    listener: JObject,
+) -> jstring {
+    let raw = jstring_to_string(&mut env, &request_json).unwrap_or_default();
+    let req: LinkSendFilesRequest = match serde_json::from_str(&raw) {
+        Ok(r) => r,
+        Err(e) => {
+            let resp = LinkSendFilesResponse {
+                ok: false,
+                cancelled: false,
+                transfers: Vec::new(),
+                error: Some(format!("Request sendFiles JSON tidak valid: {}", e)),
+            };
+            return to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default());
+        }
+    };
+
+    let has_listener = !listener.is_null();
+    let cancel_flag = std::sync::atomic::AtomicBool::new(false);
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        if has_listener {
+            let env_cell = std::cell::RefCell::new(&mut env);
+            let last_emit = std::cell::Cell::new(Instant::now() - Duration::from_secs(1));
+            let cb = |cur: u64, tot: u64, name: &str| {
+                let mut env_ref = env_cell.borrow_mut();
+                let mut last = last_emit.get();
+                let keep_going =
+                    emit_progress_and_check_cancel(&mut env_ref, &listener, &mut last, cur, tot, name);
+                last_emit.set(last);
+                if !keep_going {
+                    cancel_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            };
+            link::send_files_to_peer(
+                &req.addr,
+                &req.secret_hex,
+                &req.my_device_name,
+                &req.input_paths,
+                req.auto_pack_rzx,
+                &req.route,
+                Some(&cb),
+                Some(&cancel_flag),
+            )
+        } else {
+            link::send_files_to_peer(
+                &req.addr,
+                &req.secret_hex,
+                &req.my_device_name,
+                &req.input_paths,
+                req.auto_pack_rzx,
+                &req.route,
+                None,
+                Some(&cancel_flag),
+            )
+        }
+    }));
+
+    let resp = match result {
+        Ok(Ok(transfers)) => LinkSendFilesResponse {
+            ok: true,
+            cancelled: false,
+            transfers,
+            error: None,
+        },
+        Ok(Err(e)) => {
+            let msg = e.to_string();
+            let is_cancelled = msg.contains(CANCELLED_ERR_MARKER);
+            LinkSendFilesResponse {
+                ok: false,
+                cancelled: is_cancelled,
+                transfers: Vec::new(),
+                error: Some(if is_cancelled {
+                    "Dibatalkan oleh pengguna".to_string()
+                } else {
+                    msg
+                }),
+            }
+        }
+        Err(_) => LinkSendFilesResponse {
+            ok: false,
+            cancelled: false,
+            transfers: Vec::new(),
+            error: Some("Terjadi kesalahan internal saat mengirim file Link".to_string()),
+        },
+    };
+    to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeLinkListRemoteArchives(
+    mut env: JNIEnv,
+    _class: JClass,
+    addr: JString,
+    secret_hex: JString,
+) -> jstring {
+    let addr_str = jstring_to_string(&mut env, &addr).unwrap_or_default();
+    let secret_str = jstring_to_string(&mut env, &secret_hex).unwrap_or_default();
+
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        link::list_remote_archives(&addr_str, &secret_str)
+    }));
+
+    let resp = match result {
+        Ok(Ok(archives)) => LinkListArchivesResponse {
+            ok: true,
+            archives,
+            error: None,
+        },
+        Ok(Err(e)) => LinkListArchivesResponse {
+            ok: false,
+            archives: Vec::new(),
+            error: Some(e.to_string()),
+        },
+        Err(_) => LinkListArchivesResponse {
+            ok: false,
+            archives: Vec::new(),
+            error: Some("Terjadi kesalahan internal saat membaca daftar arsip remote".to_string()),
+        },
+    };
+    to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeLinkPeekRemoteArchive(
+    mut env: JNIEnv,
+    _class: JClass,
+    addr: JString,
+    secret_hex: JString,
+    archive_path: JString,
+    password: JString,
+) -> jstring {
+    let addr_str = jstring_to_string(&mut env, &addr).unwrap_or_default();
+    let secret_str = jstring_to_string(&mut env, &secret_hex).unwrap_or_default();
+    let archive_str = jstring_to_string(&mut env, &archive_path).unwrap_or_default();
+    let pw = jstring_to_string(&mut env, &password);
+
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        link::peek_remote_archive(&addr_str, &secret_str, &archive_str, pw.as_deref())
+    }));
+
+    let resp = match result {
+        Ok(Ok(entries)) => LinkPeekArchiveResponse {
+            ok: true,
+            entries,
+            error: None,
+        },
+        Ok(Err(e)) => LinkPeekArchiveResponse {
+            ok: false,
+            entries: Vec::new(),
+            error: Some(e.to_string()),
+        },
+        Err(_) => LinkPeekArchiveResponse {
+            ok: false,
+            entries: Vec::new(),
+            error: Some("Terjadi kesalahan internal saat mengintip arsip remote".to_string()),
+        },
+    };
+    to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeLinkPullRemoteEntry(
+    mut env: JNIEnv,
+    _class: JClass,
+    addr: JString,
+    secret_hex: JString,
+    archive_path: JString,
+    entry_path: JString,
+    dest_dir: JString,
+    password: JString,
+) -> jstring {
+    let addr_str = jstring_to_string(&mut env, &addr).unwrap_or_default();
+    let secret_str = jstring_to_string(&mut env, &secret_hex).unwrap_or_default();
+    let archive_str = jstring_to_string(&mut env, &archive_path).unwrap_or_default();
+    let entry_str = jstring_to_string(&mut env, &entry_path).unwrap_or_default();
+    let dest_str = jstring_to_string(&mut env, &dest_dir).unwrap_or_default();
+    let pw = jstring_to_string(&mut env, &password);
+
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        link::pull_remote_entry(
+            &addr_str,
+            &secret_str,
+            &archive_str,
+            &entry_str,
+            &dest_str,
+            pw.as_deref(),
+        )
+    }));
+
+    let resp = match result {
+        Ok(Ok(saved_path)) => LinkPullEntryResponse {
+            ok: true,
+            saved_path: Some(saved_path),
+            error: None,
+        },
+        Ok(Err(e)) => LinkPullEntryResponse {
+            ok: false,
+            saved_path: None,
+            error: Some(e.to_string()),
+        },
+        Err(_) => LinkPullEntryResponse {
+            ok: false,
+            saved_path: None,
+            error: Some("Terjadi kesalahan internal saat mengunduh entri remote".to_string()),
+        },
+    };
+    to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeLinkStartServer(
+    mut env: JNIEnv,
+    _class: JClass,
+    config_json: JString,
+) -> jstring {
+    let raw = jstring_to_string(&mut env, &config_json).unwrap_or_default();
+    let (config, bind_port) = if raw.trim().is_empty() {
+        (link::LinkConfig::default(), link::DEFAULT_LINK_PORT)
+    } else {
+        match serde_json::from_str::<LinkStartServerRequest>(&raw) {
+            Ok(req) => (req.config, req.port.unwrap_or(link::DEFAULT_LINK_PORT)),
+            Err(e) => {
+                let resp = LinkServerStatusResponse {
+                    ok: false,
+                    running: false,
+                    port: 0,
+                    pairing_info: None,
+                    trusted_peers: Vec::new(),
+                    transfers: Vec::new(),
+                    error: Some(format!("Config LinkServer JSON tidak valid: {}", e)),
+                };
+                return to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default());
+            }
+        }
+    };
+
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        link::start_global_server(config, bind_port)
+    }));
+
+    let resp = match result {
+        Ok(Ok(snapshot)) => LinkServerStatusResponse::from(snapshot),
+        Ok(Err(e)) => LinkServerStatusResponse {
+            ok: false,
+            running: false,
+            port: 0,
+            pairing_info: None,
+            trusted_peers: Vec::new(),
+            transfers: Vec::new(),
+            error: Some(e.to_string()),
+        },
+        Err(_) => LinkServerStatusResponse {
+            ok: false,
+            running: false,
+            port: 0,
+            pairing_info: None,
+            trusted_peers: Vec::new(),
+            transfers: Vec::new(),
+            error: Some("Terjadi kesalahan internal saat memulai LinkServer".to_string()),
+        },
+    };
+    to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeLinkStopServer(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let result = panic::catch_unwind(AssertUnwindSafe(link::stop_global_server));
+    let resp = match result {
+        Ok(()) => LinkSimpleResponse {
+            ok: true,
+            error: None,
+        },
+        Err(_) => LinkSimpleResponse {
+            ok: false,
+            error: Some("Terjadi kesalahan internal saat menghentikan LinkServer".to_string()),
+        },
+    };
+    to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeLinkServerStatus(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let result = panic::catch_unwind(AssertUnwindSafe(link::global_server_status));
+    let resp = match result {
+        Ok(snapshot) => LinkServerStatusResponse::from(snapshot),
+        Err(_) => LinkServerStatusResponse {
+            ok: false,
+            running: false,
+            port: 0,
+            pairing_info: None,
+            trusted_peers: Vec::new(),
+            transfers: Vec::new(),
+            error: Some("Terjadi kesalahan internal saat membaca status LinkServer".to_string()),
+        },
+    };
     to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
 }

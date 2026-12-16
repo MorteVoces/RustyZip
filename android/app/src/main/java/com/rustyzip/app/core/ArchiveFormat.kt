@@ -16,6 +16,7 @@ enum class ArchiveFormat(
     TAR_BZ2("tar.bz2", "TAR.BZ2", listOf(".tar.bz2", ".tbz2", ".tbz")),
     TAR_XZ("tar.xz", "TAR.XZ", listOf(".tar.xz", ".txz")),
     ZIP("zip", "ZIP", listOf(".zip.001", ".zip", ".cbz", ".jar"), supportsCompression = true),
+    RZX("rzx", "RZX", listOf(".rzx"), supportsCompression = true),
     APK("apk", "APK", listOf(".xapk", ".apks", ".apk")),
     SEVEN_Z("7z", "7Z", listOf(".7z.001", ".7z"), supportsCompression = true),
     RAR("rar", "RAR", listOf(".rar", ".cbr", ".r00")),

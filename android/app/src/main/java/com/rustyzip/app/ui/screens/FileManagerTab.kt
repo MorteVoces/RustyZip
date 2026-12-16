@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VideoFile
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -126,6 +127,7 @@ fun FileManagerTab(
     onMoveSelected: (List<File>) -> Unit,
     onCopySelected: (List<File>) -> Unit,
     onShareSelected: (List<File>) -> Unit,
+    onSendToPc: (List<File>) -> Unit = {},
     onRenameFile: (File) -> Unit,
     onDetailsFile: (File) -> Unit,
     onDeleteSelected: (List<File>) -> Unit,
@@ -517,6 +519,7 @@ fun FileManagerTab(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -528,6 +531,15 @@ fun FileManagerTab(
                         },
                         leadingIcon = { Icon(Icons.Default.FolderZip, null, Modifier.size(18.dp)) },
                         label = { Text(stringResource(R.string.action_compress)) }
+                    )
+                    AssistChip(
+                        onClick = {
+                            val chosen = filtered.filter { it.file.absolutePath in selectedPaths }.map { it.file }
+                            if (chosen.isNotEmpty()) onSendToPc(chosen)
+                            selectedPaths = emptySet()
+                        },
+                        leadingIcon = { Icon(Icons.Rounded.Computer, null, Modifier.size(18.dp)) },
+                        label = { Text(stringResource(R.string.action_send_to_pc)) }
                     )
                     AssistChip(
                         onClick = {
@@ -666,6 +678,7 @@ fun FileManagerTab(
                                 },
                                 onCompress = { onCompressSelected(listOf(file), currentDir) },
                                 onShare = { onShareSelected(listOf(file)) },
+                                onSendToPc = { onSendToPc(listOf(file)) },
                                 onMove = { onMoveSelected(listOf(file)) },
                                 onCopy = { onCopySelected(listOf(file)) },
                                 onRename = { onRenameFile(file) },
@@ -705,6 +718,7 @@ private fun FileRowCard(
     onOpen: () -> Unit,
     onCompress: () -> Unit,
     onShare: () -> Unit,
+    onSendToPc: () -> Unit = {},
     onMove: () -> Unit,
     onCopy: () -> Unit,
     onRename: () -> Unit,
@@ -885,6 +899,14 @@ private fun FileRowCard(
                                 }
                             )
                         }
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_send_to_pc)) },
+                            leadingIcon = { Icon(Icons.Rounded.Computer, null) },
+                            onClick = {
+                                menuExpanded = false
+                                onSendToPc()
+                            }
+                        )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.action_move)) },
                             leadingIcon = { Icon(Icons.AutoMirrored.Filled.DriveFileMove, null) },

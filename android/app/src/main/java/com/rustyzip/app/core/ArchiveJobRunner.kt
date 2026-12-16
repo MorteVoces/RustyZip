@@ -28,7 +28,8 @@ sealed interface ArchiveJobState {
         val originalSize: Long = 0L,
         val outputSize: Long = 0L,
         val isCompress: Boolean = true,
-        val extraNote: String? = null
+        val extraNote: String? = null,
+        val dedupSavedBytes: Long = 0L
     ) : ArchiveJobState
 
     data class Cancelled(val message: String = "Dibatalkan oleh pengguna") : ArchiveJobState
@@ -53,7 +54,8 @@ data class BatchCompressResult(
     val createdFiles: List<File>,
     val totalOriginalBytes: Long,
     val totalOutputBytes: Long,
-    val cancelled: Boolean = false
+    val cancelled: Boolean = false,
+    val totalDedupSavedBytes: Long = 0L
 )
 
 /**
@@ -488,7 +490,8 @@ class DefaultArchiveJobRunner(
                 originalSize = origBytes,
                 outputSize = res.outputSize,
                 isCompress = true,
-                extraNote = extraNote
+                extraNote = extraNote,
+                dedupSavedBytes = res.dedupSavedBytes
             )
         } else {
             context?.let { ArchiveForegroundService.stop(it) }
@@ -695,6 +698,7 @@ class DefaultArchiveJobRunner(
         var failed = 0
         var totalOrigBytes = 0L
         var totalOutBytes = 0L
+        var totalDedupSavedBytes = 0L
         var deletedSourcesTotal = 0
         val createdFiles = mutableListOf<File>()
         val scanTargets = mutableListOf<String>()
@@ -803,6 +807,7 @@ class DefaultArchiveJobRunner(
                 createdFiles.add(actualOut)
                 totalOrigBytes += packOrigBytes
                 totalOutBytes += res.outputSize
+                totalDedupSavedBytes += res.dedupSavedBytes
                 if (deleteSourceAfterVerified && res.verified && !res.cancelled) {
                     deletedSourcesTotal += if (shredSourceAfterVerified) {
                         engine.shredFiles(pack.inputPaths).shreddedCount
@@ -843,7 +848,8 @@ class DefaultArchiveJobRunner(
             originalSize = totalOrigBytes,
             outputSize = totalOutBytes,
             isCompress = true,
-            extraNote = extraNote
+            extraNote = extraNote,
+            dedupSavedBytes = totalDedupSavedBytes
         )
         return BatchCompressResult(
             succeededCount = succeeded,
@@ -851,7 +857,8 @@ class DefaultArchiveJobRunner(
             createdFiles = createdFiles,
             totalOriginalBytes = totalOrigBytes,
             totalOutputBytes = totalOutBytes,
-            cancelled = false
+            cancelled = false,
+            totalDedupSavedBytes = totalDedupSavedBytes
         )
     }
 

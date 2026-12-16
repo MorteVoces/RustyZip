@@ -6,6 +6,7 @@
     <string name="tab_home">Home</string>
     <string name="tab_archives">Archives</string>
     <string name="tab_files">Files</string>
+    <string name="tab_computer">Computer</string>
 
     <!-- Home Dashboard -->
     <string name="home_storage_title">Internal Storage</string>
@@ -287,4 +288,105 @@
     <string name="delete_shred_checkbox">Shred permanently (anti-recovery)</string>
     <string name="shred_success_toast">%1$d item(s) permanently shredded</string>
     <string name="shred_failed_toast">Failed to shred files</string>
+
+    <!-- Paket RZX (.rzx) -->
+    <string name="compress_rzx_hint">Exclusive RustyZip format • Deduplication, XChaCha20 encryption &amp; built-in self-healing</string>
+    <string name="compress_password_aes_optional">Password AES-256 (Optional)</string>
+    <string name="compress_password_xchacha_optional">Password XChaCha20 (Optional)</string>
+    <string name="result_dedup_saved">Deduplication saved %1$s</string>
+
+    <!-- Computer Tab & PC Link -->
+    <string name="send_to_pc_label">Send to PC</string>
+    <string name="action_send_to_pc">Send to PC</string>
+    <string name="computer_title">Computer</string>
+    <string name="computer_subtitle">Encrypted LAN, USB &amp; Remote Link</string>
+    <string name="pc_no_active_title">No PC Paired Yet</string>
+    <string name="pc_no_active_desc">Pair with RustyZip Desktop on Windows via QR, PIN, or local network discovery.</string>
+    <string name="pc_status_online">Online</string>
+    <string name="pc_status_offline">Offline</string>
+    <string name="pc_status_checking">Checking…</string>
+    <string name="pc_route_auto">Auto</string>
+    <string name="pc_route_wifi">Wi-Fi</string>
+    <string name="pc_route_usb">USB</string>
+    <string name="pc_route_p2p">P2P</string>
+    <string name="pc_route_badge_lan">Wi-Fi LAN</string>
+    <string name="pc_route_badge_usb">USB</string>
+    <string name="pc_route_badge_p2p">Remote P2P</string>
+    <string name="pc_action_pair">Pair QR / PIN</string>
+    <string name="pc_action_discover">Discover Nearby PC</string>
+    <string name="pc_discovering">Scanning local network…</string>
+    <string name="pc_discovered_none">No nearby PC found on LAN</string>
+    <string name="pc_discovered_title">Nearby PCs</string>
+    <string name="pc_trusted_title">Trusted PCs</string>
+    <string name="pc_active_badge">Active</string>
+    <string name="pc_ping_action">Test</string>
+    <string name="pc_remove_action">Remove</string>
+    <string name="pc_ping_ok">%1$s is online (%2$d shared archives)</string>
+    <string name="pc_ping_failed">Cannot reach PC: %1$s</string>
+
+    <string name="pc_quick_actions_title">Quick Actions</string>
+    <string name="pc_quick_send">Send to PC</string>
+    <string name="pc_quick_send_sub">Stream encrypted</string>
+    <string name="pc_quick_peek">Remote Peek</string>
+    <string name="pc_quick_peek_sub">Pull 1 file</string>
+    <string name="pc_quick_backup">Backup (.rzx)</string>
+    <string name="pc_quick_backup_sub">Pack &amp; send</string>
+
+    <string name="pc_pair_dialog_title">Pair with Windows PC</string>
+    <string name="pc_pair_tab_qr">QR JSON</string>
+    <string name="pc_pair_tab_pin">Address &amp; PIN</string>
+    <string name="pc_pair_qr_hint">Paste the QR code JSON from RustyZip Desktop…</string>
+    <string name="pc_pair_paste_clipboard">Paste from Clipboard</string>
+    <string name="pc_pair_qr_invalid">Invalid QR payload format</string>
+    <string name="pc_pair_addr_label">PC Address (IP:Port)</string>
+    <string name="pc_pair_pin_label">6-Digit Pairing PIN</string>
+    <string name="pc_pair_connect">Pair Now</string>
+    <string name="pc_pair_pairing">Pairing…</string>
+    <string name="pc_pair_success">Paired with %1$s!</string>
+    <string name="pc_pair_failed">Pairing failed: %1$s</string>
+
+    <string name="pc_peek_title">PC Shared Archives</string>
+    <string name="pc_peek_loading">Loading PC archives…</string>
+    <string name="pc_peek_empty">No shared archives on this PC.</string>
+    <string name="pc_peek_entries_loading">Reading archive entries…</string>
+    <string name="pc_peek_entries_empty">Archive is empty.</string>
+    <string name="pc_peek_pull_action">Pull</string>
+    <string name="pc_peek_pulling">Pulling %1$s…</string>
+    <string name="pc_peek_pulled_ok">Saved to %1$s</string>
+    <string name="pc_peek_password_hint">Password (optional)</string>
+
+    <string name="pc_transfers_title">Transfers &amp; History</string>
+    <string name="pc_transfer_sending">Sending to %1$s…</string>
+    <string name="pc_transfer_empty">No transfers yet. Send files from here or any Android Share menu.</string>
+    <string name="pc_transfer_sent_ok">Sent %1$d item(s) to %2$s</string>
+    <string name="pc_transfer_failed">Transfer failed: %1$s</string>
+    <string name="pc_transfer_cancelled">Transfer cancelled</string>
+    <string name="pc_direction_send">Sent</string>
+    <string name="pc_direction_recv">Received</string>
+
+    <string name="pc_settings_title">Connection Settings</string>
+    <string name="pc_setting_receive">Receive from Windows</string>
+    <string name="pc_setting_receive_sub">Allow drag-and-drop from PC to this phone</string>
+    <string name="pc_setting_receive_running">Listening on port %1$d</string>
+    <string name="pc_setting_route">Preferred Route</string>
+    <string name="pc_setting_allow_lan">Wi-Fi LAN</string>
+    <string name="pc_setting_allow_usb">USB (ADB)</string>
+    <string name="pc_setting_allow_p2p">Remote P2P</string>
+    <string name="pc_setting_autopack">Auto-Pack .rzx</string>
+    <string name="pc_setting_autopack_sub">Pack multiple files into 1 encrypted .rzx stream</string>
+    <string name="pc_setting_autoaccept">Auto-Accept from Trusted PC</string>
+    <string name="pc_setting_autoaccept_sub">Save incoming files without asking each time</string>
+    <string name="pc_setting_savedir">Save Folder</string>
+    <string name="pc_backup_no_dirs">Pick a folder to back up as .rzx to your PC</string>
+    <string name="pc_backup_pick_folder">Choose Backup Folder</string>
+
+    <string name="send_to_pc_title">Send to PC</string>
+    <string name="send_to_pc_items_summary">%1$d item(s) ready to send</string>
+    <string name="send_to_pc_target_label">Target PC</string>
+    <string name="send_to_pc_no_paired">No paired PC found. Open RustyZip → Computer tab to pair your PC first.</string>
+    <string name="send_to_pc_open_app">Open RustyZip</string>
+    <string name="send_to_pc_start">Send Now</string>
+    <string name="send_to_pc_preparing">Preparing %1$d file(s)…</string>
+    <string name="send_to_pc_success_title">Sent to PC!</string>
+    <string name="send_to_pc_choose_files">Choose Files to Send to PC</string>
 </resources>

@@ -1,0 +1,27 @@
+[package]
+name = "rustyzip-desktop"
+version = "2.0.0"
+description = "RustyZip Desktop — Modern archive manager & Phone Link"
+authors = ["RustyZip"]
+edition = "2021"
+
+[lib]
+name = "rustyzip_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+rpr_core = { path = "../../rust-core", default-features = false }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sysinfo = "0.33"
+walkdir = "2.5"
+base64 = "0.22"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
