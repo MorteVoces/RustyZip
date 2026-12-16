@@ -223,4 +223,43 @@
     <string name="apk_install_success">App installed successfully!</string>
     <string name="apk_install_failed">Installation failed: %1$s</string>
     <string name="apk_install_no_apk">No APK files found inside this archive</string>
+
+    <!-- v1.1.0 Home Install from ZIP, File Filters, Settings, Changelog & Updater -->
+    <string name="home_action_install_zip">Install from ZIP</string>
+    <string name="home_action_install_zip_sub">APK, APKS, XAPK, ZIP</string>
+    <string name="choose_apk_archive">Choose APK or ZIP Archive</string>
+
+    <string name="filter_all">All</string>
+    <string name="filter_photos">Photos</string>
+    <string name="filter_videos">Videos</string>
+    <string name="filter_apk">APK</string>
+    <string name="filter_docs">Docs</string>
+    <string name="empty_category">No files in this category</string>
+
+    <string name="settings_section_appearance">Appearance</string>
+    <string name="settings_section_compression">Compression &amp; Storage</string>
+    <string name="settings_section_tools">Tools &amp; Security</string>
+    <string name="settings_section_updates">Updates &amp; Changelog</string>
+    <string name="settings_section_about">About RustyZip</string>
+    <string name="settings_app_backup_button">Backup Installed Apps</string>
+    <string name="settings_app_backup_sub">Package user &amp; split-APK apps to ZIP</string>
+    <string name="settings_vault_sub">Manage saved archive passwords securely</string>
+    <string name="settings_duplicates_sub">Find identical archives using BLAKE3</string>
+    <string name="settings_check_updates">Check for Updates</string>
+    <string name="settings_check_updates_sub">Current version v%1$s</string>
+    <string name="settings_changelog">Changelog</string>
+    <string name="settings_changelog_sub">View what\'s new in every release</string>
+
+    <string name="changelog_title">Changelog</string>
+    <string name="changelog_empty">No release notes available.</string>
+    <string name="update_checking">Checking for updates…</string>
+    <string name="update_up_to_date">You\'re on the latest version (v%1$s)</string>
+    <string name="update_check_failed">Could not check for updates: %1$s</string>
+    <string name="update_available_title">Update Available</string>
+    <string name="update_new_version">Version %1$s</string>
+    <string name="update_size_label">Download size: %1$s</string>
+    <string name="update_download_install">Download &amp; Install</string>
+    <string name="update_downloading">Downloading %1$s / %2$s…</string>
+    <string name="update_open_github">Open on GitHub</string>
+    <string name="update_download_failed">Download failed: %1$s</string>
 </resources>

@@ -2,6 +2,7 @@ package com.rustyzip.app
 
 import com.rustyzip.app.core.ApkInstaller
 import com.rustyzip.app.core.AppBackupManager
+import com.rustyzip.app.core.AppUpdater
 import com.rustyzip.app.core.ArchiveEngine
 import com.rustyzip.app.core.ArchiveEntry
 import com.rustyzip.app.core.ArchiveFormat
@@ -13,6 +14,7 @@ import com.rustyzip.app.core.CompressionMode
 import com.rustyzip.app.core.DefaultArchiveJobRunner
 import com.rustyzip.app.core.FakeArchiveEngine
 import com.rustyzip.app.core.Formatters
+import com.rustyzip.app.core.SortBy
 import com.rustyzip.app.core.StorageModule
 import com.rustyzip.app.core.VaultCodec
 import kotlinx.coroutines.test.runTest
@@ -426,5 +428,45 @@ class CoreModulesTest {
         assertFalse(ApkInstaller.isApkEntryName("._base.apk"))
         assertFalse(ApkInstaller.isApkEntryName("manifest.json"))
         assertFalse(ApkInstaller.isApkEntryName(""))
+    }
+
+    @Test
+    fun appUpdater_isNewerVersion_comparesSemanticVersionsAccurately() {
+        assertTrue(AppUpdater.isNewerVersion("1.2.0", "1.1.0"))
+        assertTrue(AppUpdater.isNewerVersion("v2.0.0", "1.9.9"))
+        assertTrue(AppUpdater.isNewerVersion("V1.1.1", "v1.1.0"))
+        assertTrue(AppUpdater.isNewerVersion("1.1.0.1", "1.1.0"))
+        assertFalse(AppUpdater.isNewerVersion("1.1.0", "1.1.0"))
+        assertFalse(AppUpdater.isNewerVersion("v1.1.0", "1.1.0"))
+        assertFalse(AppUpdater.isNewerVersion("1.0.9", "1.1.0"))
+        assertFalse(AppUpdater.isNewerVersion("1.1.0-beta", "1.1.0"))
+        assertFalse(AppUpdater.isNewerVersion("", "1.1.0"))
+    }
+
+    @Test
+    fun storageModule_listDirectoryItems_precomputesMetadataAndSortsDirsFirst() = runTest {
+        val dir = tempFolder.newFolder("list_items_dir")
+        val sub = File(dir, "BetaFolder").apply { mkdirs() }
+        File(sub, "inside1.txt").writeText("a")
+        File(sub, "inside2.txt").writeText("b")
+        File(sub, ".hidden_inside").writeText("h")
+        File(dir, ".dotfile").writeText("ignored")
+        File(dir, "alpha.txt").apply { writeBytes(ByteArray(256)) }
+        File(dir, "zeta.zip").apply { writeBytes(ByteArray(1024)) }
+
+        val byName = StorageModule.listDirectoryItems(dir, SortBy.NAME)
+        assertEquals(3, byName.size)
+        assertTrue(byName[0].isDir)
+        assertEquals("BetaFolder", byName[0].name)
+        assertEquals(2, byName[0].childCount)
+        assertEquals("alpha.txt", byName[1].name)
+        assertEquals(256L, byName[1].size)
+        assertEquals("zeta.zip", byName[2].name)
+        assertEquals(1024L, byName[2].size)
+
+        val bySize = StorageModule.listDirectoryItems(dir, SortBy.SIZE)
+        assertEquals("BetaFolder", bySize[0].name)
+        assertEquals("zeta.zip", bySize[1].name)
+        assertEquals("alpha.txt", bySize[2].name)
     }
 }

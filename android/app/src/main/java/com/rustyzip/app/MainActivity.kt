@@ -58,14 +58,18 @@ import com.rustyzip.app.ui.theme.AppThemeOption
 import com.rustyzip.app.core.ApkInstaller
 import com.rustyzip.app.core.AppArchiveJobRunner
 import com.rustyzip.app.core.ArchiveFormat
+import com.rustyzip.app.core.ArchiveItem
 import com.rustyzip.app.core.ArchiveJobState
 import com.rustyzip.app.core.BatchCompressPack
 import com.rustyzip.app.core.BiometricAuthHelper
 import com.rustyzip.app.core.CacheManager
 import com.rustyzip.app.core.ExternalLauncher
+import com.rustyzip.app.core.FileCategory
+import com.rustyzip.app.core.FileItem
 import com.rustyzip.app.core.Formatters
 import com.rustyzip.app.core.JniArchiveEngine
 import com.rustyzip.app.core.RprPrefs
+import com.rustyzip.app.core.SortBy
 import com.rustyzip.app.core.StorageModule
 import com.rustyzip.app.ui.components.BatchCompressConfirmSheet
 import com.rustyzip.app.ui.components.BatchPackDraft
@@ -81,13 +85,13 @@ import com.rustyzip.app.ui.components.NewFolderDialog
 import com.rustyzip.app.ui.components.PasswordVaultDialog
 import com.rustyzip.app.ui.components.ProgressDialog
 import com.rustyzip.app.ui.components.RenameDialog
-import com.rustyzip.app.ui.components.SettingsDialog
 import com.rustyzip.app.ui.screens.AppBackupScreen
 import com.rustyzip.app.ui.screens.ArchiveViewerScreen
 import com.rustyzip.app.ui.screens.ArchivesTab
 import com.rustyzip.app.ui.screens.FileManagerTab
 import com.rustyzip.app.ui.screens.HomeTab
 import com.rustyzip.app.ui.screens.PermissionScreen
+import com.rustyzip.app.ui.screens.SettingsScreen
 import com.rustyzip.app.ui.theme.RustyZipTheme
 import kotlinx.coroutines.launch
 import java.io.File
@@ -100,6 +104,7 @@ class MainActivity : FragmentActivity() {
     private var hasStoragePermission by mutableStateOf(false)
     private var openedArchiveFile by mutableStateOf<File?>(null)
     private var pendingGalleryStage by mutableStateOf<Pair<File?, List<File>>?>(null)
+    private var pendingDirectInstallFile by mutableStateOf<File?>(null)
     private var currentTheme by mutableStateOf(AppThemeOption.RUSTY_COPPER)
 
     private val legacyPermissionLauncher = registerForActivityResult(
@@ -148,6 +153,44 @@ class MainActivity : FragmentActivity() {
         }
         galleryChooserLauncher.launch(
             Intent.createChooser(pickIntent, getString(R.string.choose_gallery_app))
+        )
+    }
+
+    private val apkArchivePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode != Activity.RESULT_OK) return@registerForActivityResult
+        val uri = result.data?.data ?: return@registerForActivityResult
+        lifecycleScope.launch {
+            val resolved = CacheManager.resolveArchiveUriToFile(this@MainActivity, uri)
+            if (resolved != null) {
+                pendingDirectInstallFile = resolved
+            } else {
+                Toast.makeText(
+                    this@MainActivity,
+                    getString(R.string.apk_install_failed, "File tidak dapat dibaca"),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    private fun launchApkArchivePicker() {
+        val pickIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+            type = "*/*"
+            putExtra(
+                Intent.EXTRA_MIME_TYPES,
+                arrayOf(
+                    "application/zip",
+                    "application/x-zip-compressed",
+                    "application/vnd.android.package-archive",
+                    "application/octet-stream"
+                )
+            )
+            addCategory(Intent.CATEGORY_OPENABLE)
+        }
+        apkArchivePickerLauncher.launch(
+            Intent.createChooser(pickIntent, getString(R.string.choose_apk_archive))
         )
     }
 
@@ -264,10 +307,16 @@ class MainActivity : FragmentActivity() {
         var filesScrollTrigger by remember { mutableIntStateOf(0) }
         var lastBackPressMs by remember { mutableLongStateOf(0L) }
 
-        var archives by remember { mutableStateOf<List<File>>(emptyList()) }
+        var archiveItems by remember { mutableStateOf<List<ArchiveItem>>(emptyList()) }
         var storageStats by remember { mutableStateOf(StorageModule.getStorageStats()) }
         var isScanningArchives by remember { mutableStateOf(false) }
+
+        // Hoisted File Manager state so switching tabs NEVER triggers disk I/O or destroys cached items
         var currentFileDir by remember { mutableStateOf(StorageModule.storageRoot) }
+        var fileCategory by remember { mutableStateOf(FileCategory.ALL) }
+        var fileSortBy by remember { mutableStateOf(SortBy.NAME) }
+        var currentDirItems by remember { mutableStateOf<List<FileItem>>(emptyList()) }
+        var isLoadingFiles by remember { mutableStateOf(false) }
         var fileRefreshKey by remember { mutableIntStateOf(0) }
 
         // Multi-Zip Batch state hoisted here so cross-folder navigation preserves all packs
@@ -307,14 +356,63 @@ class MainActivity : FragmentActivity() {
             scope.launch {
                 isScanningArchives = true
                 storageStats = StorageModule.getStorageStats()
-                archives = StorageModule.scanAllArchives()
+                archiveItems = StorageModule.scanArchiveItemsFast(this@MainActivity)
                 isScanningArchives = false
             }
+        }
+
+        fun refreshFiles() {
+            fileRefreshKey++
         }
 
         fun refreshAll() {
             fileRefreshKey++
             refreshArchives()
+        }
+
+        fun triggerDirectApkInstall(pkgFile: File) {
+            if (!ApkInstaller.canInstallPackages(this@MainActivity)) {
+                Toast.makeText(
+                    this@MainActivity,
+                    getString(R.string.apk_install_permission_needed),
+                    Toast.LENGTH_LONG
+                ).show()
+                ApkInstaller.openInstallPermissionSettings(this@MainActivity)
+                return
+            }
+            scope.launch {
+                apkInstallStatus = pkgFile.name
+                val res = ApkInstaller.installFromArchive(
+                    context = this@MainActivity,
+                    archiveFile = pkgFile,
+                    onProgress = { msg -> apkInstallStatus = msg }
+                )
+                apkInstallStatus = null
+                res.onFailure { err ->
+                    Toast.makeText(
+                        this@MainActivity,
+                        getString(R.string.apk_install_failed, err.message ?: "Error"),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+
+        LaunchedEffect(pendingDirectInstallFile) {
+            val picked = pendingDirectInstallFile ?: return@LaunchedEffect
+            pendingDirectInstallFile = null
+            triggerDirectApkInstall(picked)
+        }
+
+        LaunchedEffect(hasStoragePermission, currentFileDir, fileCategory, fileSortBy, fileRefreshKey) {
+            if (!hasStoragePermission) return@LaunchedEffect
+            isLoadingFiles = true
+            currentDirItems = if (fileCategory == FileCategory.ALL) {
+                StorageModule.listDirectoryItems(currentFileDir, fileSortBy)
+            } else {
+                StorageModule.queryCategoryItemsFast(this@MainActivity, fileCategory, fileSortBy)
+            }
+            isLoadingFiles = false
         }
 
         fun shareFilesWithToast(files: List<File>, expandSplit: Boolean = false) {
@@ -349,9 +447,9 @@ class MainActivity : FragmentActivity() {
         }
 
         // Natural Back Button Hierarchy:
-        // Child screens (ArchiveViewerScreen, AppBackupScreen, FileManagerTab, ArchivesTab) handle inner states first.
+        // Child screens (ArchiveViewerScreen, AppBackupScreen, SettingsScreen, FileManagerTab, ArchivesTab) handle inner states first.
         // Here: Tab 1/2 -> Tab 0 (Home), Tab 0 -> Double-Back within 2s to exit.
-        BackHandler(enabled = openedArchiveFile == null && !showAppBackupScreen) {
+        BackHandler(enabled = openedArchiveFile == null && !showAppBackupScreen && !showSettings) {
             if (selectedTab != 0) {
                 selectedTab = 0
             } else {
@@ -424,7 +522,7 @@ class MainActivity : FragmentActivity() {
                             0 -> {
                                 HomeTab(
                                     storageStats = storageStats,
-                                    archives = archives,
+                                    archives = archiveItems,
                                     isRefreshing = isScanningArchives,
                                     scrollToTopTrigger = homeScrollTrigger,
                                     onRefresh = ::refreshArchives,
@@ -440,6 +538,7 @@ class MainActivity : FragmentActivity() {
                                     onGoToAllArchives = { selectedTab = 1 },
                                     onGoToFileManager = { selectedTab = 2 },
                                     onOpenAppBackup = { showAppBackupScreen = true },
+                                    onInstallApkFromZip = ::launchApkArchivePicker,
                                     onOpenArchive = { openedArchiveFile = it },
                                     onExtractArchive = { pendingExtractArchives = listOf(it) },
                                     onShareArchive = { file -> shareFilesWithToast(listOf(file), expandSplit = true) },
@@ -451,7 +550,7 @@ class MainActivity : FragmentActivity() {
                             }
                             1 -> {
                                 ArchivesTab(
-                                    archives = archives,
+                                    archives = archiveItems,
                                     isLoading = isScanningArchives,
                                     scrollToTopTrigger = archivesScrollTrigger,
                                     onRefresh = ::refreshArchives,
@@ -475,11 +574,22 @@ class MainActivity : FragmentActivity() {
                             else -> {
                                 FileManagerTab(
                                     currentDir = currentFileDir,
-                                    refreshKey = fileRefreshKey,
+                                    items = currentDirItems,
+                                    isLoading = isLoadingFiles,
+                                    selectedCategory = fileCategory,
+                                    sortBy = fileSortBy,
                                     scrollToTopTrigger = filesScrollTrigger,
                                     isMultiZipMode = isMultiZipMode,
                                     multiZipPacks = multiZipPacks,
                                     activePackIndex = activePackIndex,
+                                    onSelectCategory = { cat ->
+                                        fileCategory = cat
+                                        if (cat != FileCategory.ALL && fileSortBy == SortBy.NAME) {
+                                            fileSortBy = SortBy.DATE
+                                        }
+                                    },
+                                    onSelectSortBy = { fileSortBy = it },
+                                    onRefresh = ::refreshFiles,
                                     onEnterMultiZipMode = {
                                         isMultiZipMode = true
                                         if (multiZipPacks.isEmpty()) {
@@ -535,6 +645,59 @@ class MainActivity : FragmentActivity() {
                         }
                     }
                 }
+            }
+
+            // Full-screen Settings overlay with smooth fade + slide transition
+            AnimatedVisibility(
+                visible = showSettings,
+                enter = fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 12 },
+                exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { it / 12 }
+            ) {
+                SettingsScreen(
+                    cacheSizeBytes = cacheSizeBytes,
+                    defaultDestDir = defaultDestDir,
+                    currentTheme = currentTheme,
+                    onSelectTheme = { chosen ->
+                        currentTheme = chosen
+                        RprPrefs.setTheme(this@MainActivity, chosen)
+                    },
+                    onClearCache = {
+                        scope.launch {
+                            val freed = CacheManager.clearAllCaches(this@MainActivity)
+                            cacheSizeBytes = 0L
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Cache dibersihkan (${Formatters.formatSize(freed)})",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
+                    onChangeDefaultDir = {
+                        showDefaultDirPicker = true
+                    },
+                    onOpenPasswordVault = {
+                        BiometricAuthHelper.authenticateOrFallback(
+                            context = this@MainActivity,
+                            title = getString(R.string.vault_biometric_title),
+                            subtitle = getString(R.string.vault_biometric_subtitle),
+                            onAuthenticated = { showPasswordVault = true },
+                            onError = { err ->
+                                Toast.makeText(this@MainActivity, err, Toast.LENGTH_SHORT).show()
+                            }
+                        )
+                    },
+                    onOpenDuplicateFinder = {
+                        showDuplicateFinder = true
+                    },
+                    onOpenAppBackup = {
+                        showSettings = false
+                        showAppBackupScreen = true
+                    },
+                    onInstallUpdateApk = { apkFile ->
+                        triggerDirectApkInstall(apkFile)
+                    },
+                    onClose = { showSettings = false }
+                )
             }
 
             // Full-screen App Backup overlay with smooth fade + slide transition
@@ -903,58 +1066,13 @@ class MainActivity : FragmentActivity() {
             )
         }
 
-        // Settings dialog (5 Themes + Unified Cache + Default Output Folder + Advanced Pro Tools + About App)
-        if (showSettings) {
-            SettingsDialog(
-                cacheSizeBytes = cacheSizeBytes,
-                defaultDestDir = defaultDestDir,
-                currentTheme = currentTheme,
-                onSelectTheme = { chosen ->
-                    currentTheme = chosen
-                    RprPrefs.setTheme(this@MainActivity, chosen)
-                },
-                onClearCache = {
-                    scope.launch {
-                        val freed = CacheManager.clearAllCaches(this@MainActivity)
-                        cacheSizeBytes = 0L
-                        Toast.makeText(
-                            this@MainActivity,
-                            "Cache dibersihkan (${Formatters.formatSize(freed)})",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                },
-                onChangeDefaultDir = {
-                    showSettings = false
-                    showDefaultDirPicker = true
-                },
-                onOpenPasswordVault = {
-                    showSettings = false
-                    BiometricAuthHelper.authenticateOrFallback(
-                        context = this@MainActivity,
-                        title = getString(R.string.vault_biometric_title),
-                        subtitle = getString(R.string.vault_biometric_subtitle),
-                        onAuthenticated = { showPasswordVault = true },
-                        onError = { err ->
-                            Toast.makeText(this@MainActivity, err, Toast.LENGTH_SHORT).show()
-                        }
-                    )
-                },
-                onOpenDuplicateFinder = {
-                    showSettings = false
-                    showDuplicateFinder = true
-                },
-                onDismiss = { showSettings = false }
-            )
-        }
-
         if (showPasswordVault) {
             PasswordVaultDialog(onDismiss = { showPasswordVault = false })
         }
 
         if (showDuplicateFinder) {
             DuplicateArchivesDialog(
-                archives = archives,
+                archives = archiveItems.map { it.file },
                 onDeleteDuplicates = { toDelete ->
                     showDuplicateFinder = false
                     scope.launch {
@@ -997,31 +1115,7 @@ class MainActivity : FragmentActivity() {
                     Button(
                         onClick = {
                             pendingInstallPackageFile = null
-                            if (!ApkInstaller.canInstallPackages(this@MainActivity)) {
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    getString(R.string.apk_install_permission_needed),
-                                    Toast.LENGTH_LONG
-                                ).show()
-                                ApkInstaller.openInstallPermissionSettings(this@MainActivity)
-                                return@Button
-                            }
-                            scope.launch {
-                                apkInstallStatus = pkgFile.name
-                                val res = ApkInstaller.installFromArchive(
-                                    context = this@MainActivity,
-                                    archiveFile = pkgFile,
-                                    onProgress = { msg -> apkInstallStatus = msg }
-                                )
-                                apkInstallStatus = null
-                                res.onFailure { err ->
-                                    Toast.makeText(
-                                        this@MainActivity,
-                                        getString(R.string.apk_install_failed, err.message ?: "Error"),
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                }
-                            }
+                            triggerDirectApkInstall(pkgFile)
                         }
                     ) {
                         Text(stringResource(R.string.apk_install_action))

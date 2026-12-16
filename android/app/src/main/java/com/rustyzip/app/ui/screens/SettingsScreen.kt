@@ -1,0 +1,593 @@
+package com.rustyzip.app.ui.screens
+
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Android
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.FileCopy
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.rustyzip.app.R
+import com.rustyzip.app.core.AppUpdater
+import com.rustyzip.app.core.Formatters
+import com.rustyzip.app.core.ReleaseInfo
+import com.rustyzip.app.core.RprPrefs
+import com.rustyzip.app.core.StorageModule
+import com.rustyzip.app.core.UpdateCheckResult
+import com.rustyzip.app.ui.components.ChangelogDialog
+import com.rustyzip.app.ui.components.UpdateAvailableDialog
+import com.rustyzip.app.ui.theme.AppThemeOption
+import kotlinx.coroutines.launch
+import java.io.File
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun SettingsScreen(
+    cacheSizeBytes: Long,
+    defaultDestDir: File,
+    currentTheme: AppThemeOption,
+    onSelectTheme: (AppThemeOption) -> Unit,
+    onClearCache: () -> Unit,
+    onChangeDefaultDir: () -> Unit,
+    onOpenPasswordVault: () -> Unit,
+    onOpenDuplicateFinder: () -> Unit,
+    onOpenAppBackup: () -> Unit,
+    onInstallUpdateApk: (File) -> Unit,
+    onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val versionName = remember {
+        runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.1.0"
+        }.getOrDefault("1.1.0")
+    }
+    val defaultDestRelPath = remember(defaultDestDir.absolutePath) {
+        StorageModule.relativePath(defaultDestDir)
+    }
+
+    var defaultRecovery by remember { mutableIntStateOf(RprPrefs.getDefaultRecoveryPercent(context)) }
+    var defaultAutoVerify by remember { mutableStateOf(RprPrefs.getDefaultAutoVerify(context)) }
+
+    var showChangelog by remember { mutableStateOf(false) }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var availableRelease by remember { mutableStateOf<ReleaseInfo?>(null) }
+
+    BackHandler(onBack = onClose)
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = stringResource(R.string.settings_title),
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                navigationIcon = {
+                    IconButton(onClick = onClose) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.action_back)
+                        )
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            // 1. Appearance
+            item(key = "section_appearance") {
+                SettingsSection(title = stringResource(R.string.settings_section_appearance)) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Palette,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = stringResource(R.string.settings_theme_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_theme_subtitle),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val orderedThemes = listOf(
+                                AppThemeOption.RUSTY_COPPER,
+                                AppThemeOption.DYNAMIC,
+                                AppThemeOption.MIDNIGHT_OCEAN,
+                                AppThemeOption.EMERALD_FOREST,
+                                AppThemeOption.ROYAL_VIOLET
+                            )
+                            orderedThemes.forEach { option ->
+                                val selected = option == currentTheme
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { onSelectTheme(option) },
+                                    leadingIcon = {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clip(CircleShape)
+                                                .background(option.swatchColor)
+                                                .border(
+                                                    width = 1.dp,
+                                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+                                                    shape = CircleShape
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (selected) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Check,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(11.dp)
+                                                )
+                                            }
+                                        }
+                                    },
+                                    label = { Text(stringResource(option.labelRes)) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Compression & Storage
+            item(key = "section_compression") {
+                SettingsSection(title = stringResource(R.string.settings_section_compression)) {
+                    Column {
+                        // Default Output Folder
+                        SettingsActionRow(
+                            icon = Icons.Default.Folder,
+                            title = stringResource(R.string.settings_output_dir_title),
+                            subtitle = defaultDestRelPath,
+                            subtitleColor = MaterialTheme.colorScheme.primary,
+                            onClick = onChangeDefaultDir
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+                        // Default Recovery Record Selector
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.compress_recovery_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                listOf(
+                                    -1 to stringResource(R.string.compress_recovery_auto),
+                                    0 to stringResource(R.string.compress_recovery_off),
+                                    5 to "5%",
+                                    10 to "10%"
+                                ).forEach { (pct, label) ->
+                                    FilterChip(
+                                        selected = defaultRecovery == pct,
+                                        onClick = {
+                                            defaultRecovery = pct
+                                            RprPrefs.setDefaultRecoveryPercent(context, pct)
+                                        },
+                                        label = { Text(label) }
+                                    )
+                                }
+                            }
+                        }
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+                        // Auto-Verify Switch
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    val next = !defaultAutoVerify
+                                    defaultAutoVerify = next
+                                    RprPrefs.setDefaultAutoVerify(context, next)
+                                }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.compress_auto_verify),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = stringResource(R.string.compress_auto_verify_sub),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Switch(
+                                checked = defaultAutoVerify,
+                                onCheckedChange = { enabled ->
+                                    defaultAutoVerify = enabled
+                                    RprPrefs.setDefaultAutoVerify(context, enabled)
+                                }
+                            )
+                        }
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+
+                        // Preview Cache Row
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CleaningServices,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.settings_cache_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = stringResource(
+                                        R.string.settings_cache_used,
+                                        Formatters.formatSize(cacheSizeBytes)
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            OutlinedButton(
+                                onClick = onClearCache,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                            ) {
+                                Text(stringResource(R.string.settings_clear_cache))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Tools & Security
+            item(key = "section_tools") {
+                SettingsSection(title = stringResource(R.string.settings_section_tools)) {
+                    Column {
+                        SettingsActionRow(
+                            icon = Icons.Default.Fingerprint,
+                            title = stringResource(R.string.settings_vault_button),
+                            subtitle = stringResource(R.string.settings_vault_sub),
+                            onClick = onOpenPasswordVault
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                        SettingsActionRow(
+                            icon = Icons.Default.FileCopy,
+                            title = stringResource(R.string.settings_duplicates_button),
+                            subtitle = stringResource(R.string.settings_duplicates_sub),
+                            onClick = onOpenDuplicateFinder
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                        SettingsActionRow(
+                            icon = Icons.Default.Android,
+                            title = stringResource(R.string.settings_app_backup_button),
+                            subtitle = stringResource(R.string.settings_app_backup_sub),
+                            onClick = onOpenAppBackup
+                        )
+                    }
+                }
+            }
+
+            // 4. Updates & Changelog
+            item(key = "section_updates") {
+                SettingsSection(title = stringResource(R.string.settings_section_updates)) {
+                    Column {
+                        SettingsActionRow(
+                            icon = Icons.Default.SystemUpdate,
+                            title = stringResource(R.string.settings_check_updates),
+                            subtitle = if (isCheckingUpdate) {
+                                stringResource(R.string.update_checking)
+                            } else {
+                                stringResource(R.string.settings_check_updates_sub, versionName)
+                            },
+                            trailing = if (isCheckingUpdate) {
+                                {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                }
+                            } else null,
+                            onClick = {
+                                if (isCheckingUpdate) return@SettingsActionRow
+                                isCheckingUpdate = true
+                                scope.launch {
+                                    val res = AppUpdater.checkLatestRelease(versionName)
+                                    isCheckingUpdate = false
+                                    res.onSuccess { checkResult ->
+                                        when (checkResult) {
+                                            is UpdateCheckResult.UpdateAvailable -> {
+                                                availableRelease = checkResult.release
+                                            }
+                                            is UpdateCheckResult.UpToDate -> {
+                                                Toast.makeText(
+                                                    context,
+                                                    context.getString(R.string.update_up_to_date, versionName),
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        }
+                                    }.onFailure { err ->
+                                        Toast.makeText(
+                                            context,
+                                            context.getString(R.string.update_check_failed, err.message ?: "Error"),
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                }
+                            }
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                        SettingsActionRow(
+                            icon = Icons.Default.History,
+                            title = stringResource(R.string.settings_changelog),
+                            subtitle = stringResource(R.string.settings_changelog_sub),
+                            onClick = { showChangelog = true }
+                        )
+                    }
+                }
+            }
+
+            // 5. About RustyZip
+            item(key = "section_about") {
+                SettingsSection(title = stringResource(R.string.settings_section_about)) {
+                    Column {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.Info,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column {
+                                    Text(
+                                        text = stringResource(R.string.app_name),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.about_version, "v$versionName"),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = stringResource(R.string.about_description),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = stringResource(R.string.about_license_notice),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                        SettingsActionRow(
+                            icon = Icons.AutoMirrored.Filled.OpenInNew,
+                            title = stringResource(R.string.about_github_button),
+                            subtitle = "github.com/MorteVoces/RustyZip",
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(
+                                            Intent.ACTION_VIEW,
+                                            Uri.parse("https://github.com/MorteVoces/RustyZip")
+                                        )
+                                    )
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+
+            item { Spacer(Modifier.height(16.dp)) }
+        }
+    }
+
+    if (showChangelog) {
+        ChangelogDialog(onDismiss = { showChangelog = false })
+    }
+
+    availableRelease?.let { release ->
+        UpdateAvailableDialog(
+            release = release,
+            onInstallApk = { apkFile ->
+                availableRelease = null
+                onInstallUpdateApk(apkFile)
+            },
+            onDismiss = { availableRelease = null }
+        )
+    }
+}
+
+@Composable
+private fun SettingsSection(
+    title: String,
+    content: @Composable () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            )
+        ) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SettingsActionRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    subtitleColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    trailing: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = subtitleColor,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        if (trailing != null) {
+            trailing()
+        } else {
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}

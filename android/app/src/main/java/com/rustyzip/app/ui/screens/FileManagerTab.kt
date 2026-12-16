@@ -75,7 +75,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,10 +89,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rustyzip.app.R
 import com.rustyzip.app.core.ArchiveFormat
+import com.rustyzip.app.core.FileCategory
+import com.rustyzip.app.core.FileItem
 import com.rustyzip.app.core.Formatters
 import com.rustyzip.app.core.SortBy
 import com.rustyzip.app.core.StorageModule
-import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
 
@@ -101,11 +101,17 @@ import java.util.Locale
 @Composable
 fun FileManagerTab(
     currentDir: File,
-    refreshKey: Int,
+    items: List<FileItem>,
+    isLoading: Boolean,
+    selectedCategory: FileCategory,
+    sortBy: SortBy,
     scrollToTopTrigger: Int = 0,
     isMultiZipMode: Boolean,
     multiZipPacks: List<List<File>>,
     activePackIndex: Int,
+    onSelectCategory: (FileCategory) -> Unit,
+    onSelectSortBy: (SortBy) -> Unit,
+    onRefresh: () -> Unit,
     onEnterMultiZipMode: () -> Unit,
     onExitMultiZipMode: () -> Unit,
     onSelectPack: (Int) -> Unit,
@@ -125,14 +131,10 @@ fun FileManagerTab(
     onNewFolder: (File) -> Unit
 ) {
     val haptics = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
-    var files by remember { mutableStateOf<List<File>>(emptyList()) }
-    var isRefreshing by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var showSearch by remember { mutableStateOf(false) }
-    var sortBy by remember { mutableStateOf(SortBy.NAME) }
     var showSortMenu by remember { mutableStateOf(false) }
     var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
     var previewImagesState by remember { mutableStateOf<Pair<List<File>, Int>?>(null) }
@@ -143,21 +145,14 @@ fun FileManagerTab(
         }
     }
 
-    LaunchedEffect(currentDir, sortBy, refreshKey) {
-        files = StorageModule.listDirectory(currentDir, sortBy)
+    LaunchedEffect(currentDir, selectedCategory) {
         selectedPaths = emptySet()
     }
 
-    fun reloadDirectory() {
-        scope.launch {
-            isRefreshing = true
-            files = StorageModule.listDirectory(currentDir, sortBy)
-            isRefreshing = false
-        }
-    }
-
     val isMultiSelect = selectedPaths.isNotEmpty() && !isMultiZipMode
-    val canGoUp = currentDir.absolutePath != StorageModule.storageRoot.absolutePath && currentDir.parentFile != null
+    val canGoUp = selectedCategory == FileCategory.ALL &&
+        currentDir.absolutePath != StorageModule.storageRoot.absolutePath &&
+        currentDir.parentFile != null
 
     val nonEmptyPackCount = remember(multiZipPacks) {
         multiZipPacks.count { it.isNotEmpty() }
@@ -177,7 +172,7 @@ fun FileManagerTab(
         }
     }
 
-    BackHandler(enabled = showSearch || isMultiSelect || isMultiZipMode || canGoUp) {
+    BackHandler(enabled = showSearch || isMultiSelect || isMultiZipMode || selectedCategory != FileCategory.ALL || canGoUp) {
         when {
             showSearch -> {
                 showSearch = false
@@ -185,15 +180,16 @@ fun FileManagerTab(
             }
             isMultiSelect -> selectedPaths = emptySet()
             isMultiZipMode -> onExitMultiZipMode()
+            selectedCategory != FileCategory.ALL -> onSelectCategory(FileCategory.ALL)
             canGoUp -> onNavigateDir(currentDir.parentFile!!)
         }
     }
 
-    val filtered = remember(files, searchQuery) {
-        if (searchQuery.isBlank()) files
+    val filtered = remember(items, searchQuery) {
+        if (searchQuery.isBlank()) items
         else {
             val q = searchQuery.lowercase(Locale.ROOT)
-            files.filter { it.name.lowercase(Locale.ROOT).contains(q) }
+            items.filter { it.name.lowercase(Locale.ROOT).contains(q) }
         }
     }
 
@@ -261,27 +257,27 @@ fun FileManagerTab(
                                 selectedPaths = if (selectedPaths.size == filtered.size) {
                                     emptySet()
                                 } else {
-                                    filtered.map { it.absolutePath }.toSet()
+                                    filtered.map { it.file.absolutePath }.toSet()
                                 }
                             }) {
                                 Icon(Icons.Default.SelectAll, contentDescription = stringResource(R.string.action_select_all))
                             }
                             IconButton(onClick = {
-                                val chosen = filtered.filter { it.absolutePath in selectedPaths }
+                                val chosen = filtered.filter { it.file.absolutePath in selectedPaths }.map { it.file }
                                 onMoveSelected(chosen)
                                 selectedPaths = emptySet()
                             }) {
                                 Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = stringResource(R.string.action_move))
                             }
                             IconButton(onClick = {
-                                val chosen = filtered.filter { it.absolutePath in selectedPaths }
+                                val chosen = filtered.filter { it.file.absolutePath in selectedPaths }.map { it.file }
                                 onCopySelected(chosen)
                                 selectedPaths = emptySet()
                             }) {
                                 Icon(Icons.Default.ContentCopy, contentDescription = stringResource(R.string.action_copy))
                             }
                             IconButton(onClick = {
-                                val chosen = filtered.filter { it.absolutePath in selectedPaths }
+                                val chosen = filtered.filter { it.file.absolutePath in selectedPaths }.map { it.file }
                                 onShareSelected(chosen)
                                 selectedPaths = emptySet()
                             }) {
@@ -289,7 +285,7 @@ fun FileManagerTab(
                             }
                             if (selectedPaths.size == 1) {
                                 IconButton(onClick = {
-                                    val target = filtered.firstOrNull { it.absolutePath in selectedPaths }
+                                    val target = filtered.firstOrNull { it.file.absolutePath in selectedPaths }?.file
                                     if (target != null) onRenameFile(target)
                                     selectedPaths = emptySet()
                                 }) {
@@ -297,7 +293,7 @@ fun FileManagerTab(
                                 }
                             }
                             IconButton(onClick = {
-                                val chosen = filtered.filter { it.absolutePath in selectedPaths }
+                                val chosen = filtered.filter { it.file.absolutePath in selectedPaths }.map { it.file }
                                 onDeleteSelected(chosen)
                                 selectedPaths = emptySet()
                             }) {
@@ -349,7 +345,7 @@ fun FileManagerTab(
                                                 Text(if (option == sortBy) "✓ $label" else label)
                                             },
                                             onClick = {
-                                                sortBy = option
+                                                onSelectSortBy(option)
                                                 showSortMenu = false
                                             }
                                         )
@@ -373,7 +369,7 @@ fun FileManagerTab(
                 isMultiSelect -> {
                     ExtendedFloatingActionButton(
                         onClick = {
-                            val chosen = filtered.filter { it.absolutePath in selectedPaths }
+                            val chosen = filtered.filter { it.file.absolutePath in selectedPaths }.map { it.file }
                             onCompressSelected(chosen, currentDir)
                             selectedPaths = emptySet()
                         },
@@ -455,35 +451,61 @@ fun FileManagerTab(
                 }
             }
 
-            // Breadcrumbs bar
+            // Breadcrumbs bar (shown on ALL folder browse mode)
+            if (selectedCategory == FileCategory.ALL) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    breadcrumbs.forEachIndexed { idx, (dir, label) ->
+                        if (idx > 0) {
+                            Icon(
+                                Icons.Default.ChevronRight,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (idx == breadcrumbs.lastIndex) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            fontWeight = if (idx == breadcrumbs.lastIndex) FontWeight.Bold else FontWeight.Normal,
+                            modifier = Modifier
+                                .clickable { onNavigateDir(dir) }
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            // Quick Category Filter Bar: All | Photos | Videos | APK | Docs
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                breadcrumbs.forEachIndexed { idx, (dir, label) ->
-                    if (idx > 0) {
-                        Icon(
-                            Icons.Default.ChevronRight,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (idx == breadcrumbs.lastIndex) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        fontWeight = if (idx == breadcrumbs.lastIndex) FontWeight.Bold else FontWeight.Normal,
-                        modifier = Modifier
-                            .clickable { onNavigateDir(dir) }
-                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                listOf(
+                    FileCategory.ALL to R.string.filter_all,
+                    FileCategory.PHOTOS to R.string.filter_photos,
+                    FileCategory.VIDEOS to R.string.filter_videos,
+                    FileCategory.APK to R.string.filter_apk,
+                    FileCategory.DOCS to R.string.filter_docs
+                ).forEach { (cat, labelRes) ->
+                    FilterChip(
+                        selected = selectedCategory == cat,
+                        onClick = { onSelectCategory(cat) },
+                        label = { Text(stringResource(labelRes)) }
                     )
                 }
             }
@@ -498,7 +520,7 @@ fun FileManagerTab(
                 ) {
                     AssistChip(
                         onClick = {
-                            val chosen = filtered.filter { it.absolutePath in selectedPaths }
+                            val chosen = filtered.filter { it.file.absolutePath in selectedPaths }.map { it.file }
                             onCompressSelected(chosen, currentDir)
                             selectedPaths = emptySet()
                         },
@@ -507,7 +529,7 @@ fun FileManagerTab(
                     )
                     AssistChip(
                         onClick = {
-                            selectedPaths = filtered.map { it.absolutePath }.toSet()
+                            selectedPaths = filtered.map { it.file.absolutePath }.toSet()
                         },
                         leadingIcon = { Icon(Icons.Default.SelectAll, null, Modifier.size(18.dp)) },
                         label = { Text(stringResource(R.string.action_select_all)) }
@@ -516,8 +538,8 @@ fun FileManagerTab(
             }
 
             PullToRefreshBox(
-                isRefreshing = isRefreshing,
-                onRefresh = ::reloadDirectory,
+                isRefreshing = isLoading,
+                onRefresh = onRefresh,
                 modifier = Modifier.fillMaxSize()
             ) {
                 if (filtered.isEmpty()) {
@@ -534,10 +556,10 @@ fun FileManagerTab(
                             )
                             Spacer(Modifier.height(12.dp))
                             Text(
-                                text = if (searchQuery.isNotBlank()) {
-                                    stringResource(R.string.empty_search_results)
-                                } else {
-                                    stringResource(R.string.empty_folder)
+                                text = when {
+                                    searchQuery.isNotBlank() -> stringResource(R.string.empty_search_results)
+                                    selectedCategory != FileCategory.ALL -> stringResource(R.string.empty_category)
+                                    else -> stringResource(R.string.empty_folder)
                                 },
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -550,7 +572,7 @@ fun FileManagerTab(
                                 }) {
                                     Text(stringResource(R.string.action_reset_search))
                                 }
-                            } else {
+                            } else if (selectedCategory == FileCategory.ALL) {
                                 Button(onClick = { onNewFolder(currentDir) }) {
                                     Icon(
                                         imageVector = Icons.Default.CreateNewFolder,
@@ -570,11 +592,12 @@ fun FileManagerTab(
                         contentPadding = PaddingValues(bottom = 88.dp, start = 12.dp, end = 12.dp, top = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        items(filtered, key = { it.absolutePath }) { file ->
+                        items(filtered, key = { it.file.absolutePath }) { item ->
+                            val file = item.file
                             val isSelected = file.absolutePath in selectedPaths
                             val assignedPackNum = if (isMultiZipMode) filePackNumberMap[file.absolutePath] else null
                             FileRowCard(
-                                file = file,
+                                item = item,
                                 selected = isSelected || assignedPackNum != null,
                                 isMultiZipMode = isMultiZipMode,
                                 assignedPackNumber = assignedPackNum,
@@ -583,7 +606,7 @@ fun FileManagerTab(
                                 onClick = {
                                     when {
                                         isMultiZipMode -> {
-                                            if (file.isDirectory) {
+                                            if (item.isDir) {
                                                 onNavigateDir(file)
                                             } else {
                                                 onToggleFileInActivePack(file)
@@ -598,10 +621,12 @@ fun FileManagerTab(
                                         }
                                         else -> {
                                             when {
-                                                file.isDirectory -> onNavigateDir(file)
-                                                ArchiveFormat.isArchiveFile(file.name) -> onOpenArchive(file)
-                                                PreviewHelper.isImageEntry(file.name) -> {
-                                                    val imgs = filtered.filter { it.isFile && PreviewHelper.isImageEntry(it.name) }
+                                                item.isDir -> onNavigateDir(file)
+                                                ArchiveFormat.isArchiveFile(item.name) -> onOpenArchive(file)
+                                                PreviewHelper.isImageEntry(item.name) -> {
+                                                    val imgs = filtered
+                                                        .filter { !it.isDir && PreviewHelper.isImageEntry(it.name) }
+                                                        .map { it.file }
                                                     val idx = imgs.indexOfFirst { it.absolutePath == file.absolutePath }.coerceAtLeast(0)
                                                     previewImagesState = imgs to idx
                                                 }
@@ -610,9 +635,11 @@ fun FileManagerTab(
                                         }
                                     }
                                 },
-                                onThumbnailClick = if (!file.isDirectory && PreviewHelper.isImageEntry(file.name)) {
+                                onThumbnailClick = if (!item.isDir && PreviewHelper.isImageEntry(item.name)) {
                                     {
-                                        val imgs = filtered.filter { it.isFile && PreviewHelper.isImageEntry(it.name) }
+                                        val imgs = filtered
+                                            .filter { !it.isDir && PreviewHelper.isImageEntry(it.name) }
+                                            .map { it.file }
                                         val idx = imgs.indexOfFirst { it.absolutePath == file.absolutePath }.coerceAtLeast(0)
                                         previewImagesState = imgs to idx
                                     }
@@ -630,8 +657,8 @@ fun FileManagerTab(
                                 },
                                 onOpen = {
                                     when {
-                                        file.isDirectory -> onNavigateDir(file)
-                                        ArchiveFormat.isArchiveFile(file.name) -> onOpenArchive(file)
+                                        item.isDir -> onNavigateDir(file)
+                                        ArchiveFormat.isArchiveFile(item.name) -> onOpenArchive(file)
                                         else -> onOpenRegularFile(file)
                                     }
                                 },
@@ -662,7 +689,7 @@ fun FileManagerTab(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FileRowCard(
-    file: File,
+    item: FileItem,
     selected: Boolean,
     isMultiZipMode: Boolean,
     assignedPackNumber: Int?,
@@ -681,12 +708,14 @@ private fun FileRowCard(
     onDetails: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val file = item.file
+    val ext = remember(item.name) { item.name.substringAfterLast('.', "").lowercase(Locale.ROOT) }
     val icon: ImageVector = when {
-        file.isDirectory -> Icons.Default.Folder
-        ArchiveFormat.isArchiveFile(file.name) -> Icons.Default.FolderZip
-        file.extension.lowercase(Locale.ROOT) in setOf("jpg", "jpeg", "png", "webp", "gif", "heic") -> Icons.Default.Image
-        file.extension.lowercase(Locale.ROOT) in setOf("mp4", "mkv", "mov", "avi", "webm") -> Icons.Default.VideoFile
-        file.extension.lowercase(Locale.ROOT) in setOf("mp3", "aac", "m4a", "flac", "ogg", "wav") -> Icons.Default.AudioFile
+        item.isDir -> Icons.Default.Folder
+        ArchiveFormat.isArchiveFile(item.name) -> Icons.Default.FolderZip
+        ext in setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "bmp") -> Icons.Default.Image
+        ext in setOf("mp4", "mkv", "mov", "avi", "webm") -> Icons.Default.VideoFile
+        ext in setOf("mp3", "aac", "m4a", "flac", "ogg", "wav") -> Icons.Default.AudioFile
         else -> Icons.AutoMirrored.Filled.InsertDriveFile
     }
     var menuExpanded by remember(file.absolutePath) { mutableStateOf(false) }
@@ -709,13 +738,13 @@ private fun FileRowCard(
                 .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = if (showOverflowMenu) 4.dp else 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            val isImage = !file.isDirectory && PreviewHelper.isImageEntry(file.name)
-            val thumbnail by produceState<Bitmap?>(initialValue = null, key1 = file.absolutePath, key2 = file.lastModified()) {
+            val isImage = !item.isDir && PreviewHelper.isImageEntry(item.name)
+            val thumbnail by produceState<Bitmap?>(initialValue = null, key1 = file.absolutePath, key2 = item.lastModified) {
                 value = if (isImage) loadLocalThumbnail(file, maxDim = 160) else null
             }
             Surface(
                 color = if (selected) MaterialTheme.colorScheme.primary
-                else if (file.isDirectory) MaterialTheme.colorScheme.primaryContainer
+                else if (item.isDir) MaterialTheme.colorScheme.primaryContainer
                 else MaterialTheme.colorScheme.secondaryContainer,
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
@@ -726,7 +755,7 @@ private fun FileRowCard(
                     if (thumbnail != null) {
                         Image(
                             bitmap = thumbnail!!.asImageBitmap(),
-                            contentDescription = file.name,
+                            contentDescription = item.name,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
@@ -749,7 +778,7 @@ private fun FileRowCard(
                             imageVector = if (selected && !isMultiZipMode) Icons.Default.CheckCircle else icon,
                             contentDescription = null,
                             tint = if (selected) MaterialTheme.colorScheme.onPrimary
-                            else if (file.isDirectory) MaterialTheme.colorScheme.onPrimaryContainer
+                            else if (item.isDir) MaterialTheme.colorScheme.onPrimaryContainer
                             else MaterialTheme.colorScheme.onSecondaryContainer
                         )
                     }
@@ -758,18 +787,17 @@ private fun FileRowCard(
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = file.name,
+                    text = item.name,
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(Modifier.height(2.dp))
-                val subtitle = if (file.isDirectory) {
-                    val count = file.list()?.size ?: 0
-                    "$count item • ${Formatters.formatDate(file.lastModified())}"
+                val subtitle = if (item.isDir) {
+                    "${item.childCount} item • ${Formatters.formatDate(item.lastModified)}"
                 } else {
-                    "${Formatters.formatSize(file.length())} • ${Formatters.formatDate(file.lastModified())}"
+                    "${Formatters.formatSize(item.size)} • ${Formatters.formatDate(item.lastModified)}"
                 }
                 Text(
                     text = subtitle,
@@ -797,7 +825,7 @@ private fun FileRowCard(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                         )
                     }
-                } else if (file.isDirectory) {
+                } else if (item.isDir) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         shape = RoundedCornerShape(50),
@@ -843,7 +871,7 @@ private fun FileRowCard(
                                 onCompress()
                             }
                         )
-                        if (!file.isDirectory) {
+                        if (!item.isDir) {
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.action_share)) },
                                 leadingIcon = { Icon(Icons.Default.Share, null) },

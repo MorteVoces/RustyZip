@@ -4,6 +4,8 @@ tools/cargo/
 tools/rustup/
 tools/gradle/
 tools/gradle-home/
+tools/signing/
+android/app/src/main/assets/changelog.md
 
 # Rust build artifacts
 rust-core/target/

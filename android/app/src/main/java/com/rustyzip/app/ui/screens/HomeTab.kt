@@ -21,12 +21,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Android
-import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -67,7 +67,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rustyzip.app.R
-import com.rustyzip.app.core.ArchiveFormat
+import com.rustyzip.app.core.ArchiveItem
 import com.rustyzip.app.core.Formatters
 import com.rustyzip.app.core.StorageStats
 import java.io.File
@@ -76,7 +76,7 @@ import java.io.File
 @Composable
 fun HomeTab(
     storageStats: StorageStats,
-    archives: List<File>,
+    archives: List<ArchiveItem>,
     isRefreshing: Boolean,
     scrollToTopTrigger: Int = 0,
     onRefresh: () -> Unit,
@@ -86,6 +86,7 @@ fun HomeTab(
     onGoToAllArchives: () -> Unit,
     onGoToFileManager: () -> Unit,
     onOpenAppBackup: () -> Unit,
+    onInstallApkFromZip: () -> Unit,
     onOpenArchive: (File) -> Unit,
     onExtractArchive: (File) -> Unit,
     onShareArchive: (File) -> Unit,
@@ -102,7 +103,7 @@ fun HomeTab(
     }
 
     val recentArchives = remember(archives) {
-        archives.sortedByDescending { it.lastModified() }.take(5)
+        archives.sortedByDescending { it.lastModified }.take(5)
     }
 
     Scaffold(
@@ -268,56 +269,24 @@ fun HomeTab(
                                 modifier = Modifier.weight(1f)
                             )
                         }
-                        Card(
-                            onClick = onOpenAppBackup,
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
-                            ),
-                            modifier = Modifier.fillMaxWidth()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.primary,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.size(40.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Default.Android,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onPrimary
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = stringResource(R.string.home_action_app_backup),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.home_action_app_backup_sub),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Icon(
-                                    imageVector = Icons.Default.ChevronRight,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                            QuickActionCard(
+                                icon = Icons.Default.Android,
+                                title = stringResource(R.string.home_action_app_backup),
+                                subtitle = stringResource(R.string.home_action_app_backup_sub),
+                                onClick = onOpenAppBackup,
+                                modifier = Modifier.weight(1f)
+                            )
+                            QuickActionCard(
+                                icon = Icons.Default.InstallMobile,
+                                title = stringResource(R.string.home_action_install_zip),
+                                subtitle = stringResource(R.string.home_action_install_zip_sub),
+                                onClick = onInstallApkFromZip,
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                     }
                 }
@@ -382,8 +351,8 @@ fun HomeTab(
                         }
                     }
                 } else {
-                    items(recentArchives, key = { it.absolutePath }) { file ->
-                        val extLabel = remember(file.name) { ArchiveFormat.extensionLabel(file.name) }
+                    items(recentArchives, key = { it.file.absolutePath }) { item ->
+                        val file = item.file
                         var showMenu by remember(file.absolutePath) { mutableStateOf(false) }
                         Card(
                             colors = CardDefaults.cardColors(
@@ -406,7 +375,7 @@ fun HomeTab(
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Text(
-                                            text = extLabel,
+                                            text = item.extLabel,
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -417,14 +386,14 @@ fun HomeTab(
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = file.name,
+                                        text = item.name,
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Medium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "${Formatters.formatSize(file.length())} • ${Formatters.formatDate(file.lastModified())}",
+                                        text = "${Formatters.formatSize(item.size)} • ${Formatters.formatDate(item.lastModified)}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1

@@ -223,4 +223,43 @@
     <string name="apk_install_success">Aplikasi berhasil diinstall!</string>
     <string name="apk_install_failed">Instalasi gagal: %1$s</string>
     <string name="apk_install_no_apk">Tidak ada file APK ditemukan di dalam arsip</string>
+
+    <!-- v1.1.0 Home Install from ZIP, File Filters, Settings, Changelog & Updater -->
+    <string name="home_action_install_zip">Install dari ZIP</string>
+    <string name="home_action_install_zip_sub">APK, APKS, XAPK, ZIP</string>
+    <string name="choose_apk_archive">Pilih Arsip APK atau ZIP</string>
+
+    <string name="filter_all">Semua</string>
+    <string name="filter_photos">Foto</string>
+    <string name="filter_videos">Video</string>
+    <string name="filter_apk">APK</string>
+    <string name="filter_docs">Dokumen</string>
+    <string name="empty_category">Tidak ada file di kategori ini</string>
+
+    <string name="settings_section_appearance">Tampilan</string>
+    <string name="settings_section_compression">Kompresi &amp; Penyimpanan</string>
+    <string name="settings_section_tools">Utilitas &amp; Keamanan</string>
+    <string name="settings_section_updates">Pembaruan &amp; Riwayat</string>
+    <string name="settings_section_about">Tentang RustyZip</string>
+    <string name="settings_app_backup_button">Backup Aplikasi Terinstall</string>
+    <string name="settings_app_backup_sub">Kemas aplikasi &amp; Split APK ke ZIP</string>
+    <string name="settings_vault_sub">Kelola password arsip dengan aman</string>
+    <string name="settings_duplicates_sub">Temukan arsip identik dengan BLAKE3</string>
+    <string name="settings_check_updates">Periksa Pembaruan</string>
+    <string name="settings_check_updates_sub">Versi saat ini v%1$s</string>
+    <string name="settings_changelog">Catatan Perubahan (Changelog)</string>
+    <string name="settings_changelog_sub">Lihat fitur baru di setiap versi</string>
+
+    <string name="changelog_title">Catatan Perubahan</string>
+    <string name="changelog_empty">Catatan perubahan tidak tersedia.</string>
+    <string name="update_checking">Memeriksa pembaruan…</string>
+    <string name="update_up_to_date">Sudah versi terbaru (v%1$s)</string>
+    <string name="update_check_failed">Gagal memeriksa pembaruan: %1$s</string>
+    <string name="update_available_title">Pembaruan Tersedia</string>
+    <string name="update_new_version">Versi %1$s</string>
+    <string name="update_size_label">Ukuran unduhan: %1$s</string>
+    <string name="update_download_install">Unduh &amp; Install</string>
+    <string name="update_downloading">Mengunduh %1$s / %2$s…</string>
+    <string name="update_open_github">Buka di GitHub</string>
+    <string name="update_download_failed">Unduhan gagal: %1$s</string>
 </resources>

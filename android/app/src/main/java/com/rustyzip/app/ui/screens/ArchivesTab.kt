@@ -74,18 +74,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rustyzip.app.R
-import com.rustyzip.app.core.ArchiveFormat
+import com.rustyzip.app.core.ArchiveItem
 import com.rustyzip.app.core.FolderSortBy
 import com.rustyzip.app.core.Formatters
 import com.rustyzip.app.core.SortBy
-import com.rustyzip.app.core.StorageModule
 import java.io.File
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ArchivesTab(
-    archives: List<File>,
+    archives: List<ArchiveItem>,
     isLoading: Boolean,
     scrollToTopTrigger: Int = 0,
     onRefresh: () -> Unit,
@@ -128,26 +127,26 @@ fun ArchivesTab(
             val q = searchQuery.lowercase(Locale.ROOT)
             archives.filter {
                 it.name.lowercase(Locale.ROOT).contains(q) ||
-                    (it.parentFile?.name?.lowercase(Locale.ROOT)?.contains(q) == true)
+                    it.parentRelPath.lowercase(Locale.ROOT).contains(q)
             }
         }
         when (sortBy) {
             SortBy.NAME -> base.sortedBy { it.name.lowercase(Locale.ROOT) }
-            SortBy.DATE -> base.sortedByDescending { it.lastModified() }
-            SortBy.SIZE -> base.sortedByDescending { it.length() }
-            SortBy.TYPE -> base.sortedBy { ArchiveFormat.extensionLabel(it.name) }
+            SortBy.DATE -> base.sortedByDescending { it.lastModified }
+            SortBy.SIZE -> base.sortedByDescending { it.size }
+            SortBy.TYPE -> base.sortedBy { it.extLabel }
         }
     }
 
     val grouped = remember(filtered, folderSortBy) {
-        val raw = filtered.groupBy { it.parentFile?.absolutePath ?: "" }.toList()
+        val raw = filtered.groupBy { it.parentPath }.toList()
         when (folderSortBy) {
             FolderSortBy.COUNT -> raw.sortedByDescending { it.second.size }
-            FolderSortBy.DATE -> raw.sortedByDescending { (_, files) ->
-                files.maxOfOrNull { it.lastModified() } ?: 0L
+            FolderSortBy.DATE -> raw.sortedByDescending { (_, items) ->
+                items.maxOfOrNull { it.lastModified } ?: 0L
             }
-            FolderSortBy.NAME -> raw.sortedBy { (_, files) ->
-                StorageModule.relativePath(files.first().parentFile ?: StorageModule.storageRoot).lowercase(Locale.ROOT)
+            FolderSortBy.NAME -> raw.sortedBy { (_, items) ->
+                items.first().parentRelPath.lowercase(Locale.ROOT)
             }
         }
     }
@@ -179,13 +178,13 @@ fun ArchivesTab(
                             selectedPaths = if (selectedPaths.size == filtered.size) {
                                 emptySet()
                             } else {
-                                filtered.map { it.absolutePath }.toSet()
+                                filtered.map { it.file.absolutePath }.toSet()
                             }
                         }) {
                             Icon(Icons.Default.SelectAll, contentDescription = stringResource(R.string.action_select_all))
                         }
                         IconButton(onClick = {
-                            val chosen = filtered.filter { it.absolutePath in selectedPaths }
+                            val chosen = filtered.filter { it.file.absolutePath in selectedPaths }.map { it.file }
                             onMoveSelected(chosen)
                             selectedPaths = emptySet()
                         }) {
@@ -195,7 +194,7 @@ fun ArchivesTab(
                             )
                         }
                         IconButton(onClick = {
-                            val chosen = filtered.filter { it.absolutePath in selectedPaths }
+                            val chosen = filtered.filter { it.file.absolutePath in selectedPaths }.map { it.file }
                             onShareSelected(chosen)
                             selectedPaths = emptySet()
                         }) {
@@ -205,14 +204,14 @@ fun ArchivesTab(
                             )
                         }
                         IconButton(onClick = {
-                            val chosen = filtered.filter { it.absolutePath in selectedPaths }
+                            val chosen = filtered.filter { it.file.absolutePath in selectedPaths }.map { it.file }
                             if (chosen.isNotEmpty()) onExtractArchives(chosen)
                             selectedPaths = emptySet()
                         }) {
                             Icon(Icons.Default.Unarchive, contentDescription = stringResource(R.string.action_extract))
                         }
                         IconButton(onClick = {
-                            val chosen = filtered.filter { it.absolutePath in selectedPaths }
+                            val chosen = filtered.filter { it.file.absolutePath in selectedPaths }.map { it.file }
                             onDeleteSelected(chosen)
                             selectedPaths = emptySet()
                         }) {
@@ -391,7 +390,7 @@ fun ArchivesTab(
                 ) {
                     AssistChip(
                         onClick = {
-                            val chosen = filtered.filter { it.absolutePath in selectedPaths }
+                            val chosen = filtered.filter { it.file.absolutePath in selectedPaths }.map { it.file }
                             onMoveSelected(chosen)
                             selectedPaths = emptySet()
                         },
@@ -406,7 +405,7 @@ fun ArchivesTab(
                     )
                     AssistChip(
                         onClick = {
-                            selectedPaths = filtered.map { it.absolutePath }.toSet()
+                            selectedPaths = filtered.map { it.file.absolutePath }.toSet()
                         },
                         leadingIcon = {
                             Icon(
@@ -485,9 +484,9 @@ fun ArchivesTab(
                             contentPadding = PaddingValues(bottom = 88.dp, start = 12.dp, end = 12.dp, top = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            grouped.forEach { (_, folderFiles) ->
-                                val parentDir = folderFiles.first().parentFile ?: StorageModule.storageRoot
-                                item(key = "header_${parentDir.absolutePath}") {
+                            grouped.forEach { (parentPath, folderItems) ->
+                                val parentRelPath = folderItems.first().parentRelPath
+                                item(key = "header_$parentPath") {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -502,7 +501,7 @@ fun ArchivesTab(
                                         )
                                         Spacer(Modifier.width(8.dp))
                                         Text(
-                                            text = StorageModule.relativePath(parentDir),
+                                            text = parentRelPath,
                                             style = MaterialTheme.typography.labelLarge,
                                             color = MaterialTheme.colorScheme.primary,
                                             maxLines = 1,
@@ -510,16 +509,17 @@ fun ArchivesTab(
                                             modifier = Modifier.weight(1f)
                                         )
                                         Text(
-                                            text = "${folderFiles.size}",
+                                            text = "${folderItems.size}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                 }
-                                items(folderFiles, key = { it.absolutePath }) { file ->
+                                items(folderItems, key = { it.file.absolutePath }) { item ->
+                                    val file = item.file
                                     val isSelected = file.absolutePath in selectedPaths
                                     ArchiveRowCard(
-                                        file = file,
+                                        item = item,
                                         selected = isSelected,
                                         showParentPath = false,
                                         showOverflowMenu = !isMultiSelect,
@@ -557,10 +557,11 @@ fun ArchivesTab(
                             contentPadding = PaddingValues(bottom = 88.dp, start = 12.dp, end = 12.dp, top = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            items(filtered, key = { it.absolutePath }) { file ->
+                            items(filtered, key = { it.file.absolutePath }) { item ->
+                                val file = item.file
                                 val isSelected = file.absolutePath in selectedPaths
                                 ArchiveRowCard(
-                                    file = file,
+                                    item = item,
                                     selected = isSelected,
                                     showParentPath = true,
                                     showOverflowMenu = !isMultiSelect,
@@ -599,7 +600,7 @@ fun ArchivesTab(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ArchiveRowCard(
-    file: File,
+    item: ArchiveItem,
     selected: Boolean,
     showParentPath: Boolean,
     showOverflowMenu: Boolean,
@@ -613,9 +614,7 @@ private fun ArchiveRowCard(
     onDetails: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val extLabel = remember(file.name) { ArchiveFormat.extensionLabel(file.name) }
-    val splitCount = remember(file.absolutePath) { StorageModule.findSplitParts(file).size }
-    var menuExpanded by remember(file.absolutePath) { mutableStateOf(false) }
+    var menuExpanded by remember(item.file.absolutePath) { mutableStateOf(false) }
 
     Card(
         colors = CardDefaults.cardColors(
@@ -649,7 +648,7 @@ private fun ArchiveRowCard(
                         )
                     } else {
                         Text(
-                            text = extLabel,
+                            text = item.extLabel,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -662,21 +661,21 @@ private fun ArchiveRowCard(
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = file.name,
+                        text = item.name,
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    if (splitCount > 1) {
+                    if (item.splitPartCount > 1) {
                         Spacer(Modifier.width(6.dp))
                         Surface(
                             color = MaterialTheme.colorScheme.tertiaryContainer,
                             shape = RoundedCornerShape(6.dp)
                         ) {
                             Text(
-                                text = stringResource(R.string.split_parts_badge, splitCount),
+                                text = stringResource(R.string.split_parts_badge, item.splitPartCount),
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onTertiaryContainer,
@@ -687,14 +686,14 @@ private fun ArchiveRowCard(
                 }
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = "${Formatters.formatSize(file.length())} • ${Formatters.formatDate(file.lastModified())}",
+                    text = "${Formatters.formatSize(item.size)} • ${Formatters.formatDate(item.lastModified)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
                 )
-                if (showParentPath && file.parentFile != null) {
+                if (showParentPath && item.parentRelPath.isNotBlank()) {
                     Text(
-                        text = StorageModule.relativePath(file.parentFile!!),
+                        text = item.parentRelPath,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                         maxLines = 1,
