@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
@@ -326,7 +326,27 @@ pub async fn read_entry_preview_image_cmd(
 }
 
 #[tauri::command]
-pub async fn modify_zip_cmd(
+pub async fn extract_selected_cmd(
+    archive_path: String,
+    entry_paths: Vec<String>,
+    dest_dir: String,
+    password: Option<String>,
+    overwrite: bool,
+) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        archive::extract_selected_entries(
+            Path::new(&archive_path),
+            &entry_paths,
+            Path::new(&dest_dir),
+            password.as_deref(),
+            overwrite,
+        )
+    })
+    .await
+    .map_err(|e| format!("Extract selected task failed: {}", e))?
+}
+
+async fn modify_archive_inner(
     path: String,
     add_paths: Vec<String>,
     delete_entries: Vec<String>,
@@ -335,7 +355,7 @@ pub async fn modify_zip_cmd(
 ) -> Result<usize, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let adds: Vec<PathBuf> = add_paths.into_iter().map(PathBuf::from).collect();
-        archive::modify_zip(
+        archive::modify_archive(
             Path::new(&path),
             &adds,
             &delete_entries,
@@ -345,7 +365,29 @@ pub async fn modify_zip_cmd(
         .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| format!("Modify ZIP task failed: {}", e))?
+    .map_err(|e| format!("Modify archive task failed: {}", e))?
+}
+
+#[tauri::command]
+pub async fn modify_archive_cmd(
+    path: String,
+    add_paths: Vec<String>,
+    delete_entries: Vec<String>,
+    rename_map: HashMap<String, String>,
+    password: Option<String>,
+) -> Result<usize, String> {
+    modify_archive_inner(path, add_paths, delete_entries, rename_map, password).await
+}
+
+#[tauri::command]
+pub async fn modify_zip_cmd(
+    path: String,
+    add_paths: Vec<String>,
+    delete_entries: Vec<String>,
+    rename_map: HashMap<String, String>,
+    password: Option<String>,
+) -> Result<usize, String> {
+    modify_archive_inner(path, add_paths, delete_entries, rename_map, password).await
 }
 
 #[tauri::command]
@@ -503,6 +545,117 @@ pub async fn convert_to_rzx_cmd(
         }
         Err(e) => {
             let msg = e.to_string();
+            let cancelled = msg.contains(CANCELLED_ERR_MARKER);
+            Ok(CompressProResult {
+                ok: false,
+                cancelled,
+                output_path: None,
+                file_count: None,
+                output_size: None,
+                split_count: None,
+                recovery_path: None,
+                recovery_embedded: None,
+                dedup_saved_bytes: None,
+                verified: false,
+                error: Some(if cancelled {
+                    "Operation cancelled by user".to_string()
+                } else {
+                    msg
+                }),
+            })
+        }
+    }
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn convert_archive_cmd(
+    src_path: String,
+    dest_path: String,
+    target_format: String,
+    mode: u8,
+    src_password: Option<String>,
+    dst_password: Option<String>,
+    recovery_percent: u8,
+    delete_source_after_verify: bool,
+    state: State<'_, AppState>,
+    on_progress: Channel<ProgressPayload>,
+) -> Result<CompressProResult, String> {
+    state.cancel_flag.store(false, Ordering::SeqCst);
+    let cancel = Arc::clone(&state.cancel_flag);
+
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let last_emit = Mutex::new(Instant::now() - Duration::from_millis(200));
+        let cb = |cur: u64, tot: u64, name: &str| {
+            let is_final = tot > 0 && cur >= tot;
+            let should_emit = if is_final {
+                true
+            } else if let Ok(mut guard) = last_emit.lock() {
+                if guard.elapsed() >= Duration::from_millis(65) {
+                    *guard = Instant::now();
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+
+            if should_emit {
+                let phase = if name == "verified" {
+                    "verify"
+                } else if cur < 50 {
+                    "extract"
+                } else {
+                    "compress"
+                };
+                let _ = on_progress.send(ProgressPayload {
+                    current: cur,
+                    total: tot,
+                    message: name.to_string(),
+                    phase: phase.to_string(),
+                });
+            }
+        };
+
+        archive::convert_archive(
+            Path::new(&src_path),
+            Path::new(&dest_path),
+            &target_format,
+            CompressionMode::from(mode as i32),
+            src_password.as_deref(),
+            dst_password.as_deref(),
+            recovery_percent,
+            delete_source_after_verify,
+            Some(&cb),
+            Some(cancel.as_ref()),
+        )
+    })
+    .await
+    .map_err(|e| format!("Convert archive task failed: {}", e))?;
+
+    match res {
+        Ok(resp) => {
+            if resp.ok && !resp.cancelled {
+                if let Some(ref out_p) = resp.output_path {
+                    state.add_recent_archive(out_p);
+                }
+            }
+            Ok(CompressProResult {
+                ok: resp.ok,
+                cancelled: resp.cancelled,
+                output_path: resp.output_path,
+                file_count: resp.file_count,
+                output_size: resp.output_size,
+                split_count: resp.split_count,
+                recovery_path: resp.recovery_path,
+                recovery_embedded: resp.recovery_embedded,
+                dedup_saved_bytes: resp.dedup_saved_bytes,
+                verified: resp.verified,
+                error: resp.error,
+            })
+        }
+        Err(msg) => {
             let cancelled = msg.contains(CANCELLED_ERR_MARKER);
             Ok(CompressProResult {
                 ok: false,

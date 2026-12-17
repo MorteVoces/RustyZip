@@ -18,7 +18,7 @@ pub fn set_context_menu_enabled_cmd(enabled: bool) -> Result<bool, String> {
 
 #[tauri::command]
 pub fn get_startup_action_cmd(state: State<'_, AppState>) -> Option<StartupAction> {
-    state.startup_action.lock().unwrap().take()
+    state.take_startup_action()
 }
 
 #[tauri::command]

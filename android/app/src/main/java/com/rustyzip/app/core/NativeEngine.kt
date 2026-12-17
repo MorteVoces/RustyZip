@@ -53,6 +53,13 @@ data class ExtractResult(
     val healMessage: String? = null
 )
 
+data class ExtractSelectedResult(
+    val ok: Boolean,
+    val extractedPaths: List<String> = emptyList(),
+    val count: Int = 0,
+    val error: String? = null
+)
+
 data class CompressResult(
     val ok: Boolean,
     val cancelled: Boolean = false,
@@ -183,6 +190,13 @@ object NativeEngine {
         deleteEntriesJson: String?,
         renameMapJson: String?,
         password: String?
+    ): String
+
+    private external fun nativeExtractSelected(requestJson: String): String
+
+    private external fun nativeConvertArchive(
+        requestJson: String,
+        listener: ProgressCallback?
     ): String
 
     private external fun nativeReadEntryText(
@@ -508,7 +522,91 @@ object NativeEngine {
                 error = obj.optString("error", "").ifEmpty { null }
             )
         }.getOrElse {
-            ModifyZipResult(ok = false, error = it.message ?: "Gagal mengubah arsip ZIP")
+            ModifyZipResult(ok = false, error = it.message ?: "Gagal mengubah arsip")
+        }
+    }
+
+    suspend fun extractSelected(
+        archivePath: String,
+        entryPaths: List<String>,
+        destDir: String,
+        password: String? = null,
+        overwrite: Boolean = true
+    ): ExtractSelectedResult = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = JSONObject().apply {
+                put("archivePath", archivePath)
+                put("entryPaths", JSONArray().apply { entryPaths.forEach { put(it) } })
+                put("destDir", destDir)
+                put("password", password?.ifEmpty { null } ?: JSONObject.NULL)
+                put("overwrite", overwrite)
+            }
+            val raw = nativeExtractSelected(req.toString())
+            val obj = JSONObject(raw)
+            val arr = obj.optJSONArray("extractedPaths") ?: JSONArray()
+            val paths = buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val p = arr.optString(i, "")
+                    if (p.isNotEmpty()) add(p)
+                }
+            }
+            ExtractSelectedResult(
+                ok = obj.optBoolean("ok", false),
+                extractedPaths = paths,
+                count = obj.optInt("count", paths.size),
+                error = obj.optString("error", "").ifEmpty { null }
+            )
+        }.getOrElse {
+            ExtractSelectedResult(ok = false, error = it.message ?: "Gagal mengekstrak entri terpilih")
+        }
+    }
+
+    suspend fun convertArchive(
+        srcPath: String,
+        destPath: String,
+        targetFormat: String,
+        mode: CompressionMode = CompressionMode.FAST_SMART,
+        srcPassword: String? = null,
+        dstPassword: String? = null,
+        recoveryPercent: Int = 0,
+        deleteSourceAfterVerify: Boolean = false,
+        isCancelled: () -> Boolean = { false },
+        onProgress: ((Long, Long, String) -> Unit)? = null
+    ): CompressResult = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = JSONObject().apply {
+                put("srcPath", srcPath)
+                put("destPath", destPath)
+                put("targetFormat", targetFormat)
+                put("mode", mode.code)
+                put("srcPassword", srcPassword?.ifEmpty { null } ?: JSONObject.NULL)
+                put("dstPassword", dstPassword?.ifEmpty { null } ?: JSONObject.NULL)
+                put("recoveryPercent", recoveryPercent)
+                put("deleteSourceAfterVerify", deleteSourceAfterVerify)
+            }
+            val cb = object : ProgressCallback {
+                override fun onProgress(current: Long, total: Long, currentFile: String) {
+                    onProgress?.invoke(current, total, currentFile)
+                }
+
+                override fun isCancelled(): Boolean = isCancelled()
+            }
+            val raw = nativeConvertArchive(req.toString(), cb)
+            val obj = JSONObject(raw)
+            CompressResult(
+                ok = obj.optBoolean("ok", false),
+                cancelled = obj.optBoolean("cancelled", false),
+                outputPath = obj.optString("outputPath", "").ifEmpty { null },
+                fileCount = obj.optInt("fileCount", 0),
+                outputSize = obj.optLong("outputSize", 0L),
+                error = obj.optString("error", "").ifEmpty { null },
+                splitCount = obj.optInt("splitCount", 1),
+                recoveryPath = obj.optString("recoveryPath", "").ifEmpty { null },
+                verified = obj.optBoolean("verified", false),
+                dedupSavedBytes = obj.optLong("dedupSavedBytes", 0L)
+            )
+        }.getOrElse {
+            CompressResult(ok = false, error = it.message ?: "Gagal mengonversi arsip")
         }
     }
 

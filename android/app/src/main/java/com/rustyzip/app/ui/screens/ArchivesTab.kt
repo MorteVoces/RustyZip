@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material3.AssistChip
@@ -103,6 +104,7 @@ fun ArchivesTab(
     onShareSelected: (List<File>) -> Unit,
     onSendToPc: (List<File>) -> Unit = {},
     onExtractArchives: (List<File>) -> Unit,
+    onConvertArchive: (File) -> Unit = {},
     onRenameArchive: (File) -> Unit,
     onDetailsArchive: (File) -> Unit,
     onDeleteSelected: (List<File>) -> Unit,
@@ -711,6 +713,7 @@ fun ArchivesTab(
                                         },
                                         onOpen = { onOpenArchive(file) },
                                         onExtract = { onExtractArchives(listOf(file)) },
+                                        onConvert = { onConvertArchive(file) },
                                         onShare = { onShareSelected(listOf(file)) },
                                         onSendToPc = { onSendToPc(listOf(file)) },
                                         onMove = { onMoveSelected(listOf(file)) },
@@ -754,6 +757,7 @@ fun ArchivesTab(
                                     },
                                     onOpen = { onOpenArchive(file) },
                                     onExtract = { onExtractArchives(listOf(file)) },
+                                    onConvert = { onConvertArchive(file) },
                                     onShare = { onShareSelected(listOf(file)) },
                                     onSendToPc = { onSendToPc(listOf(file)) },
                                     onMove = { onMoveSelected(listOf(file)) },
@@ -859,6 +863,7 @@ private fun ArchiveRowCard(
     onLongClick: () -> Unit,
     onOpen: () -> Unit,
     onExtract: () -> Unit,
+    onConvert: () -> Unit = {},
     onShare: () -> Unit,
     onSendToPc: () -> Unit = {},
     onMove: () -> Unit,
@@ -989,6 +994,14 @@ private fun ArchiveRowCard(
                             onClick = {
                                 menuExpanded = false
                                 onExtract()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_convert_format)) },
+                            leadingIcon = { Icon(Icons.Default.SwapHoriz, null) },
+                            onClick = {
+                                menuExpanded = false
+                                onConvert()
                             }
                         )
                         DropdownMenuItem(

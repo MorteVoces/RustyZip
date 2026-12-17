@@ -84,7 +84,7 @@ export const CompressModal: React.FC<CompressModalProps> = ({
   };
 
   const handleBrowseOutput = async () => {
-    const chosen = await pickSaveArchivePath(outputPath, format.split(".")[0]);
+    const chosen = await pickSaveArchivePath(outputPath, format);
     if (chosen) {
       setOutputPath(chosen);
     }

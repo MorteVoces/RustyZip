@@ -2,6 +2,16 @@
 
 All notable changes to **RustyZip** are documented in this file.
 
+## [2.0.2] - 2026-12-17
+
+### Fixed
+- **Windows Close Button (`onCloseRequested`):** Added missing `core:window:allow-destroy` (and related window control) capabilities in Tauri v2 so clicking **X** or pressing `Alt+F4` closes RustyZip cleanly instead of being silently rejected.
+- **Multiple Window Instances on Multi-File Open:** Added `tauri-plugin-single-instance` with race-free startup queuing (`frontend_ready`) and a 180 ms batch debounce so opening or right-clicking multiple `.rzx`/archive files at once focuses the existing window and coalesces them into a single action instead of spawning separate app windows (including a confirmation-backed batch extract flow for multiple archives).
+
+### Improved
+- **Native Windows Desktop Polish:** Centered the window and deferred `show()` until after the first rendered frame (`visible: false`) to eliminate startup white flash, added Windows taskbar progress bar mirroring for active jobs (`setProgressBar`), disabled unintended browser text selection (`user-select: none`, preserved on inputs/code), and suppressed default WebView context menus & browser shortcuts in production builds.
+- **Non-Blocking Startup & Optimized Release Binary:** Moved `list_drives` and Phone Link server start/stop/config commands onto `spawn_blocking`, shifted Phone Link auto-start off the main `setup` thread, and configured `[profile.release]` (`opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = true`, `panic = "abort"`).
+
 ## [2.0.1] - 2026-12-16
 
 ### Added

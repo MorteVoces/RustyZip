@@ -115,6 +115,16 @@ pub struct ModifyZipResponse {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ExtractSelectedResponse {
+    pub ok: bool,
+    pub extracted_paths: Vec<String>,
+    pub count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ReadEntryTextResponse {
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -153,6 +163,9 @@ pub enum CompressionMode {
     Balanced = 2,
     Max = 3,
 }
+
+pub type CompressMode = CompressionMode;
+pub type ProgressCallback<'a> = dyn Fn(u64, u64, &str) + 'a;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

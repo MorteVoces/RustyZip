@@ -22,6 +22,7 @@ pub struct AppState {
     pub settings: Mutex<DesktopSettings>,
     pub cancel_flag: Arc<AtomicBool>,
     pub startup_action: Mutex<Option<StartupAction>>,
+    pub frontend_ready: AtomicBool,
 }
 
 impl AppState {
@@ -53,6 +54,35 @@ impl AppState {
             settings: Mutex::new(settings),
             cancel_flag: Arc::new(AtomicBool::new(false)),
             startup_action: Mutex::new(startup_action),
+            frontend_ready: AtomicBool::new(false),
+        }
+    }
+
+    pub fn take_startup_action(&self) -> Option<StartupAction> {
+        let mut guard = self.startup_action.lock().unwrap();
+        self.frontend_ready
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        guard.take()
+    }
+
+    pub fn push_instance_action(&self, incoming: StartupAction) {
+        let mut guard = self.startup_action.lock().unwrap();
+        if self.frontend_ready.load(std::sync::atomic::Ordering::SeqCst) {
+            drop(guard);
+            let _ = self.app_handle.emit("single-instance-action", &incoming);
+            return;
+        }
+        match guard.as_mut() {
+            Some(existing) if existing.action == incoming.action => {
+                for p in incoming.paths {
+                    if !existing.paths.iter().any(|e| e.eq_ignore_ascii_case(&p)) {
+                        existing.paths.push(p);
+                    }
+                }
+            }
+            _ => {
+                *guard = Some(incoming);
+            }
         }
     }
 
@@ -150,7 +180,9 @@ impl AppState {
         self.save_link_config(&cfg);
         *self.link_server.lock().unwrap() = Some(server);
 
-        Ok(self.link_status_snapshot())
+        let snap = self.link_status_snapshot();
+        let _ = self.app_handle.emit("link-event", ());
+        Ok(snap)
     }
 
     pub fn stop_link_server_internal(&self) -> LinkStatusResponse {

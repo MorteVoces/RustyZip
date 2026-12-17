@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { getCurrentWindow, ProgressBarStatus } from "@tauri-apps/api/window";
+import { confirm } from "@tauri-apps/plugin-dialog";
 import {
   LayoutGrid,
   List as ListIcon,
@@ -10,6 +12,7 @@ import {
 } from "lucide-react";
 import {
   api,
+  buildConvertedOutputPath,
   formatBytes,
   getBaseName,
   getParentDir,
@@ -21,6 +24,7 @@ import {
 import type {
   ActiveJobState,
   CompressProRequest,
+  ConvertArchiveRequest,
   DefaultPathsInfo,
   DesktopSettings,
   DiscoveredDevice,
@@ -31,15 +35,19 @@ import type {
   LinkStatusResponse,
   NavTab,
   ProgressPayload,
+  SelectedArchiveEntrySummary,
+  StartupAction,
   TrustedPeer,
 } from "./types/rustyzip";
 import { Sidebar } from "./components/Sidebar";
 import { Inspector } from "./components/Inspector";
 import { CompressModal } from "./components/CompressModal";
 import { ExtractModal } from "./components/ExtractModal";
+import { ConvertModal } from "./components/ConvertModal";
+import { ConfirmDeleteModal } from "./components/ActionOverlays";
 import { HomeView } from "./components/views/HomeView";
-import { ArchivesView } from "./components/views/ArchivesView";
-import { FilesView } from "./components/views/FilesView";
+import { ArchivesView, type ArchivesViewHandle } from "./components/views/ArchivesView";
+import { FilesView, type FilesViewHandle } from "./components/views/FilesView";
 import { PhoneLinkView } from "./components/views/PhoneLinkView";
 import { ToolkitView, type ToolkitToolId } from "./components/views/ToolkitView";
 import { SettingsView } from "./components/views/SettingsView";
@@ -76,6 +84,10 @@ export function App() {
   const [selectedDrive, setSelectedDrive] = useState<DriveInfo | null>(null);
   const [selectedFileItems, setSelectedFileItems] = useState<FsEntry[]>([]);
   const [openedArchivePath, setOpenedArchivePath] = useState<string | null>(null);
+  const [selectedArchiveEntries, setSelectedArchiveEntries] = useState<
+    SelectedArchiveEntrySummary[]
+  >([]);
+  const [openArchiveEditable, setOpenArchiveEditable] = useState(false);
   const [inspectorArchive, setInspectorArchive] = useState<{
     path: string;
     name: string;
@@ -86,21 +98,46 @@ export function App() {
 
   // Toolkit initial routing
   const [toolkitTool, setToolkitTool] = useState<ToolkitToolId>("heal");
-  const [toolkitArchivePath, setToolkitArchivePath] = useState<string | null>(null);
+  const [toolkitArchivePath] = useState<string | null>(null);
   const [toolkitSearchRoot, setToolkitSearchRoot] = useState<string | null>(null);
 
   // Modals & Drag-Drop state
   const [compressModalPaths, setCompressModalPaths] = useState<string[] | null>(null);
   const [compressModalFormat, setCompressModalFormat] = useState<string>("rzx");
   const [extractModalPath, setExtractModalPath] = useState<string | null>(null);
+  const [convertModalPaths, setConvertModalPaths] = useState<string[] | null>(null);
+  const [deleteConfirmPaths, setDeleteConfirmPaths] = useState<string[] | null>(null);
+  const [deletingLocal, setDeletingLocal] = useState(false);
   const [showPairModal, setShowPairModal] = useState(false);
 
   const [isNativeDropHovering, setIsNativeDropHovering] = useState(false);
   const [isPhonePillDropHovered, setIsPhonePillDropHovered] = useState(false);
   const phonePillRef = useRef<HTMLButtonElement | null>(null);
+  const archivesViewRef = useRef<ArchivesViewHandle | null>(null);
+  const filesViewRef = useRef<FilesViewHandle | null>(null);
 
   // Active job progress + Toast
   const [activeJob, setActiveJob] = useState<ActiveJobState | null>(null);
+  const activeJobRef = useRef<ActiveJobState | null>(null);
+  activeJobRef.current = activeJob;
+  const activeTabRef = useRef<NavTab>(activeTab);
+  activeTabRef.current = activeTab;
+  const openedArchivePathRef = useRef<string | null>(openedArchivePath);
+  openedArchivePathRef.current = openedArchivePath;
+  const settingsRef = useRef<DesktopSettings>(settings);
+  settingsRef.current = settings;
+  const linkStatusRef = useRef<LinkStatusResponse | null>(linkStatus);
+  linkStatusRef.current = linkStatus;
+  const handleSendToPhoneAddrRef = useRef<
+    (
+      addr: string,
+      secretHex: string,
+      route: string,
+      paths: string[],
+      autoPackRzx: boolean
+    ) => Promise<void>
+  >(async () => {});
+  const handleExtractHereRef = useRef<(archivePath: string) => Promise<void>>(async () => {});
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
   const notify = useCallback((text: string, isError = false) => {
@@ -151,8 +188,178 @@ export function App() {
     }
   }, [settings.accent]);
 
-  // Initial load + Startup CLI action
+  // Reveal window after first dark frame to avoid startup white flash
   useEffect(() => {
+    const raf = requestAnimationFrame(() => {
+      void getCurrentWindow().show().catch(() => {});
+    });
+    return () => cancelAnimationFrame(raf);
+  }, []);
+
+  // Native desktop polish: suppress default WebView context menu & browser shortcuts in production
+  useEffect(() => {
+    if (import.meta.env.DEV) return;
+
+    const onContextMenu = (e: MouseEvent) => {
+      if (e.defaultPrevented) return;
+      const target = e.target as HTMLElement | null;
+      const isEditable =
+        Boolean(target) &&
+        (["INPUT", "TEXTAREA"].includes(target!.tagName) || target!.isContentEditable);
+      const hasSelection = Boolean(window.getSelection()?.toString());
+      if (!isEditable && !hasSelection) {
+        e.preventDefault();
+      }
+    };
+
+    const onBrowserShortcut = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+      if (
+        e.key === "F5" ||
+        (mod && (key === "r" || key === "p" || key === "s" || key === "f" || key === "g"))
+      ) {
+        e.preventDefault();
+      }
+    };
+
+    window.addEventListener("contextmenu", onContextMenu);
+    window.addEventListener("keydown", onBrowserShortcut);
+    return () => {
+      window.removeEventListener("contextmenu", onContextMenu);
+      window.removeEventListener("keydown", onBrowserShortcut);
+    };
+  }, []);
+
+  // Mirror active job progress to the Windows taskbar button
+  const lastTaskbarStateRef = useRef<string>("");
+  useEffect(() => {
+    const win = getCurrentWindow();
+    if (!activeJob) {
+      if (lastTaskbarStateRef.current !== "none") {
+        lastTaskbarStateRef.current = "none";
+        void win.setProgressBar({ status: ProgressBarStatus.None }).catch(() => {});
+      }
+      return;
+    }
+
+    if (activeJob.total > 0) {
+      const pct = Math.max(0, Math.min(100, Math.round((activeJob.current / activeJob.total) * 100)));
+      const key = `normal:${pct}`;
+      if (lastTaskbarStateRef.current !== key) {
+        lastTaskbarStateRef.current = key;
+        void win
+          .setProgressBar({ status: ProgressBarStatus.Normal, progress: pct })
+          .catch(() => {});
+      }
+    } else if (lastTaskbarStateRef.current !== "indeterminate") {
+      lastTaskbarStateRef.current = "indeterminate";
+      void win.setProgressBar({ status: ProgressBarStatus.Indeterminate }).catch(() => {});
+    }
+  }, [activeJob]);
+
+  const dispatchIncomingAction = useCallback(
+    async (
+      incoming: StartupAction,
+      overrideSettings?: DesktopSettings,
+      overrideLink?: LinkStatusResponse | null
+    ) => {
+      if (!incoming || incoming.paths.length === 0) return;
+      const sett = overrideSettings ?? settingsRef.current;
+      const link = overrideLink ?? linkStatusRef.current;
+
+      if (incoming.action === "compress") {
+        setCompressModalFormat(sett.defaultFormat || "rzx");
+        setCompressModalPaths(incoming.paths);
+      } else if (incoming.action === "extract") {
+        if (incoming.paths.length === 1) {
+          setExtractModalPath(incoming.paths[0]);
+        } else {
+          const ok = await confirm(
+            `Extract ${incoming.paths.length} archives into their own folders?`,
+            {
+              title: "Batch Extract",
+              kind: "info",
+              okLabel: "Extract All",
+              cancelLabel: "Cancel",
+            }
+          );
+          if (ok) {
+            for (const archivePath of incoming.paths) {
+              await handleExtractHereRef.current(archivePath);
+            }
+          }
+        }
+      } else if (incoming.action === "inspect") {
+        setOpenedArchivePath(incoming.paths[0]);
+        setActiveTab("archives");
+        if (incoming.paths.length > 1) {
+          notify(
+            `Opened ${getBaseName(incoming.paths[0])}. ${incoming.paths.length - 1} more archive(s) selected — right-click to batch extract.`
+          );
+        }
+      } else if (incoming.action === "send_to_phone") {
+        setActiveTab("phone-link");
+        const peer = link?.trustedPeers?.[0];
+        if (peer && link) {
+          const addr = `${peer.lastAddr}:${link.port || 47821}`;
+          void handleSendToPhoneAddrRef.current(
+            addr,
+            "",
+            peer.lastRoute,
+            incoming.paths,
+            link.config.autoPackRzx
+          );
+        } else {
+          notify("Pair a phone first to send right-clicked files.", true);
+        }
+      }
+    },
+    [notify]
+  );
+
+  // Initial load + Startup CLI action + Single-instance listener (with batch debounce)
+  useEffect(() => {
+    let batchTimer: ReturnType<typeof setTimeout> | null = null;
+    let pendingBatch: StartupAction | null = null;
+
+    const flushBatch = () => {
+      batchTimer = null;
+      if (!pendingBatch) return;
+      const toRun = pendingBatch;
+      pendingBatch = null;
+      void dispatchIncomingAction(toRun);
+    };
+
+    const queueBatch = (incoming: StartupAction) => {
+      if (!incoming || incoming.paths.length === 0) return;
+      if (pendingBatch && pendingBatch.action === incoming.action) {
+        const seen = new Set(pendingBatch.paths.map((p) => p.toLowerCase()));
+        for (const p of incoming.paths) {
+          const key = p.toLowerCase();
+          if (!seen.has(key)) {
+            seen.add(key);
+            pendingBatch.paths.push(p);
+          }
+        }
+      } else {
+        if (pendingBatch) {
+          if (batchTimer) clearTimeout(batchTimer);
+          const prev = pendingBatch;
+          pendingBatch = null;
+          void dispatchIncomingAction(prev);
+        }
+        pendingBatch = { action: incoming.action, paths: [...incoming.paths] };
+      }
+      if (batchTimer) clearTimeout(batchTimer);
+      batchTimer = setTimeout(flushBatch, 180);
+    };
+
+    const unlistenSingleInstance = listen<StartupAction>("single-instance-action", (event) => {
+      queueBatch(event.payload);
+    });
+
     void (async () => {
       const [drv, paths, sett, cm, link] = await Promise.all([
         api.listDrives(),
@@ -167,35 +374,18 @@ export function App() {
       setContextMenuEnabled(cm);
       setLinkStatus(link);
 
+      await unlistenSingleInstance;
       const startup = await api.getStartupAction();
       if (startup && startup.paths.length > 0) {
-        if (startup.action === "compress") {
-          setCompressModalFormat(sett.defaultFormat || "rzx");
-          setCompressModalPaths(startup.paths);
-        } else if (startup.action === "extract") {
-          setExtractModalPath(startup.paths[0]);
-        } else if (startup.action === "inspect") {
-          setOpenedArchivePath(startup.paths[0]);
-          setActiveTab("archives");
-        } else if (startup.action === "send_to_phone") {
-          setActiveTab("phone-link");
-          const peer = link.trustedPeers[0];
-          if (peer) {
-            const addr = `${peer.lastAddr}:${link.port || 47821}`;
-            void handleSendToPhoneAddr(
-              addr,
-              "",
-              peer.lastRoute,
-              startup.paths,
-              link.config.autoPackRzx
-            );
-          } else {
-            notify("Pair a phone first to send right-clicked files.", true);
-          }
-        }
+        void dispatchIncomingAction(startup, sett, link);
       }
     })();
-  }, []);
+
+    return () => {
+      if (batchTimer) clearTimeout(batchTimer);
+      void unlistenSingleInstance.then((u) => u());
+    };
+  }, [dispatchIncomingAction]);
 
   // Listen to LinkEvents emitted from Rust LinkServer
   useEffect(() => {
@@ -254,6 +444,7 @@ export function App() {
     },
     [handleJobProgress, notify, refreshLinkStatus]
   );
+  handleSendToPhoneAddrRef.current = handleSendToPhoneAddr;
 
   const handleSendPathsToDefaultPhone = useCallback(
     async (paths: string[]) => {
@@ -307,6 +498,8 @@ export function App() {
 
         if (overPill) {
           void handleSendPathsToDefaultPhone(paths);
+        } else if (activeTabRef.current === "archives" && openedArchivePathRef.current) {
+          void archivesViewRef.current?.addPathsFromDrop(paths);
         } else if (paths.length === 1 && isArchivePath(paths[0])) {
           setInspectorArchive({ path: paths[0], name: getBaseName(paths[0]) });
           setExtractModalPath(paths[0]);
@@ -321,6 +514,194 @@ export function App() {
       void unlistenPromise.then((u) => u());
     };
   }, [handleSendPathsToDefaultPhone, settings.defaultFormat]);
+
+  // Close-window guard while active job is running
+  useEffect(() => {
+    const win = getCurrentWindow();
+    const unlistenPromise = win.onCloseRequested(async (event) => {
+      const runningJob = activeJobRef.current;
+      if (!runningJob) return;
+      const ok = await confirm(
+        `"${runningJob.title}" is currently running. Cancel the operation and close RustyZip?`,
+        {
+          title: "Operation in Progress",
+          kind: "warning",
+          okLabel: "Cancel & Close",
+          cancelLabel: "Keep Running",
+        }
+      );
+      if (!ok) {
+        event.preventDefault();
+      } else {
+        void api.cancelActiveJob();
+      }
+    });
+
+    return () => {
+      void unlistenPromise.then((u) => u());
+    };
+  }, []);
+
+  // Global Windows keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inInput =
+        Boolean(target) &&
+        (["INPUT", "TEXTAREA", "SELECT"].includes(target!.tagName) ||
+          target!.isContentEditable);
+
+      if (e.key === "Escape") {
+        if (deleteConfirmPaths) {
+          e.preventDefault();
+          setDeleteConfirmPaths(null);
+          return;
+        }
+        if (convertModalPaths) {
+          e.preventDefault();
+          setConvertModalPaths(null);
+          return;
+        }
+        if (compressModalPaths) {
+          e.preventDefault();
+          setCompressModalPaths(null);
+          return;
+        }
+        if (extractModalPath) {
+          e.preventDefault();
+          setExtractModalPath(null);
+          return;
+        }
+        if (showPairModal) {
+          e.preventDefault();
+          setShowPairModal(false);
+          return;
+        }
+        if (filesViewRef.current?.closeMenus()) {
+          e.preventDefault();
+          return;
+        }
+        if (archivesViewRef.current?.closeMenus()) {
+          e.preventDefault();
+          return;
+        }
+        if (!inInput) {
+          if (activeTab === "files") {
+            filesViewRef.current?.clearSelection();
+          } else if (activeTab === "archives") {
+            archivesViewRef.current?.clearSelection();
+          }
+        }
+        return;
+      }
+
+      if (inInput) return;
+
+      const hasModalOpen = Boolean(
+        compressModalPaths ||
+          extractModalPath ||
+          convertModalPaths ||
+          deleteConfirmPaths ||
+          showPairModal ||
+          filesViewRef.current?.hasOpenOverlay() ||
+          archivesViewRef.current?.hasOpenOverlay()
+      );
+      if (hasModalOpen) return;
+
+      const isCtrlOrMeta = e.ctrlKey || e.metaKey;
+      const lowerKey = e.key.toLowerCase();
+
+      if (isCtrlOrMeta && lowerKey === "a") {
+        if (activeTab === "files" && filesCurrentPath) {
+          e.preventDefault();
+          filesViewRef.current?.selectAll();
+        } else if (activeTab === "archives" && openedArchivePath) {
+          e.preventDefault();
+          archivesViewRef.current?.selectAll();
+        }
+        return;
+      }
+
+      if (isCtrlOrMeta && lowerKey === "f") {
+        if (activeTab === "files" && filesCurrentPath) {
+          e.preventDefault();
+          filesViewRef.current?.focusSearch();
+        } else if (activeTab === "archives") {
+          e.preventDefault();
+          archivesViewRef.current?.focusSearch();
+        }
+        return;
+      }
+
+      if (e.key === "Delete") {
+        if (activeTab === "files" && filesCurrentPath && selectedFileItems.length > 0) {
+          e.preventDefault();
+          filesViewRef.current?.triggerDelete();
+        } else if (
+          activeTab === "archives" &&
+          openedArchivePath &&
+          selectedArchiveEntries.length > 0
+        ) {
+          e.preventDefault();
+          archivesViewRef.current?.triggerDelete();
+        }
+        return;
+      }
+
+      if (e.key === "F2") {
+        if (activeTab === "files" && filesCurrentPath && selectedFileItems.length === 1) {
+          e.preventDefault();
+          filesViewRef.current?.triggerRename();
+        } else if (
+          activeTab === "archives" &&
+          openedArchivePath &&
+          selectedArchiveEntries.length === 1
+        ) {
+          e.preventDefault();
+          archivesViewRef.current?.triggerRename();
+        }
+        return;
+      }
+
+      if (e.key === "Backspace") {
+        if (activeTab === "files" && filesCurrentPath) {
+          e.preventDefault();
+          filesViewRef.current?.goUp();
+        } else if (activeTab === "archives" && openedArchivePath) {
+          e.preventDefault();
+          archivesViewRef.current?.goUp();
+        }
+        return;
+      }
+
+      if (e.key === "Enter") {
+        if (target && (target.tagName === "BUTTON" || target.tagName === "A")) {
+          return;
+        }
+        if (activeTab === "files") {
+          e.preventDefault();
+          filesViewRef.current?.triggerOpenSelected();
+        } else if (activeTab === "archives") {
+          e.preventDefault();
+          archivesViewRef.current?.triggerOpenSelected();
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    activeTab,
+    compressModalPaths,
+    convertModalPaths,
+    deleteConfirmPaths,
+    extractModalPath,
+    filesCurrentPath,
+    openedArchivePath,
+    selectedArchiveEntries.length,
+    selectedFileItems.length,
+    showPairModal,
+  ]);
 
   // Archive operations
   const handleStartCompress = async (req: CompressProRequest) => {
@@ -345,6 +726,7 @@ export function App() {
             res.verified ? " · Verified" : ""
           })`
         );
+        filesViewRef.current?.refresh();
         await refreshSettings();
       } else {
         notify(res.error ?? "Compression failed", !res.cancelled);
@@ -369,6 +751,7 @@ export function App() {
       overwrite: true,
     });
   };
+  handleExtractHereRef.current = handleExtractHere;
 
   const handleStartExtract = async (opts: {
     archivePath: string;
@@ -401,6 +784,7 @@ export function App() {
             res.healed && res.healMessage ? ` (${res.healMessage})` : ""
           }`
         );
+        filesViewRef.current?.refresh();
         await refreshSettings();
       } else {
         notify(res.error ?? "Extraction failed", !res.cancelled);
@@ -409,6 +793,128 @@ export function App() {
       notify(String(err), true);
     } finally {
       setActiveJob(null);
+    }
+  };
+
+  const handleStartConvert = async (req: ConvertArchiveRequest) => {
+    setConvertModalPaths(null);
+    if (req.srcPaths.length === 0) return;
+
+    let succeeded = 0;
+    let failed = 0;
+    let cancelled = false;
+    let lastOut = "";
+
+    try {
+      for (let i = 0; i < req.srcPaths.length; i++) {
+        const srcPath = req.srcPaths[i];
+        const destPath =
+          req.srcPaths.length === 1 && req.destPath
+            ? req.destPath
+            : buildConvertedOutputPath(srcPath, req.targetFormat, req.destDir);
+
+        const jobTitle =
+          req.srcPaths.length > 1
+            ? `Converting (${i + 1}/${req.srcPaths.length}) to .${req.targetFormat}`
+            : `Converting to .${req.targetFormat}`;
+
+        setActiveJob({
+          title: jobTitle,
+          phase: "extract",
+          current: 0,
+          total: 100,
+          message: getBaseName(srcPath),
+          cancellable: true,
+        });
+
+        try {
+          const res = await api.convertArchive(
+            {
+              srcPath,
+              destPath,
+              targetFormat: req.targetFormat,
+              mode: req.mode,
+              srcPassword: req.srcPassword,
+              dstPassword: req.dstPassword,
+              recoveryPercent: req.recoveryPercent,
+              deleteSourceAfterVerify: req.deleteSourceAfterVerify,
+            },
+            (p) => handleJobProgress(jobTitle, p)
+          );
+
+          if (res.cancelled) {
+            cancelled = true;
+            break;
+          }
+          if (res.ok) {
+            succeeded += 1;
+            lastOut = res.outputPath ?? destPath;
+            if (
+              req.deleteSourceAfterVerify &&
+              openedArchivePath &&
+              openedArchivePath.toLowerCase() === srcPath.toLowerCase()
+            ) {
+              setOpenedArchivePath(null);
+            }
+          } else {
+            failed += 1;
+            if (req.srcPaths.length === 1) {
+              notify(res.error ?? "Conversion failed", true);
+            }
+          }
+        } catch (err) {
+          failed += 1;
+          if (req.srcPaths.length === 1) {
+            notify(String(err), true);
+          }
+        }
+      }
+
+      if (cancelled) {
+        notify(`Conversion cancelled (${succeeded} completed)`);
+      } else if (req.srcPaths.length === 1 && succeeded === 1) {
+        notify(
+          `Converted to ${getBaseName(lastOut)} (.${req.targetFormat}) · Verified`
+        );
+      } else if (failed > 0 && succeeded > 0) {
+        notify(`Converted ${succeeded} archive(s), ${failed} failed`, true);
+      } else if (failed > 0 && req.srcPaths.length > 1) {
+        notify(`All ${failed} conversions failed`, true);
+      } else if (succeeded > 0) {
+        notify(`Converted ${succeeded} archive(s) to .${req.targetFormat}`);
+      }
+
+      filesViewRef.current?.refresh();
+      archivesViewRef.current?.refresh();
+      await refreshSettings();
+    } finally {
+      setActiveJob(null);
+    }
+  };
+
+  const handleConfirmAppDelete = async () => {
+    if (!deleteConfirmPaths || deleteConfirmPaths.length === 0) return;
+    setDeletingLocal(true);
+    try {
+      const count = await api.deleteLocalPaths(deleteConfirmPaths);
+      notify(`Deleted ${count} item${count === 1 ? "" : "s"}`);
+      const deletedSet = new Set(deleteConfirmPaths.map((p) => p.toLowerCase()));
+      if (openedArchivePath && deletedSet.has(openedArchivePath.toLowerCase())) {
+        setOpenedArchivePath(null);
+      }
+      if (inspectorArchive && deletedSet.has(inspectorArchive.path.toLowerCase())) {
+        setInspectorArchive(null);
+      }
+      setSelectedFileItems((prev) =>
+        prev.filter((it) => !deletedSet.has(it.path.toLowerCase()))
+      );
+      setDeleteConfirmPaths(null);
+      filesViewRef.current?.refresh();
+      archivesViewRef.current?.refresh();
+    } catch (err) {
+      notify(String(err), true);
+    } finally {
+      setDeletingLocal(false);
     }
   };
 
@@ -500,7 +1006,16 @@ export function App() {
       }
     }
     if (inspectorArchive) {
-      return { kind: "archive", ...inspectorArchive };
+      const isOpenInArchives =
+        activeTab === "archives" &&
+        Boolean(openedArchivePath && openedArchivePath === inspectorArchive.path);
+      return {
+        kind: "archive",
+        ...inspectorArchive,
+        isOpen: isOpenInArchives,
+        editable: isOpenInArchives ? openArchiveEditable : undefined,
+        selectedEntries: isOpenInArchives ? selectedArchiveEntries : undefined,
+      };
     }
     return { kind: "none" };
   })();
@@ -546,6 +1061,8 @@ export function App() {
 
   const handleGlobalRefresh = async () => {
     await Promise.all([refreshDrives(), refreshLinkStatus(), refreshSettings()]);
+    filesViewRef.current?.refresh();
+    archivesViewRef.current?.refresh();
     notify("Refreshed");
   };
 
@@ -699,8 +1216,10 @@ export function App() {
 
           {activeTab === "archives" && (
             <ArchivesView
+              ref={archivesViewRef}
               viewMode={viewMode}
               openedArchivePath={openedArchivePath}
+              isNativeDropHovering={isNativeDropHovering && !isPhonePillDropHovered}
               defaultScanRoots={
                 defaultPaths
                   ? [defaultPaths.downloadsDir, defaultPaths.desktopDir, defaultPaths.documentsDir]
@@ -711,6 +1230,10 @@ export function App() {
                 if (p) setInspectorArchive({ path: p, name: getBaseName(p) });
               }}
               onSelectArchiveForInspector={(item) => setInspectorArchive(item)}
+              onSelectedEntriesChange={(entries, editable) => {
+                setSelectedArchiveEntries(entries);
+                setOpenArchiveEditable(editable);
+              }}
               onExtractAllPrompt={(p) => setExtractModalPath(p)}
               onNotify={notify}
             />
@@ -718,6 +1241,7 @@ export function App() {
 
           {activeTab === "files" && (
             <FilesView
+              ref={filesViewRef}
               drives={drives}
               defaultPaths={defaultPaths}
               viewMode={viewMode}
@@ -744,6 +1268,13 @@ export function App() {
                 setOpenedArchivePath(p);
                 setActiveTab("archives");
               }}
+              onCompressPaths={(paths, fmt) => {
+                setCompressModalFormat(fmt || settings.defaultFormat || "rzx");
+                setCompressModalPaths(paths);
+              }}
+              onExtractHere={(p) => void handleExtractHere(p)}
+              onConvertArchives={(paths) => setConvertModalPaths(paths)}
+              onSendToPhone={(paths) => void handleSendPathsToDefaultPhone(paths)}
               onNotify={notify}
             />
           )}
@@ -848,15 +1379,22 @@ export function App() {
           setActiveTab("archives");
         }}
         onVerifyHeal={(p) => void handleVerifyAndHeal(p)}
-        onConvertToRzx={(p) => {
-          setToolkitArchivePath(p);
-          setToolkitTool("convert");
-          setActiveTab("toolkit");
-        }}
+        onConvertArchives={(paths) => setConvertModalPaths(paths)}
         onOpenCompressModal={(paths, fmt) => {
           setCompressModalFormat(fmt || settings.defaultFormat || "rzx");
           setCompressModalPaths(paths);
         }}
+        onDeleteLocalPaths={(paths) => setDeleteConfirmPaths(paths)}
+        onRenameLocalPath={() => filesViewRef.current?.triggerRename()}
+        onExtractSelectedArchiveEntries={() =>
+          archivesViewRef.current?.triggerExtractSelected()
+        }
+        onDeleteSelectedArchiveEntries={() =>
+          archivesViewRef.current?.triggerDelete()
+        }
+        onRenameSelectedArchiveEntry={() =>
+          archivesViewRef.current?.triggerRename()
+        }
         onSendToPhone={(paths) => void handleSendPathsToDefaultPhone(paths)}
         onShredPaths={(paths) => void handleShredDirect(paths)}
         onOpenDrive={(mount) => {
@@ -924,6 +1462,29 @@ export function App() {
           archivePath={extractModalPath}
           onClose={() => setExtractModalPath(null)}
           onStartExtract={(opts) => void handleStartExtract(opts)}
+        />
+      )}
+
+      {convertModalPaths && (
+        <ConvertModal
+          initialSourcePaths={convertModalPaths}
+          defaultMode={settings.defaultMode}
+          onClose={() => setConvertModalPaths(null)}
+          onStartConvert={(req) => void handleStartConvert(req)}
+        />
+      )}
+
+      {deleteConfirmPaths && (
+        <ConfirmDeleteModal
+          title="Delete Local Item(s)"
+          message={`Permanently delete ${deleteConfirmPaths.length} selected item${
+            deleteConfirmPaths.length === 1 ? "" : "s"
+          }? This removes files and folders directly without moving them to the Recycle Bin.`}
+          items={deleteConfirmPaths.map((p) => getBaseName(p))}
+          confirmLabel={`Delete (${deleteConfirmPaths.length})`}
+          busy={deletingLocal}
+          onCancel={() => setDeleteConfirmPaths(null)}
+          onConfirm={() => void handleConfirmAppDelete()}
         />
       )}
 

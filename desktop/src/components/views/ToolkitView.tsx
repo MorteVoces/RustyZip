@@ -5,22 +5,24 @@ import {
   FileArchive,
   Flame,
   FolderOpen,
+  Lock,
+  Plus,
   RefreshCw,
   Search,
   ShieldCheck,
-  Sparkles,
   Trash2,
+  X,
 } from "lucide-react";
 import {
   api,
+  buildConvertedOutputPath,
   formatBytes,
   getBaseName,
   getParentDir,
   pickArchiveFile,
+  pickArchiveFiles,
   pickFiles,
   pickFolder,
-  pickSaveArchivePath,
-  stripArchiveExtension,
 } from "../../api/tauri";
 import type {
   ArchiveSearchMatch,
@@ -29,6 +31,27 @@ import type {
 } from "../../types/rustyzip";
 
 export type ToolkitToolId = "heal" | "search" | "duplicates" | "shred" | "convert";
+
+interface ConvertQueueItem {
+  path: string;
+  status: "pending" | "converting" | "done" | "error" | "cancelled";
+  message?: string;
+}
+
+const CONVERT_FORMATS = [
+  { id: "rzx", label: ".rzx" },
+  { id: "zip", label: ".zip" },
+  { id: "7z", label: ".7z" },
+  { id: "tar.zst", label: ".tar.zst" },
+  { id: "tar.gz", label: ".tar.gz" },
+];
+
+const CONVERT_MODES = [
+  { id: 0, label: "Store" },
+  { id: 1, label: "Smart Lossless" },
+  { id: 2, label: "Balanced" },
+  { id: 3, label: "Max" },
+];
 
 interface ToolkitViewProps {
   initialTool?: ToolkitToolId;
@@ -80,12 +103,17 @@ export const ToolkitView: React.FC<ToolkitViewProps> = ({
   const [shredConfirmed, setShredConfirmed] = useState(false);
   const [shredLoading, setShredLoading] = useState(false);
 
-  // Convert to .rzx state
-  const [convSource, setConvSource] = useState(initialArchivePath ?? "");
-  const [convOutput, setConvOutput] = useState("");
+  // Universal Batch Converter state
+  const [convQueue, setConvQueue] = useState<ConvertQueueItem[]>(() =>
+    initialArchivePath ? [{ path: initialArchivePath, status: "pending" }] : []
+  );
+  const [convTargetFormat, setConvTargetFormat] = useState("rzx");
+  const [convDestDir, setConvDestDir] = useState("");
   const [convMode, setConvMode] = useState(2);
-  const [convRecovery, setConvRecovery] = useState(-1);
-  const [convPassword, setConvPassword] = useState("");
+  const [convRecovery, setConvRecovery] = useState(3);
+  const [convSrcPassword, setConvSrcPassword] = useState("");
+  const [convDstPassword, setConvDstPassword] = useState("");
+  const [convDeleteSource, setConvDeleteSource] = useState(false);
   const [convLoading, setConvLoading] = useState(false);
 
   useEffect(() => {
@@ -95,10 +123,19 @@ export const ToolkitView: React.FC<ToolkitViewProps> = ({
   useEffect(() => {
     if (initialArchivePath) {
       setHealPath(initialArchivePath);
-      setConvSource(initialArchivePath);
-      const dir = getParentDir(initialArchivePath);
-      const stem = stripArchiveExtension(getBaseName(initialArchivePath));
-      setConvOutput(`${dir}${dir.endsWith("\\") ? "" : "\\"}${stem}.rzx`);
+      setConvQueue((prev) => {
+        if (
+          prev.some(
+            (item) => item.path.toLowerCase() === initialArchivePath.toLowerCase()
+          )
+        ) {
+          return prev;
+        }
+        return [...prev, { path: initialArchivePath, status: "pending" }];
+      });
+      if (initialArchivePath.toLowerCase().endsWith(".rzx")) {
+        setConvTargetFormat("zip");
+      }
     }
   }, [initialArchivePath]);
 
@@ -139,9 +176,9 @@ export const ToolkitView: React.FC<ToolkitViewProps> = ({
     },
     {
       id: "convert" as const,
-      title: "Convert to .rzx",
-      desc: "Repack any archive into deduplicated Zstd .rzx",
-      icon: Sparkles,
+      title: "Universal Converter",
+      desc: "Batch-convert .rar, .zip, .7z, .tar.* & .rzx",
+      icon: RefreshCw,
       color: "text-amber-400",
     },
   ];
@@ -279,28 +316,122 @@ export const ToolkitView: React.FC<ToolkitViewProps> = ({
   };
 
   const handleRunConvert = async () => {
-    if (!convSource.trim() || !convOutput.trim()) return;
+    if (convQueue.length === 0) return;
     setConvLoading(true);
+    setConvQueue((prev) =>
+      prev.map((item) => ({ ...item, status: "pending", message: undefined }))
+    );
+
+    let succeeded = 0;
+    let failed = 0;
+    let cancelled = false;
+
     try {
-      const res = await api.convertToRzx(
-        convSource.trim(),
-        convOutput.trim(),
-        convMode,
-        convPassword.trim() ? convPassword : null,
-        convRecovery,
-        (p) => onJobProgress("Converting to .rzx", p)
-      );
-      if (res.ok) {
+      for (let i = 0; i < convQueue.length; i++) {
+        const src = convQueue[i].path;
+        if (cancelled) {
+          setConvQueue((prev) =>
+            prev.map((item, idx) =>
+              idx === i
+                ? { ...item, status: "cancelled", message: "Skipped" }
+                : item
+            )
+          );
+          continue;
+        }
+
+        setConvQueue((prev) =>
+          prev.map((item, idx) =>
+            idx === i ? { ...item, status: "converting", message: "Converting..." } : item
+          )
+        );
+
+        const destPath = buildConvertedOutputPath(
+          src,
+          convTargetFormat,
+          convDestDir.trim() || null
+        );
+
+        try {
+          const res = await api.convertArchive(
+            {
+              srcPath: src,
+              destPath,
+              targetFormat: convTargetFormat,
+              mode: convMode,
+              srcPassword: convSrcPassword.trim() ? convSrcPassword : null,
+              dstPassword: convDstPassword.trim() ? convDstPassword : null,
+              recoveryPercent: convRecovery,
+              deleteSourceAfterVerify: convDeleteSource,
+            },
+            (p) =>
+              onJobProgress(
+                `Converting (${i + 1}/${convQueue.length}): ${getBaseName(src)}`,
+                p
+              )
+          );
+
+          if (res.cancelled) {
+            cancelled = true;
+            setConvQueue((prev) =>
+              prev.map((item, idx) =>
+                idx === i
+                  ? { ...item, status: "cancelled", message: "Cancelled" }
+                  : item
+              )
+            );
+          } else if (res.ok) {
+            succeeded += 1;
+            const summary = `${formatBytes(res.outputSize ?? 0)}${
+              res.verified ? " · Verified" : ""
+            }${
+              res.dedupSavedBytes
+                ? ` · ${formatBytes(res.dedupSavedBytes)} deduped`
+                : ""
+            }`;
+            setConvQueue((prev) =>
+              prev.map((item, idx) =>
+                idx === i ? { ...item, status: "done", message: summary } : item
+              )
+            );
+          } else {
+            failed += 1;
+            setConvQueue((prev) =>
+              prev.map((item, idx) =>
+                idx === i
+                  ? {
+                      ...item,
+                      status: "error",
+                      message: res.error ?? "Conversion failed",
+                    }
+                  : item
+              )
+            );
+          }
+        } catch (err) {
+          failed += 1;
+          setConvQueue((prev) =>
+            prev.map((item, idx) =>
+              idx === i ? { ...item, status: "error", message: String(err) } : item
+            )
+          );
+        }
+      }
+
+      if (cancelled) {
         onNotify(
-          `Converted to .rzx (${res.fileCount ?? 0} files · ${formatBytes(
-            res.outputSize ?? 0
-          )}${res.dedupSavedBytes ? ` · ${formatBytes(res.dedupSavedBytes)} deduped` : ""})`
+          `Batch conversion cancelled (${succeeded} completed before cancel)`
+        );
+      } else if (failed > 0) {
+        onNotify(
+          `Converted ${succeeded} archive(s), ${failed} failed`,
+          succeeded === 0
         );
       } else {
-        onNotify(res.error ?? "Conversion failed", !res.cancelled);
+        onNotify(
+          `Converted ${succeeded} archive(s) to .${convTargetFormat}`
+        );
       }
-    } catch (err) {
-      onNotify(String(err), true);
     } finally {
       setConvLoading(false);
       onJobEnd();
@@ -725,101 +856,242 @@ export const ToolkitView: React.FC<ToolkitViewProps> = ({
 
         {activeTool === "convert" && (
           <div className="space-y-4">
-            <div>
-              <h3 className="text-[15px] font-semibold text-[#F1F3F5] flex items-center gap-2">
-                <RefreshCw className="w-4 h-4 text-[var(--accent)]" />
-                Convert Any Archive to .rzx
-              </h3>
-              <p className="text-[12px] text-[#8B93A4] mt-0.5">
-                Repacks ZIP, 7Z, RAR, TAR, or ISO archives into RustyZip&apos;s FastCDC-deduplicated Zstandard format with embedded Reed-Solomon recovery.
-              </p>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-[15px] font-semibold text-[#F1F3F5] flex items-center gap-2">
+                  <RefreshCw className="w-4 h-4 text-[var(--accent)]" />
+                  Universal Batch Format Converter
+                </h3>
+                <p className="text-[12px] text-[#8B93A4] mt-0.5">
+                  Convert 1 or multiple archives (.rar, .zip, .7z, .tar.*, .rzx, .iso) into .rzx, .zip, .7z, .tar.zst, or .tar.gz with integrity verification.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={convLoading}
+                  onClick={async () => {
+                    const picked = await pickArchiveFiles(true);
+                    if (picked.length === 0) return;
+                    setConvQueue((prev) => {
+                      const seen = new Set(prev.map((x) => x.path.toLowerCase()));
+                      const next = [...prev];
+                      for (const p of picked) {
+                        if (!seen.has(p.toLowerCase())) {
+                          seen.add(p.toLowerCase());
+                          next.push({ path: p, status: "pending" });
+                        }
+                      }
+                      return next;
+                    });
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[12px] text-[#E5E7EB] flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+                >
+                  <Plus className="w-3.5 h-3.5 text-[var(--accent)]" />
+                  Add Archives
+                </button>
+                {convQueue.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={convLoading}
+                    onClick={() => setConvQueue([])}
+                    className="px-2.5 py-1.5 rounded-xl bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[12px] text-[#9CA3AF] hover:text-white cursor-pointer disabled:opacity-45"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
             </div>
 
-            <div className="space-y-2.5">
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={convSource}
-                  onChange={(e) => setConvSource(e.target.value)}
-                  placeholder="Source archive (.zip, .rar, .7z, .tar.gz...)"
-                  className="flex-1 bg-[#151619] border border-[#2A2D36] rounded-xl px-3 py-2 text-[13px] text-[#F1F3F5] outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const p = await pickArchiveFile();
-                    if (p) {
-                      setConvSource(p);
-                      const dir = getParentDir(p);
-                      const stem = stripArchiveExtension(getBaseName(p));
-                      setConvOutput(`${dir}${dir.endsWith("\\") ? "" : "\\"}${stem}.rzx`);
-                    }
-                  }}
-                  className="px-3.5 py-2 rounded-xl bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[12px] text-[#E5E7EB] flex items-center gap-1.5 cursor-pointer"
-                >
-                  <FileArchive className="w-3.5 h-3.5" />
-                  Source
-                </button>
+            {/* Archive Queue */}
+            <div className="rounded-xl bg-[#151619] border border-[#2A2D36] divide-y divide-[#2A2D36]/70 max-h-48 overflow-y-auto">
+              {convQueue.length === 0 ? (
+                <div className="p-6 text-center text-[12px] text-[#7C8494]">
+                  No archives queued. Click &quot;Add Archives&quot; to select one or more archives.
+                </div>
+              ) : (
+                convQueue.map((item) => (
+                  <div
+                    key={item.path}
+                    className="px-3 py-2 flex items-center justify-between gap-3 text-[12px]"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <FileArchive className="w-4 h-4 text-[var(--accent)] shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-[#F1F3F5] font-medium truncate">
+                          {getBaseName(item.path)}
+                        </div>
+                        <div className="text-[11px] text-[#7C8494] truncate">
+                          {getParentDir(item.path)}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      {item.status !== "pending" && (
+                        <span
+                          className={`text-[11px] px-2 py-0.5 rounded-md font-medium ${
+                            item.status === "done"
+                              ? "bg-emerald-500/15 text-emerald-400"
+                              : item.status === "error"
+                              ? "bg-red-500/15 text-red-400"
+                              : item.status === "converting"
+                              ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+                              : "bg-amber-500/15 text-amber-400"
+                          }`}
+                        >
+                          {item.message || item.status}
+                        </span>
+                      )}
+                      {!convLoading && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setConvQueue((prev) =>
+                              prev.filter((x) => x.path !== item.path)
+                            )
+                          }
+                          className="text-[#7C8494] hover:text-red-400 cursor-pointer p-0.5"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Target Format & Output Directory */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#8B93A4] mb-1.5">
+                  Target Format
+                </label>
+                <div className="grid grid-cols-5 gap-1.5">
+                  {CONVERT_FORMATS.map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      disabled={convLoading}
+                      onClick={() => setConvTargetFormat(f.id)}
+                      className={`py-1.5 px-1.5 rounded-xl border text-[12px] font-semibold cursor-pointer transition-all ${
+                        convTargetFormat === f.id
+                          ? "bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)]"
+                          : "bg-[#151619] border-[#2A2D36] text-[#D1D5DB] hover:border-[#3B404E]"
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
               </div>
 
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={convOutput}
-                  onChange={(e) => setConvOutput(e.target.value)}
-                  placeholder="Output .rzx path"
-                  className="flex-1 bg-[#151619] border border-[#2A2D36] rounded-xl px-3 py-2 text-[13px] text-[#F1F3F5] outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const p = await pickSaveArchivePath(convOutput || "converted.rzx", "rzx");
-                    if (p) setConvOutput(p);
-                  }}
-                  className="px-3.5 py-2 rounded-xl bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[12px] text-[#E5E7EB] cursor-pointer"
-                >
-                  Output...
-                </button>
+              <div>
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#8B93A4] mb-1.5">
+                  Output Folder (Optional)
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={convDestDir}
+                    onChange={(e) => setConvDestDir(e.target.value)}
+                    placeholder="Same folder as each source archive"
+                    className="flex-1 bg-[#151619] border border-[#2A2D36] focus:border-[var(--accent)] rounded-xl px-3 py-1.5 text-[12px] text-[#F1F3F5] outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={convLoading}
+                    onClick={async () => {
+                      const folder = await pickFolder("Select Output Folder");
+                      if (folder) setConvDestDir(folder);
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[12px] text-[#E5E7EB] cursor-pointer"
+                  >
+                    Browse
+                  </button>
+                </div>
               </div>
+            </div>
 
-              <div className="grid grid-cols-3 gap-2">
-                <select
-                  value={convMode}
-                  onChange={(e) => setConvMode(Number(e.target.value))}
-                  className="bg-[#151619] border border-[#2A2D36] rounded-xl px-3 py-2 text-[12px] text-[#F1F3F5] outline-none"
-                >
-                  <option value={1}>Smart Lossless</option>
-                  <option value={2}>Balanced (Zstd)</option>
-                  <option value={3}>Max Compression</option>
-                </select>
-                <select
-                  value={convRecovery}
-                  onChange={(e) => setConvRecovery(Number(e.target.value))}
-                  className="bg-[#151619] border border-[#2A2D36] rounded-xl px-3 py-2 text-[12px] text-[#F1F3F5] outline-none"
-                >
-                  <option value={0}>Recovery: Off</option>
-                  <option value={-1}>Recovery: Auto (2–5%)</option>
-                  <option value={5}>Recovery: 5%</option>
-                  <option value={10}>Recovery: 10%</option>
-                </select>
+            {/* Mode, Recovery, Passwords */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+              <select
+                value={convMode}
+                disabled={convLoading}
+                onChange={(e) => setConvMode(Number(e.target.value))}
+                className="bg-[#151619] border border-[#2A2D36] rounded-xl px-3 py-2 text-[12px] text-[#F1F3F5] outline-none"
+              >
+                {CONVERT_MODES.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={convRecovery}
+                disabled={convLoading}
+                onChange={(e) => setConvRecovery(Number(e.target.value))}
+                className="bg-[#151619] border border-[#2A2D36] rounded-xl px-3 py-2 text-[12px] text-[#F1F3F5] outline-none"
+              >
+                <option value={0}>Recovery: Off</option>
+                <option value={3}>Recovery: 3%</option>
+                <option value={5}>Recovery: 5%</option>
+                <option value={10}>Recovery: 10%</option>
+                <option value={20}>Recovery: 20%</option>
+              </select>
+
+              <div className="relative">
+                <Lock className="w-3.5 h-3.5 text-[#7C8494] absolute left-2.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="password"
-                  value={convPassword}
-                  onChange={(e) => setConvPassword(e.target.value)}
-                  placeholder="Password (optional)"
-                  className="bg-[#151619] border border-[#2A2D36] rounded-xl px-3 py-2 text-[12px] text-[#F1F3F5] outline-none"
+                  value={convSrcPassword}
+                  disabled={convLoading}
+                  onChange={(e) => setConvSrcPassword(e.target.value)}
+                  placeholder="Source password"
+                  className="w-full bg-[#151619] border border-[#2A2D36] rounded-xl pl-8 pr-2.5 py-2 text-[12px] text-[#F1F3F5] outline-none"
+                />
+              </div>
+
+              <div className="relative">
+                <Lock className="w-3.5 h-3.5 text-[#7C8494] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="password"
+                  value={convDstPassword}
+                  disabled={convLoading}
+                  onChange={(e) => setConvDstPassword(e.target.value)}
+                  placeholder="Output password"
+                  className="w-full bg-[#151619] border border-[#2A2D36] rounded-xl pl-8 pr-2.5 py-2 text-[12px] text-[#F1F3F5] outline-none"
                 />
               </div>
             </div>
 
-            <button
-              type="button"
-              disabled={convLoading || !convSource.trim() || !convOutput.trim()}
-              onClick={() => void handleRunConvert()}
-              className="px-4 py-2 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[#151619] text-[12px] font-semibold cursor-pointer disabled:opacity-45"
-            >
-              {convLoading ? "Converting..." : "Convert to .rzx"}
-            </button>
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <label className="flex items-center gap-2 text-[12px] text-[#D1D5DB] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={convDeleteSource}
+                  disabled={convLoading}
+                  onChange={(e) => setConvDeleteSource(e.target.checked)}
+                  className="accent-red-500 w-4 h-4 rounded"
+                />
+                <span>Delete source archive(s) after verified</span>
+              </label>
+
+              <button
+                type="button"
+                disabled={convLoading || convQueue.length === 0}
+                onClick={() => void handleRunConvert()}
+                className="px-4 py-2 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[#151619] text-[12px] font-semibold cursor-pointer disabled:opacity-45"
+              >
+                {convLoading
+                  ? "Converting..."
+                  : `Convert ${convQueue.length || ""} Archive${
+                      convQueue.length === 1 ? "" : "s"
+                    } to .${convTargetFormat}`}
+              </button>
+            </div>
           </div>
         )}
       </div>

@@ -34,46 +34,50 @@ fn modified_ms_from_meta(meta: &fs::Metadata) -> u64 {
 }
 
 #[tauri::command]
-pub fn list_drives() -> Vec<DriveInfo> {
-    let disks = Disks::new_with_refreshed_list();
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
+pub async fn list_drives() -> Result<Vec<DriveInfo>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let disks = Disks::new_with_refreshed_list();
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
 
-    for disk in disks.iter() {
-        let mount = disk.mount_point().to_string_lossy().into_owned();
-        if mount.is_empty() || !seen.insert(mount.clone()) {
-            continue;
+        for disk in disks.iter() {
+            let mount = disk.mount_point().to_string_lossy().into_owned();
+            if mount.is_empty() || !seen.insert(mount.clone()) {
+                continue;
+            }
+            let total = disk.total_space();
+            let available = disk.available_space();
+            let used = total.saturating_sub(available);
+            let usage_percent = if total > 0 {
+                ((used as f64 / total as f64) * 1000.0).round() / 10.0
+            } else {
+                0.0
+            };
+            let kind = match disk.kind() {
+                DiskKind::SSD => "SSD",
+                DiskKind::HDD => "HDD",
+                DiskKind::Unknown(_) => "Drive",
+            }
+            .to_string();
+
+            out.push(DriveInfo {
+                name: disk.name().to_string_lossy().into_owned(),
+                mount_point: mount,
+                file_system: disk.file_system().to_string_lossy().into_owned(),
+                total_bytes: total,
+                available_bytes: available,
+                used_bytes: used,
+                usage_percent,
+                is_removable: disk.is_removable(),
+                kind,
+            });
         }
-        let total = disk.total_space();
-        let available = disk.available_space();
-        let used = total.saturating_sub(available);
-        let usage_percent = if total > 0 {
-            ((used as f64 / total as f64) * 1000.0).round() / 10.0
-        } else {
-            0.0
-        };
-        let kind = match disk.kind() {
-            DiskKind::SSD => "SSD",
-            DiskKind::HDD => "HDD",
-            DiskKind::Unknown(_) => "Drive",
-        }
-        .to_string();
 
-        out.push(DriveInfo {
-            name: disk.name().to_string_lossy().into_owned(),
-            mount_point: mount,
-            file_system: disk.file_system().to_string_lossy().into_owned(),
-            total_bytes: total,
-            available_bytes: available,
-            used_bytes: used,
-            usage_percent,
-            is_removable: disk.is_removable(),
-            kind,
-        });
-    }
-
-    out.sort_by(|a, b| a.mount_point.cmp(&b.mount_point));
-    out
+        out.sort_by(|a, b| a.mount_point.cmp(&b.mount_point));
+        out
+    })
+    .await
+    .map_err(|e| format!("Failed to list drives: {}", e))
 }
 
 #[tauri::command]
@@ -263,4 +267,166 @@ pub async fn scan_folder_archives_cmd(
     })
     .await
     .map_err(|e| format!("Archive scan task failed: {}", e))?
+}
+
+fn is_root_or_drive_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let clean = trimmed.strip_prefix(r"\\?\").unwrap_or(trimmed);
+    let clean_trim = clean.trim_end_matches(|c| c == '\\' || c == '/');
+    if clean_trim.is_empty() {
+        return true;
+    }
+    if clean_trim.len() == 2 && clean_trim.as_bytes()[1] == b':' {
+        return true;
+    }
+    let has_normal = Path::new(clean)
+        .components()
+        .any(|c| matches!(c, std::path::Component::Normal(_)));
+    if !has_normal {
+        return true;
+    }
+    if let Ok(canon) = fs::canonicalize(path) {
+        let canon_str = canon.to_string_lossy();
+        let canon_clean = canon_str.strip_prefix(r"\\?\").unwrap_or(&canon_str);
+        if !Path::new(canon_clean)
+            .components()
+            .any(|c| matches!(c, std::path::Component::Normal(_)))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[tauri::command]
+pub async fn delete_local_paths_cmd(paths: Vec<String>) -> Result<usize, String> {
+    if paths.is_empty() {
+        return Ok(0);
+    }
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut targets = Vec::with_capacity(paths.len());
+        for raw in paths {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err("Cannot delete an empty path".to_string());
+            }
+            let p = PathBuf::from(trimmed);
+            if is_root_or_drive_path(&p) {
+                return Err(format!("Refusing to delete root or drive path: {}", trimmed));
+            }
+            targets.push(p);
+        }
+
+        let mut deleted = 0usize;
+        let mut errors = Vec::new();
+        for p in targets {
+            let meta = match fs::symlink_metadata(&p) {
+                Ok(m) => m,
+                Err(e) => {
+                    errors.push(format!("{}: {}", p.display(), e));
+                    continue;
+                }
+            };
+
+            let res = if meta.file_type().is_symlink() {
+                if meta.is_dir() {
+                    fs::remove_dir(&p).or_else(|_| fs::remove_file(&p))
+                } else {
+                    fs::remove_file(&p)
+                }
+            } else if meta.is_dir() {
+                fs::remove_dir_all(&p)
+            } else {
+                fs::remove_file(&p)
+            };
+
+            match res {
+                Ok(()) => deleted += 1,
+                Err(e) => errors.push(format!("{}: {}", p.display(), e)),
+            }
+        }
+
+        if errors.is_empty() {
+            Ok(deleted)
+        } else if deleted == 0 {
+            Err(errors.join("; "))
+        } else {
+            Err(format!(
+                "Deleted {} item(s), failed {}: {}",
+                deleted,
+                errors.len(),
+                errors.join("; ")
+            ))
+        }
+    })
+    .await
+    .map_err(|e| format!("Delete task failed: {}", e))?
+}
+
+#[tauri::command]
+pub async fn rename_local_path_cmd(path: String, new_name: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let trimmed_path = path.trim();
+        let trimmed_name = new_name.trim();
+
+        if trimmed_path.is_empty() {
+            return Err("Source path is empty".to_string());
+        }
+        let src = PathBuf::from(trimmed_path);
+        if is_root_or_drive_path(&src) {
+            return Err(format!("Refusing to rename root or drive path: {}", trimmed_path));
+        }
+        if trimmed_name.is_empty() {
+            return Err("New name cannot be empty".to_string());
+        }
+        if trimmed_name == "." || trimmed_name == ".." {
+            return Err("Invalid file or folder name".to_string());
+        }
+        if trimmed_name.contains('/')
+            || trimmed_name.contains('\\')
+            || trimmed_name.contains('\0')
+            || trimmed_name.contains(':')
+        {
+            return Err("New name must not contain path separators".to_string());
+        }
+        if trimmed_name
+            .chars()
+            .any(|c| matches!(c, '<' | '>' | '"' | '|' | '?' | '*'))
+        {
+            return Err("New name contains invalid filename characters".to_string());
+        }
+
+        fs::symlink_metadata(&src)
+            .map_err(|e| format!("Source path not found ({}): {}", trimmed_path, e))?;
+
+        let parent = src
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .ok_or_else(|| "Cannot determine parent directory".to_string())?;
+
+        let dest = parent.join(trimmed_name);
+        let current_name = src
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+
+        if current_name == trimmed_name {
+            return Ok(src.to_string_lossy().into_owned());
+        }
+
+        let is_case_only = current_name.eq_ignore_ascii_case(trimmed_name);
+        if !is_case_only && fs::symlink_metadata(&dest).is_ok() {
+            return Err(format!("An item named '{}' already exists", trimmed_name));
+        }
+
+        fs::rename(&src, &dest).map_err(|e| format!("Failed to rename: {}", e))?;
+        Ok(dest.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| format!("Rename task failed: {}", e))?
 }

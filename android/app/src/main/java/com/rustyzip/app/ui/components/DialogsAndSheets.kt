@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -2638,4 +2639,192 @@ fun BatchCompressConfirmSheet(
             }
         )
     }
+}
+
+data class ConvertArchiveConfig(
+    val targetFormat: String,
+    val mode: CompressionMode,
+    val srcPassword: String? = null,
+    val dstPassword: String? = null,
+    val recoveryPercent: Int = 5,
+    val deleteSourceAfterVerify: Boolean = false
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ConvertArchiveDialog(
+    archiveFile: File,
+    onDismiss: () -> Unit,
+    onConfirm: (ConvertArchiveConfig) -> Unit
+) {
+    val sourceExt = remember(archiveFile.name) {
+        ArchiveFormat.extensionLabel(archiveFile.name).lowercase(Locale.ROOT)
+    }
+    var targetFormat by remember(archiveFile.absolutePath) {
+        mutableStateOf(if (sourceExt == "rzx") "zip" else "rzx")
+    }
+    var mode by remember { mutableStateOf(CompressionMode.FAST_SMART) }
+    var dstPassword by remember { mutableStateOf("") }
+    var srcPassword by remember { mutableStateOf("") }
+    var showSrcPassword by remember { mutableStateOf(false) }
+    var recoveryPercent by remember(targetFormat) {
+        mutableIntStateOf(if (targetFormat == "rzx") 5 else 0)
+    }
+    var deleteSourceAfterVerify by remember { mutableStateOf(false) }
+
+    val formats = remember {
+        listOf(
+            "rzx" to "RZX",
+            "zip" to "ZIP",
+            "7z" to "7Z",
+            "tar.zst" to "TAR.ZST"
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Default.SwapHoriz, contentDescription = null) },
+        title = {
+            Column {
+                Text(
+                    text = stringResource(R.string.convert_dialog_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = archiveFile.name,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.convert_target_format),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    formats.forEach { (id, label) ->
+                        FilterChip(
+                            selected = targetFormat == id,
+                            onClick = { targetFormat = id },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+
+                Text(
+                    text = stringResource(R.string.convert_compression_mode),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    CompressionMode.entries.forEach { option ->
+                        FilterChip(
+                            selected = mode == option,
+                            onClick = { mode = option },
+                            label = { Text(option.label) }
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = dstPassword,
+                    onValueChange = { dstPassword = it },
+                    label = { Text(stringResource(R.string.convert_password_optional)) },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                TextButton(
+                    onClick = { showSrcPassword = !showSrcPassword },
+                    modifier = Modifier.padding(0.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.convert_src_password_toggle),
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+                AnimatedVisibility(visible = showSrcPassword) {
+                    OutlinedTextField(
+                        value = srcPassword,
+                        onValueChange = { srcPassword = it },
+                        label = { Text(stringResource(R.string.convert_src_password_hint)) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                Text(
+                    text = stringResource(R.string.compress_recovery_title),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(0, 3, 5, 10).forEach { pct ->
+                        FilterChip(
+                            selected = recoveryPercent == pct,
+                            onClick = { recoveryPercent = pct },
+                            label = {
+                                Text(
+                                    if (pct == 0) stringResource(R.string.compress_recovery_off)
+                                    else "$pct%"
+                                )
+                            }
+                        )
+                    }
+                }
+
+                CompactToggleRow(
+                    title = stringResource(R.string.compress_delete_source),
+                    subtitle = stringResource(R.string.compress_delete_source_sub),
+                    checked = deleteSourceAfterVerify,
+                    onCheckedChange = { deleteSourceAfterVerify = it }
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onConfirm(
+                        ConvertArchiveConfig(
+                            targetFormat = targetFormat,
+                            mode = mode,
+                            srcPassword = srcPassword.ifEmpty { null },
+                            dstPassword = dstPassword.ifEmpty { null },
+                            recoveryPercent = recoveryPercent,
+                            deleteSourceAfterVerify = deleteSourceAfterVerify
+                        )
+                    )
+                }
+            ) {
+                Text(stringResource(R.string.convert_start_action))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        }
+    )
 }

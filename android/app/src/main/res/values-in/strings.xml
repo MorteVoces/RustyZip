@@ -162,7 +162,7 @@
     <string name="preview_copied">Disalin ke papan klip</string>
     <string name="preview_truncated">Menampilkan bagian awal dari file besar</string>
     <string name="zip_add_files">Tambah File</string>
-    <string name="zip_modified_success">ZIP diperbarui (%1$d perubahan)</string>
+    <string name="zip_modified_success">Arsip diperbarui (%1$d perubahan)</string>
 
     <!-- UX Polish & Quick Actions -->
     <string name="exit_press_back_again">Tekan sekali lagi untuk keluar</string>
@@ -392,4 +392,38 @@
     <string name="pc_pair_manual_pin">Masukkan IP &amp; PIN manual</string>
     <string name="pc_qr_invalid">Kode QR RustyZip tidak valid</string>
     <string name="pc_qr_scanner_fallback">Scanner QR tidak tersedia, dialihkan ke pairing manual</string>
+
+    <!-- Archive Viewer Pro, Konverter Format & Banner File Masuk -->
+    <string name="archive_adding_files">Menambahkan file ke arsip…</string>
+    <string name="archive_modify_failed">Gagal memperbarui arsip</string>
+    <string name="archive_extracting_selected">Mengekstrak file terpilih…</string>
+    <string name="archive_extracted_selected_ok">%1$d file diekstrak ke %2$s</string>
+    <string name="archive_search_hint">Cari di dalam arsip ini…</string>
+    <string name="archive_search_count">%1$d file cocok</string>
+    <string name="archive_flat_view_count">Tampilan Datar (%1$d)</string>
+    <string name="archive_sort_name">Nama</string>
+    <string name="archive_sort_size">Ukuran</string>
+    <string name="archive_view_folders">Tampilan Folder</string>
+    <string name="archive_view_flat">Tampilan Datar</string>
+    <string name="archive_extract_selected">Ekstrak Terpilih</string>
+    <string name="archive_delete_selected">Hapus Terpilih</string>
+    <string name="archive_renaming_entry">Mengubah nama entri arsip…</string>
+    <string name="archive_deleting_entries">Menghapus entri dari arsip…</string>
+
+    <string name="action_convert_format">Konversi Format…</string>
+    <string name="convert_dialog_title">Konversi Format Arsip</string>
+    <string name="convert_target_format">Format Tujuan</string>
+    <string name="convert_compression_mode">Mode Kompresi</string>
+    <string name="convert_password_optional">Password Output (Opsional)</string>
+    <string name="convert_src_password_toggle">Arsip sumber terenkripsi?</string>
+    <string name="convert_src_password_hint">Password Arsip Sumber</string>
+    <string name="convert_start_action">Konversi</string>
+    <string name="convert_progress_title">Mengonversi ke %1$s…</string>
+    <string name="convert_success_toast">Berhasil dikonversi ke %1$s</string>
+    <string name="convert_cancelled_toast">Konversi dibatalkan</string>
+    <string name="convert_failed_toast">Gagal mengonversi arsip</string>
+
+    <string name="pc_incoming_banner_title">Diterima dari Windows</string>
+    <string name="pc_incoming_open_folder">Buka Folder</string>
+    <string name="pc_incoming_file_toast">Menerima %1$s dari Windows</string>
 </resources>

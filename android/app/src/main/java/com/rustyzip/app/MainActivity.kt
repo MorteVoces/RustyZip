@@ -79,6 +79,7 @@ import com.rustyzip.app.ui.components.BatchCompressConfirmSheet
 import com.rustyzip.app.ui.components.BatchPackDraft
 import com.rustyzip.app.ui.components.CompressBottomSheet
 import com.rustyzip.app.ui.components.ConfirmDeleteDialog
+import com.rustyzip.app.ui.components.ConvertArchiveDialog
 import com.rustyzip.app.ui.components.DuplicateArchivesDialog
 import com.rustyzip.app.ui.components.ExtractOptionsDialog
 import com.rustyzip.app.ui.components.FileDetailsDialog
@@ -405,6 +406,12 @@ class MainActivity : FragmentActivity() {
         var pendingNewFolderParent by remember { mutableStateOf<File?>(null) }
         var pendingCompressInputs by remember { mutableStateOf<Pair<List<File>, File>?>(null) }
         var pendingExtractArchives by remember { mutableStateOf<List<File>?>(null) }
+        var pendingConvertArchive by remember { mutableStateOf<File?>(null) }
+        var convertProgressTitle by remember { mutableStateOf<String?>(null) }
+        var convertProgressCurrent by remember { mutableLongStateOf(0L) }
+        var convertProgressTotal by remember { mutableLongStateOf(0L) }
+        var convertProgressFile by remember { mutableStateOf("") }
+        val convertCancelFlag = remember { AtomicBoolean(false) }
 
         var showSettings by remember { mutableStateOf(false) }
         var showDefaultDirPicker by remember { mutableStateOf(false) }
@@ -726,6 +733,7 @@ class MainActivity : FragmentActivity() {
                                     onShareSelected = { files -> shareFilesWithToast(files, expandSplit = true) },
                                     onSendToPc = { files -> sendFilesToActivePc(files) },
                                     onExtractArchives = { pendingExtractArchives = it },
+                                    onConvertArchive = { pendingConvertArchive = it },
                                     onRenameArchive = { pendingRenameFile = it },
                                     onDetailsArchive = { pendingDetailsFile = it },
                                     onDeleteSelected = { pendingDeleteFiles = it },
@@ -826,6 +834,11 @@ class MainActivity : FragmentActivity() {
                                     onPickFilesToSend = { pc, cfg -> launchPcFilePicker(pc, cfg) },
                                     onSendPathsToPc = { pc, paths, packRzx, cfg ->
                                         startSendPathsToPc(pc, paths, packRzx, cfg)
+                                    },
+                                    onOpenFolder = { dir ->
+                                        currentFileDir = dir
+                                        fileCategory = FileCategory.ALL
+                                        selectedTab = 2
                                     }
                                 )
                             }
@@ -1355,6 +1368,80 @@ class MainActivity : FragmentActivity() {
                 current = 0L,
                 total = 0L,
                 currentFile = statusText
+            )
+        }
+
+        // Universal Format Converter Dialog
+        pendingConvertArchive?.let { srcArchive ->
+            ConvertArchiveDialog(
+                archiveFile = srcArchive,
+                onDismiss = { pendingConvertArchive = null },
+                onConfirm = { cfg ->
+                    pendingConvertArchive = null
+                    convertCancelFlag.set(false)
+                    val destParent = srcArchive.parentFile ?: StorageModule.storageRoot
+                    val baseName = ArchiveFormat.stripArchiveExtension(srcArchive.name)
+                    val outFile = StorageModule.uniqueTarget(destParent, "$baseName.${cfg.targetFormat}")
+                    convertProgressTitle = getString(R.string.convert_progress_title, cfg.targetFormat.uppercase(Locale.ROOT))
+                    convertProgressCurrent = 0L
+                    convertProgressTotal = 0L
+                    convertProgressFile = srcArchive.name
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) {
+                            JniArchiveEngine.convertArchive(
+                                srcPath = srcArchive.absolutePath,
+                                destPath = outFile.absolutePath,
+                                targetFormat = cfg.targetFormat,
+                                mode = cfg.mode,
+                                srcPassword = cfg.srcPassword,
+                                dstPassword = cfg.dstPassword,
+                                recoveryPercent = cfg.recoveryPercent,
+                                deleteSourceAfterVerify = cfg.deleteSourceAfterVerify,
+                                isCancelled = { convertCancelFlag.get() },
+                                onProgress = { cur, tot, name ->
+                                    convertProgressCurrent = cur
+                                    convertProgressTotal = tot
+                                    convertProgressFile = name
+                                }
+                            )
+                        }
+                        convertProgressTitle = null
+                        when {
+                            res.ok -> {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    getString(R.string.convert_success_toast, outFile.name),
+                                    Toast.LENGTH_LONG
+                                ).show()
+                                refreshAll()
+                            }
+                            res.cancelled -> {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    getString(R.string.convert_cancelled_toast),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                            else -> {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    res.error ?: getString(R.string.convert_failed_toast),
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    }
+                }
+            )
+        }
+
+        convertProgressTitle?.let { title ->
+            ProgressDialog(
+                title = title,
+                current = convertProgressCurrent,
+                total = convertProgressTotal,
+                currentFile = convertProgressFile,
+                onCancel = { convertCancelFlag.set(true) }
             )
         }
 

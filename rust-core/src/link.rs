@@ -17,6 +17,7 @@ use walkdir::WalkDir;
 use crate::archive::{self, CANCELLED_ERR_MARKER};
 use crate::format::{sanitize_segment, ArchiveFormat};
 use crate::models::{ArchiveEntry, CompressionMode};
+pub use crate::models::ProgressCallback;
 use crate::rzx;
 use crate::stream_io::{advise_sequential, open_sequential, temp_path_for};
 
@@ -36,8 +37,6 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(75);
 const DISCOVERY_READ_TIMEOUT: Duration = Duration::from_millis(150);
-
-pub type ProgressCallback<'a> = dyn Fn(u64, u64, &str) + 'a;
 
 static NEXT_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 static GLOBAL_SERVER: OnceLock<Mutex<Option<LinkServer>>> = OnceLock::new();

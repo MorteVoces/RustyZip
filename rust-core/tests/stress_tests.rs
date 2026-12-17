@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use rpr_core::archive::{
-    compress_files, compress_pro, extract_all, extract_all_pro, extract_single_entry,
-    hash_file_fast, list_archive, modify_zip, read_entry_text, repair_archive, test_archive,
-    CANCELLED_ERR_MARKER,
+    compress_files, compress_pro, convert_archive, extract_all, extract_all_pro,
+    extract_selected_entries, extract_single_entry, hash_file_fast, list_archive, modify_archive,
+    modify_zip, read_entry_text, repair_archive, test_archive, CANCELLED_ERR_MARKER,
 };
 use rpr_core::format::ArchiveFormat;
 use rpr_core::link::{
@@ -19,7 +19,8 @@ use rpr_core::link::{
 use rpr_core::media_opt::optimize_and_strip_media;
 use rpr_core::models::CompressionMode;
 use rpr_core::rzx::{
-    create_rzx, extract_rzx_all, extract_rzx_single, list_rzx, read_rzx_entry_text, test_rzx,
+    create_rzx, extract_rzx_all, extract_rzx_single, list_rzx, modify_rzx, read_rzx_entry_text,
+    test_rzx,
 };
 use rpr_core::search::search_in_archives;
 use rpr_core::shred::shred_paths;
@@ -1764,5 +1765,302 @@ fn scenario_16_encrypted_pc_phone_link_protocol_and_security() {
     println!(
         "[Scenario 16 Link Protocol] port={} | single+dup+autoRZX+peek+pull SHA-256 100% OK | path security & clean stop OK ({}ms)",
         port, send_ms
+    );
+}
+
+#[test]
+fn scenario_17_rzx_edit_selective_extract_and_convert() {
+    let ws = TempWorkspace::new("rzx_edit_sel_convert");
+
+    // 17a. modify_rzx: create encrypted .rzx with recovery -> add, rename, delete file + folder
+    let rzx_src = ws.path().join("rzx_bundle");
+    let f_keep = rzx_src.join("keep.txt");
+    let f_rename = rzx_src.join("old_config.json");
+    let f_del_file = rzx_src.join("remove_me.bin");
+    let f_del_dir_a = rzx_src.join("stale_dir/a.txt");
+    let f_del_dir_b = rzx_src.join("stale_dir/sub/b.bin");
+
+    write_compressible_file(&f_keep, 128 * 1024);
+    write_compressible_file(&f_rename, 64 * 1024);
+    write_incompressible_file(&f_del_file, 96 * 1024, 1701);
+    write_compressible_file(&f_del_dir_a, 32 * 1024);
+    write_incompressible_file(&f_del_dir_b, 48 * 1024, 1702);
+
+    let f_add_file = ws.path().join("new_payload.dat");
+    let f_add_dir_file = ws.path().join("extra_dir/notes.md");
+    write_incompressible_file(&f_add_file, 160 * 1024, 1703);
+    write_compressible_file(&f_add_dir_file, 24 * 1024);
+
+    let h_keep = sha256_file(&f_keep);
+    let h_rename = sha256_file(&f_rename);
+    let h_add_file = sha256_file(&f_add_file);
+    let h_add_dir_file = sha256_file(&f_add_dir_file);
+
+    let rzx_pw = "RzxEditSecret!17";
+    let editable_rzx = ws.path().join("editable.rzx");
+    let orig_rzx = compress_pro(
+        &[rzx_src],
+        &editable_rzx,
+        "rzx",
+        CompressionMode::Balanced,
+        Some(rzx_pw),
+        0,
+        5,
+        true,
+        None,
+    )
+    .expect("create editable rzx");
+    assert_eq!(orig_rzx.file_count, 5);
+    assert_eq!(orig_rzx.recovery_embedded, Some(true));
+
+    // Wrong password must fail without modifying archive
+    assert!(modify_rzx(
+        &editable_rzx,
+        &[f_add_file.to_string_lossy().to_string()],
+        &[],
+        &[],
+        Some("WrongPass"),
+        None,
+    )
+    .is_err());
+
+    let summary = modify_rzx(
+        &editable_rzx,
+        &[
+            f_add_file.to_string_lossy().to_string(),
+            ws.path().join("extra_dir").to_string_lossy().to_string(),
+        ],
+        &[
+            "rzx_bundle/remove_me.bin".to_string(),
+            "rzx_bundle/stale_dir/".to_string(),
+        ],
+        &[(
+            "rzx_bundle/old_config.json".to_string(),
+            "rzx_bundle/renamed/config.json".to_string(),
+        )],
+        Some(rzx_pw),
+        None,
+    )
+    .expect("modify_rzx");
+    assert!(
+        summary.contains("4 files"),
+        "Expected summary to report 4 files, got: {}",
+        summary
+    );
+
+    assert_eq!(test_rzx(&editable_rzx, Some(rzx_pw)).expect("test modified rzx"), 4);
+    let (info, entries) = list_archive(&editable_rzx, Some(rzx_pw)).expect("list modified rzx");
+    assert!(info.encrypted);
+    assert_eq!(info.file_count, 4);
+    let entry_paths: Vec<&str> = entries.iter().map(|e| e.path.as_str()).collect();
+    assert!(entry_paths.contains(&"rzx_bundle/keep.txt"));
+    assert!(entry_paths.contains(&"rzx_bundle/renamed/config.json"));
+    assert!(entry_paths.contains(&"new_payload.dat"));
+    assert!(entry_paths.contains(&"extra_dir/notes.md"));
+    assert!(!entry_paths.contains(&"rzx_bundle/old_config.json"));
+    assert!(!entry_paths.contains(&"rzx_bundle/remove_me.bin"));
+    assert!(!entry_paths.iter().any(|p| p.contains("stale_dir")));
+
+    // Embedded recovery trailer must still be intact after modify_rzx
+    let rep_stats = repair_archive(&editable_rzx).expect("check preserved RZXR recovery");
+    assert_eq!(rep_stats.repaired_shards, 0);
+    assert!(rep_stats.total_stripes >= 1);
+
+    let out_mod_rzx = ws.path().join("out_mod_rzx");
+    let ext_mod = extract_rzx_all(&editable_rzx, &out_mod_rzx, Some(rzx_pw), false, true, None, None)
+        .expect("extract modified rzx");
+    assert_eq!(ext_mod.extracted_count, 4);
+    assert_eq!(sha256_file(&out_mod_rzx.join("rzx_bundle/keep.txt")), h_keep);
+    assert_eq!(
+        sha256_file(&out_mod_rzx.join("rzx_bundle/renamed/config.json")),
+        h_rename
+    );
+    assert_eq!(sha256_file(&out_mod_rzx.join("new_payload.dat")), h_add_file);
+    assert_eq!(
+        sha256_file(&out_mod_rzx.join("extra_dir/notes.md")),
+        h_add_dir_file
+    );
+
+    // Unified modify_archive also works on .rzx
+    let mut rzx_rename_map = HashMap::new();
+    rzx_rename_map.insert("new_payload.dat".to_string(), "moved_payload.dat".to_string());
+    let mod_cnt = modify_archive(&editable_rzx, &[], &[], &rzx_rename_map, Some(rzx_pw))
+        .expect("modify_archive on rzx");
+    assert_eq!(mod_cnt, 1);
+
+    // 17b. extract_selected_entries: extract 2 specific entries -> verify only those 2 exist with exact SHA-256
+    let sel_dir = ws.path().join("selected_only");
+    let extracted_sel = extract_selected_entries(
+        &editable_rzx,
+        &[
+            "rzx_bundle/keep.txt".to_string(),
+            "moved_payload.dat".to_string(),
+        ],
+        &sel_dir,
+        Some(rzx_pw),
+        true,
+    )
+    .expect("extract_selected_entries");
+    assert_eq!(extracted_sel.len(), 2);
+    assert_eq!(sha256_file(&sel_dir.join("rzx_bundle/keep.txt")), h_keep);
+    assert_eq!(sha256_file(&sel_dir.join("moved_payload.dat")), h_add_file);
+    assert!(!sel_dir.join("rzx_bundle/renamed/config.json").exists());
+    assert!(!sel_dir.join("extra_dir/notes.md").exists());
+
+    // overwrite=false skips existing selected file
+    fs::write(sel_dir.join("moved_payload.dat"), b"DO_NOT_TOUCH").unwrap();
+    let sel_no_ovr = extract_selected_entries(
+        &editable_rzx,
+        &["moved_payload.dat".to_string()],
+        &sel_dir,
+        Some(rzx_pw),
+        false,
+    )
+    .expect("extract_selected_entries overwrite=false");
+    assert!(sel_no_ovr.is_empty());
+    assert_eq!(
+        fs::read(sel_dir.join("moved_payload.dat")).unwrap(),
+        b"DO_NOT_TOUCH"
+    );
+
+    // Folder prefix selective extraction from ZIP
+    let sel_zip_src = ws.path().join("sel_zip_src");
+    let zf1 = sel_zip_src.join("docs/one.txt");
+    let zf2 = sel_zip_src.join("docs/sub/two.txt");
+    let zf3 = sel_zip_src.join("other/three.bin");
+    write_compressible_file(&zf1, 16 * 1024);
+    write_compressible_file(&zf2, 16 * 1024);
+    write_incompressible_file(&zf3, 32 * 1024, 1704);
+    let h_zf1 = sha256_file(&zf1);
+    let h_zf2 = sha256_file(&zf2);
+    let h_zf3 = sha256_file(&zf3);
+
+    let src_zip = ws.path().join("convert_start.zip");
+    compress_files(
+        &[sel_zip_src],
+        &src_zip,
+        "zip",
+        CompressionMode::FastSmart,
+        None,
+        None,
+    )
+    .expect("create convert_start.zip");
+
+    let sel_zip_dir = ws.path().join("selected_zip_folder");
+    let sel_zip_res = extract_selected_entries(
+        &src_zip,
+        &["sel_zip_src/docs/".to_string()],
+        &sel_zip_dir,
+        None,
+        true,
+    )
+    .expect("extract_selected_entries folder prefix from zip");
+    assert_eq!(sel_zip_res.len(), 2);
+    assert_eq!(sha256_file(&sel_zip_dir.join("sel_zip_src/docs/one.txt")), h_zf1);
+    assert_eq!(
+        sha256_file(&sel_zip_dir.join("sel_zip_src/docs/sub/two.txt")),
+        h_zf2
+    );
+    assert!(!sel_zip_dir.join("sel_zip_src/other/three.bin").exists());
+
+    // 17c. convert_archive: .zip -> .rzx -> .7z -> .zip (with delete_source_after_verify=true on a copy)
+    let conv_rzx = ws.path().join("converted.rzx");
+    let conv_7z = ws.path().join("converted.7z");
+    let conv_7z_copy = ws.path().join("converted_copy.7z");
+    let conv_zip = ws.path().join("converted_final.zip");
+
+    let progress_hits = std::sync::atomic::AtomicUsize::new(0);
+    let conv_cb = |_cur: u64, _tot: u64, _name: &str| {
+        progress_hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    };
+
+    let t_conv = Instant::now();
+    let r_zip_to_rzx = convert_archive(
+        &src_zip,
+        &conv_rzx,
+        "rzx",
+        CompressionMode::Balanced,
+        None,
+        Some("Step1Pass"),
+        5,
+        false,
+        Some(&conv_cb),
+        None,
+    )
+    .expect("convert .zip -> .rzx");
+    assert!(r_zip_to_rzx.ok && !r_zip_to_rzx.cancelled && r_zip_to_rzx.verified);
+    assert_eq!(r_zip_to_rzx.file_count, Some(3));
+    assert_eq!(r_zip_to_rzx.recovery_embedded, Some(true));
+    assert!(src_zip.exists(), "Source must remain when delete_source_after_verify=false");
+    assert!(progress_hits.load(std::sync::atomic::Ordering::Relaxed) >= 2);
+
+    let r_rzx_to_7z = convert_archive(
+        &conv_rzx,
+        &conv_7z,
+        "7z",
+        CompressionMode::Balanced,
+        Some("Step1Pass"),
+        Some("Step2Pass"),
+        0,
+        false,
+        None,
+        None,
+    )
+    .expect("convert .rzx -> .7z");
+    assert!(r_rzx_to_7z.ok && !r_rzx_to_7z.cancelled && r_rzx_to_7z.verified);
+    assert_eq!(r_rzx_to_7z.file_count, Some(3));
+
+    fs::copy(&conv_7z, &conv_7z_copy).unwrap();
+    assert!(conv_7z_copy.exists());
+    let r_7z_to_zip = convert_archive(
+        &conv_7z_copy,
+        &conv_zip,
+        "zip",
+        CompressionMode::FastSmart,
+        Some("Step2Pass"),
+        None,
+        0,
+        true,
+        None,
+        None,
+    )
+    .expect("convert .7z -> .zip with delete_source_after_verify=true");
+    let conv_ms = t_conv.elapsed().as_millis();
+    assert!(r_7z_to_zip.ok && !r_7z_to_zip.cancelled && r_7z_to_zip.verified);
+    assert_eq!(r_7z_to_zip.file_count, Some(3));
+    assert!(
+        !conv_7z_copy.exists(),
+        "Source copy must be deleted after verified conversion"
+    );
+
+    let final_out = ws.path().join("final_converted_out");
+    extract_all(&conv_zip, &final_out, None, None).expect("extract final converted zip");
+    assert_eq!(sha256_file(&final_out.join("sel_zip_src/docs/one.txt")), h_zf1);
+    assert_eq!(sha256_file(&final_out.join("sel_zip_src/docs/sub/two.txt")), h_zf2);
+    assert_eq!(sha256_file(&final_out.join("sel_zip_src/other/three.bin")), h_zf3);
+
+    // Cancelled conversion leaves source untouched and creates no output
+    let cancel_dest = ws.path().join("cancelled_conv.rzx");
+    let cancel_flag = AtomicBool::new(true);
+    let r_cancel = convert_archive(
+        &conv_zip,
+        &cancel_dest,
+        "rzx",
+        CompressionMode::FastSmart,
+        None,
+        None,
+        0,
+        true,
+        None,
+        Some(&cancel_flag),
+    )
+    .expect("cancelled convert returns cancelled response");
+    assert!(!r_cancel.ok && r_cancel.cancelled);
+    assert!(!cancel_dest.exists());
+    assert!(conv_zip.exists(), "Cancelled conversion must NOT delete source");
+
+    println!(
+        "[Scenario 17 Edit/Select/Convert] modify_rzx + extract_selected + zip->rzx->7z->zip SHA-256 100% OK ({}ms)",
+        conv_ms
     );
 }

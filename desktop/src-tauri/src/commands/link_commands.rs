@@ -11,7 +11,7 @@ use rpr_core::link::{
 };
 use rpr_core::models::ArchiveEntry;
 use tauri::ipc::Channel;
-use tauri::{Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::models::{LinkStatusResponse, ProgressPayload};
 use crate::state::AppState;
@@ -55,62 +55,80 @@ pub fn get_link_status_cmd(state: State<'_, AppState>) -> LinkStatusResponse {
 }
 
 #[tauri::command]
-pub fn start_link_server_cmd(
+pub async fn start_link_server_cmd(
     config: Option<LinkConfig>,
-    state: State<'_, AppState>,
+    app: AppHandle,
 ) -> Result<LinkStatusResponse, String> {
-    state.start_link_server_internal(config)
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AppState>().start_link_server_internal(config)
+    })
+    .await
+    .map_err(|e| format!("Start link server task failed: {}", e))?
 }
 
 #[tauri::command]
-pub fn stop_link_server_cmd(state: State<'_, AppState>) -> LinkStatusResponse {
-    state.stop_link_server_internal()
+pub async fn stop_link_server_cmd(app: AppHandle) -> Result<LinkStatusResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AppState>().stop_link_server_internal()
+    })
+    .await
+    .map_err(|e| format!("Stop link server task failed: {}", e))
 }
 
 #[tauri::command]
-pub fn update_link_config_cmd(
+pub async fn update_link_config_cmd(
     mut config: LinkConfig,
-    state: State<'_, AppState>,
+    app: AppHandle,
 ) -> Result<LinkStatusResponse, String> {
-    let prev = state.link_config.lock().unwrap().clone();
-    if config.pin.trim().is_empty() {
-        config.pin = prev.pin.clone();
-    }
-    if config.secret_hex.trim().is_empty() {
-        config.secret_hex = prev.secret_hex.clone();
-    }
-    if config.device_name.trim().is_empty() {
-        config.device_name = prev.device_name.clone();
-    }
-    if config.save_dir.trim().is_empty() {
-        config.save_dir = prev.save_dir.clone();
-    }
-
-    *state.link_config.lock().unwrap() = config.clone();
-    state.save_link_config(&config);
-
-    let needs_restart = prev.allow_lan != config.allow_lan;
-    let is_running = state.link_server.lock().unwrap().is_some();
-
-    if is_running {
-        if needs_restart {
-            return state.start_link_server_internal(Some(config));
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let prev = state.link_config.lock().unwrap().clone();
+        if config.pin.trim().is_empty() {
+            config.pin = prev.pin.clone();
         }
-        if let Some(srv) = state.link_server.lock().unwrap().as_ref() {
-            srv.update_config(config);
+        if config.secret_hex.trim().is_empty() {
+            config.secret_hex = prev.secret_hex.clone();
         }
-    }
-    Ok(state.link_status_snapshot())
+        if config.device_name.trim().is_empty() {
+            config.device_name = prev.device_name.clone();
+        }
+        if config.save_dir.trim().is_empty() {
+            config.save_dir = prev.save_dir.clone();
+        }
+
+        *state.link_config.lock().unwrap() = config.clone();
+        state.save_link_config(&config);
+
+        let needs_restart = prev.allow_lan != config.allow_lan;
+        let is_running = state.link_server.lock().unwrap().is_some();
+
+        if is_running {
+            if needs_restart {
+                return state.start_link_server_internal(Some(config));
+            }
+            if let Some(srv) = state.link_server.lock().unwrap().as_ref() {
+                srv.update_config(config);
+            }
+        }
+        Ok(state.link_status_snapshot())
+    })
+    .await
+    .map_err(|e| format!("Update link config task failed: {}", e))?
 }
 
 #[tauri::command]
-pub fn regenerate_link_credentials_cmd(
-    state: State<'_, AppState>,
+pub async fn regenerate_link_credentials_cmd(
+    app: AppHandle,
 ) -> Result<LinkStatusResponse, String> {
-    let mut cfg = state.link_config.lock().unwrap().clone();
-    cfg.pin.clear();
-    cfg.secret_hex.clear();
-    state.start_link_server_internal(Some(cfg))
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let mut cfg = state.link_config.lock().unwrap().clone();
+        cfg.pin.clear();
+        cfg.secret_hex.clear();
+        state.start_link_server_internal(Some(cfg))
+    })
+    .await
+    .map_err(|e| format!("Regenerate credentials task failed: {}", e))?
 }
 
 #[tauri::command]

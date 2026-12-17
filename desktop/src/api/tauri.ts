@@ -134,6 +134,32 @@ export function isArchivePath(p: string): boolean {
   ].some((ext) => effective.endsWith(ext));
 }
 
+export function isEditableArchivePath(p: string): boolean {
+  const lower = p.toLowerCase();
+  return lower.endsWith(".zip") || lower.endsWith(".rzx");
+}
+
+export function joinWinPath(dir: string, name: string): string {
+  if (!dir) return name;
+  const sep = dir.endsWith("\\") || dir.endsWith("/") ? "" : "\\";
+  return `${dir}${sep}${name}`;
+}
+
+export function buildConvertedOutputPath(
+  srcPath: string,
+  targetFormat: string,
+  destDir?: string | null
+): string {
+  const dir = destDir && destDir.trim() ? destDir.trim() : getParentDir(srcPath);
+  const stem = stripArchiveExtension(getBaseName(srcPath));
+  const fmt = targetFormat.replace(/^\./, "").toLowerCase();
+  let candidate = joinWinPath(dir, `${stem}.${fmt}`);
+  if (candidate.toLowerCase() === srcPath.trim().toLowerCase()) {
+    candidate = joinWinPath(dir, `${stem}_converted.${fmt}`);
+  }
+  return candidate;
+}
+
 export function isImagePreviewable(name: string): boolean {
   const lower = name.toLowerCase();
   return [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".ico"].some((e) =>
@@ -189,8 +215,13 @@ export async function pickFiles(multiple = true): Promise<string[]> {
 }
 
 export async function pickArchiveFile(): Promise<string | null> {
+  const res = await pickArchiveFiles(false);
+  return res[0] ?? null;
+}
+
+export async function pickArchiveFiles(multiple = true): Promise<string[]> {
   const res = await open({
-    multiple: false,
+    multiple,
     directory: false,
     filters: [
       {
@@ -215,7 +246,8 @@ export async function pickArchiveFile(): Promise<string | null> {
       { name: "All Files", extensions: ["*"] },
     ],
   });
-  return typeof res === "string" ? res : null;
+  if (!res) return [];
+  return Array.isArray(res) ? res : [res];
 }
 
 export async function pickFolder(title = "Select Folder"): Promise<string | null> {
@@ -224,10 +256,16 @@ export async function pickFolder(title = "Select Folder"): Promise<string | null
 }
 
 export async function pickSaveArchivePath(defaultPath: string, format: string): Promise<string | null> {
-  const ext = format.toLowerCase();
+  const fmt = format.toLowerCase().replace(/^\./, "");
+  const extensions =
+    fmt === "tar.zst"
+      ? ["tar.zst", "tzst"]
+      : fmt === "tar.gz"
+      ? ["tar.gz", "tgz"]
+      : [fmt.split(".")[0]];
   const res = await save({
     defaultPath,
-    filters: [{ name: `${format.toUpperCase()} Archive`, extensions: [ext] }],
+    filters: [{ name: `${fmt.toUpperCase()} Archive`, extensions }],
   });
   return res ?? null;
 }
@@ -239,6 +277,12 @@ export const api = {
   listDirectory: (path: string) => invoke<FsEntry[]>("list_directory", { path }),
 
   openInExplorer: (path: string) => invoke<void>("open_in_explorer_cmd", { path }),
+
+  deleteLocalPaths: (paths: string[]) =>
+    invoke<number>("delete_local_paths_cmd", { paths }),
+
+  renameLocalPath: (path: string, newName: string) =>
+    invoke<string>("rename_local_path_cmd", { path, newName }),
 
   scanFolderArchives: (roots: string[]) =>
     invoke<DiscoveredArchiveItem[]>("scan_folder_archives_cmd", { roots }),
@@ -291,6 +335,21 @@ export const api = {
       password,
     }),
 
+  extractSelected: (
+    archivePath: string,
+    entryPaths: string[],
+    destDir: string,
+    password: string | null = null,
+    overwrite = true
+  ) =>
+    invoke<string[]>("extract_selected_cmd", {
+      archivePath,
+      entryPaths,
+      destDir,
+      password,
+      overwrite,
+    }),
+
   readEntryText: (
     path: string,
     entryPath: string,
@@ -312,6 +371,21 @@ export const api = {
     invoke<string>("read_entry_preview_image_cmd", {
       path,
       entryPath,
+      password,
+    }),
+
+  modifyArchive: (
+    path: string,
+    addPaths: string[],
+    deleteEntries: string[],
+    renameMap: Record<string, string>,
+    password: string | null = null
+  ) =>
+    invoke<number>("modify_archive_cmd", {
+      path,
+      addPaths,
+      deleteEntries,
+      renameMap,
       password,
     }),
 
@@ -338,6 +412,34 @@ export const api = {
 
   generateRecovery: (path: string, recoveryPercent: number) =>
     invoke<string | null>("generate_recovery_cmd", { path, recoveryPercent }),
+
+  convertArchive: (
+    opts: {
+      srcPath: string;
+      destPath: string;
+      targetFormat: string;
+      mode: number;
+      srcPassword: string | null;
+      dstPassword: string | null;
+      recoveryPercent: number;
+      deleteSourceAfterVerify: boolean;
+    },
+    onProgress: (p: ProgressPayload) => void
+  ) => {
+    const channel = new Channel<ProgressPayload>();
+    channel.onmessage = onProgress;
+    return invoke<CompressProResult>("convert_archive_cmd", {
+      srcPath: opts.srcPath,
+      destPath: opts.destPath,
+      targetFormat: opts.targetFormat,
+      mode: opts.mode,
+      srcPassword: opts.srcPassword,
+      dstPassword: opts.dstPassword,
+      recoveryPercent: opts.recoveryPercent,
+      deleteSourceAfterVerify: opts.deleteSourceAfterVerify,
+      onProgress: channel,
+    });
+  },
 
   convertToRzx: (
     sourcePath: string,

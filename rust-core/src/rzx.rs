@@ -1,8 +1,8 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use anyhow::{anyhow, Context, Result};
 use argon2::{Algorithm, Argon2, Params, Version};
@@ -232,6 +232,32 @@ impl Drop for TempGuard {
             let _ = fs::remove_file(p);
         }
     }
+}
+
+static RZX_WORK_SEQ: AtomicU64 = AtomicU64::new(1);
+
+struct TempDirGuard(Option<PathBuf>);
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take() {
+            let _ = fs::remove_dir_all(p);
+        }
+    }
+}
+
+fn create_rzx_work_dir(near_path: &Path, tag: &str) -> Result<(PathBuf, TempDirGuard)> {
+    let parent = near_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let seq = RZX_WORK_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = parent.join(format!(".rpr_{}_{}_{}", tag, std::process::id(), seq));
+    if dir.exists() {
+        let _ = fs::remove_dir_all(&dir);
+    }
+    fs::create_dir_all(&dir)?;
+    Ok((dir.clone(), TempDirGuard(Some(dir))))
 }
 
 fn check_cancel_and_progress(
@@ -697,14 +723,34 @@ pub fn create_rzx(
     mode: CompressionMode,
     password: Option<&str>,
     recovery_percent: i32,
+    progress: Option<ProgressFn<'_>>,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<(usize, u64, u64)> {
+    let items = collect_inputs(input_paths)?;
+    create_rzx_from_items(
+        &items,
+        output_path,
+        mode,
+        password,
+        recovery_percent,
+        progress,
+        cancel_flag,
+    )
+}
+
+fn create_rzx_from_items(
+    items: &[(PathBuf, String, bool)],
+    output_path: &Path,
+    mode: CompressionMode,
+    password: Option<&str>,
+    recovery_percent: i32,
     mut progress: Option<ProgressFn<'_>>,
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<(usize, u64, u64)> {
-    if let Some(parent) = output_path.parent() {
+    if let Some(parent) = output_path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
 
-    let items = collect_inputs(input_paths)?;
     let total_files = items.iter().filter(|(_, _, is_dir)| !*is_dir).count() as u64;
     let total_input_bytes: u64 = items
         .iter()
@@ -771,7 +817,7 @@ pub fn create_rzx(
     let mut unique_chunk_bytes = 0u64;
     let mut done_files = 0u64;
 
-    for (src_path, raw_arc_name, is_dir) in &items {
+    for (src_path, raw_arc_name, is_dir) in items {
         check_cancel_and_progress(
             &mut progress,
             cancel_flag,
@@ -1440,6 +1486,264 @@ pub fn extract_rzx_single(
     let mut cache = SolidBlockCache::new(BLOCK_CACHE_CAPACITY);
     write_entry_from_cache(&mut opened, &mut cache, &entry, &out_path, None)?;
     Ok(out_path)
+}
+
+/// Random-access extraction of multiple selected `.rzx` entries sharing one Argon2id key derivation
+/// and solid block cache.
+pub(crate) fn extract_rzx_selected(
+    path: &Path,
+    target_files: &[String],
+    dirs_to_create: &[String],
+    dest_dir: &Path,
+    password: Option<&str>,
+    overwrite: bool,
+) -> Result<Vec<String>> {
+    fs::create_dir_all(dest_dir)?;
+    for dir_rel in dirs_to_create {
+        let dir_path = safe_join(dest_dir, dir_rel)?;
+        fs::create_dir_all(&dir_path)?;
+    }
+    if target_files.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut opened = open_rzx(path, password)?;
+    let mut entry_map: HashMap<String, RzxEntryMeta> = HashMap::new();
+    for entry in &opened.footer.entries {
+        if !entry.is_dir {
+            let norm = normalize_entry_path(&entry.path);
+            if !norm.is_empty() {
+                entry_map.insert(norm, entry.clone());
+            }
+        }
+    }
+
+    let mut cache = SolidBlockCache::new(BLOCK_CACHE_CAPACITY);
+    let mut extracted = Vec::with_capacity(target_files.len());
+
+    for rel in target_files {
+        let norm = normalize_entry_path(rel);
+        let entry = entry_map
+            .get(&norm)
+            .ok_or_else(|| anyhow!("Entri tidak ditemukan di RZX: {}", rel))?;
+        let out_path = safe_join(dest_dir, &norm)?;
+        if !overwrite && out_path.exists() {
+            continue;
+        }
+        write_entry_from_cache(&mut opened, &mut cache, entry, &out_path, None)?;
+        extracted.push(out_path.to_string_lossy().into_owned());
+    }
+
+    Ok(extracted)
+}
+
+struct DeleteMatcher {
+    norm: String,
+    dir_only: bool,
+    prefix: String,
+}
+
+fn build_delete_matchers(delete_entries: &[String]) -> Vec<DeleteMatcher> {
+    let mut out = Vec::new();
+    for d in delete_entries {
+        let dir_only = d.ends_with('/') || d.ends_with('\\');
+        let norm = normalize_entry_path(d).trim_end_matches('/').to_string();
+        if !norm.is_empty() {
+            let prefix = format!("{}/", norm);
+            out.push(DeleteMatcher {
+                norm,
+                dir_only,
+                prefix,
+            });
+        }
+    }
+    out
+}
+
+fn apply_rename(
+    norm: &str,
+    exact_renames: &HashMap<String, String>,
+    prefix_renames: &[(String, String)],
+) -> (String, bool) {
+    if let Some(new_name) = exact_renames.get(norm) {
+        return (new_name.clone(), true);
+    }
+    for (old_pref, new_dir) in prefix_renames {
+        if let Some(rest) = norm.strip_prefix(old_pref.as_str()) {
+            return (format!("{}/{}", new_dir, rest), true);
+        }
+    }
+    (norm.to_string(), false)
+}
+
+pub(crate) fn modify_rzx_with_count(
+    archive_path: &Path,
+    add_paths: &[PathBuf],
+    delete_entries: &[String],
+    rename_entries: &[(String, String)],
+    password: Option<&str>,
+    recovery_percent: Option<u8>,
+) -> Result<(usize, usize)> {
+    if !archive_path.exists() {
+        anyhow::bail!("Arsip RZX tidak ditemukan: {}", archive_path.display());
+    }
+
+    let delete_matchers = build_delete_matchers(delete_entries);
+
+    let mut exact_renames: HashMap<String, String> = HashMap::new();
+    let mut prefix_renames: Vec<(String, String)> = Vec::new();
+    for (old_raw, new_raw) in rename_entries {
+        let old_norm = normalize_entry_path(old_raw).trim_end_matches('/').to_string();
+        let new_norm = normalize_entry_path(new_raw).trim_end_matches('/').to_string();
+        if !old_norm.is_empty() && !new_norm.is_empty() && old_norm != new_norm {
+            let _ = safe_join(Path::new("."), &new_norm)?;
+            exact_renames.insert(old_norm.clone(), new_norm.clone());
+            prefix_renames.push((format!("{}/", old_norm), new_norm));
+        }
+    }
+    prefix_renames.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+
+    let add_items = collect_inputs(add_paths)?;
+    let add_file_names: HashSet<String> = add_items
+        .iter()
+        .filter(|(_, _, is_dir)| !*is_dir)
+        .map(|(_, name, _)| normalize_entry_path(name).trim_end_matches('/').to_string())
+        .collect();
+    let add_dir_names: HashSet<String> = add_items
+        .iter()
+        .filter(|(_, _, is_dir)| *is_dir)
+        .map(|(_, name, _)| normalize_entry_path(name).trim_end_matches('/').to_string())
+        .collect();
+
+    let (work_dir, _work_guard) = create_rzx_work_dir(archive_path, "rzx_mod")?;
+
+    let (had_recovery, mode, surviving_items, mut modified_count) = {
+        let mut opened = open_rzx(archive_path, password)?;
+        let had_recovery = (opened.header.flags & FLAG_RECOVERY) != 0;
+        let mode = if opened.header._codec == CODEC_STORE {
+            CompressionMode::Store
+        } else {
+            CompressionMode::Balanced
+        };
+        let existing_entries = opened.footer.entries.clone();
+        let mut cache = SolidBlockCache::new(BLOCK_CACHE_CAPACITY);
+
+        let mut mod_count = 0usize;
+        let mut surviving_dirs: Vec<(RzxEntryMeta, String, bool)> = Vec::new();
+        let mut surviving_files: Vec<(RzxEntryMeta, String, bool)> = Vec::new();
+
+        for entry in existing_entries {
+            let e_norm = normalize_entry_path(&entry.path).trim_end_matches('/').to_string();
+            if e_norm.is_empty() {
+                continue;
+            }
+            let is_deleted = delete_matchers.iter().any(|m| {
+                (!m.dir_only && e_norm == m.norm)
+                    || (m.dir_only && entry.is_dir && e_norm == m.norm)
+                    || e_norm.starts_with(&m.prefix)
+            });
+            if is_deleted {
+                mod_count += 1;
+                continue;
+            }
+
+            let (target_norm, was_renamed) = apply_rename(&e_norm, &exact_renames, &prefix_renames);
+            if entry.is_dir {
+                surviving_dirs.push((entry, target_norm, was_renamed));
+            } else {
+                surviving_files.push((entry, target_norm, was_renamed));
+            }
+        }
+
+        // Prefer renamed entries over unrenamed collisions when deduplicating targets
+        surviving_files.sort_by_key(|(_, _, renamed)| !*renamed);
+
+        let mut items: Vec<(PathBuf, String, bool)> = Vec::new();
+        let mut seen_dirs: HashSet<String> = HashSet::new();
+        for (_entry, target_norm, was_renamed) in surviving_dirs {
+            if add_dir_names.contains(&target_norm) || !seen_dirs.insert(target_norm.clone()) {
+                continue;
+            }
+            if was_renamed {
+                mod_count += 1;
+            }
+            let dir_path = safe_join(&work_dir, &target_norm)?;
+            fs::create_dir_all(&dir_path)?;
+            items.push((dir_path, target_norm, true));
+        }
+
+        let mut seen_files: HashSet<String> = HashSet::new();
+        for (entry, target_norm, was_renamed) in surviving_files {
+            if add_file_names.contains(&target_norm) || !seen_files.insert(target_norm.clone()) {
+                continue;
+            }
+            if was_renamed {
+                mod_count += 1;
+            }
+            let out_path = safe_join(&work_dir, &target_norm)?;
+            write_entry_from_cache(&mut opened, &mut cache, &entry, &out_path, None)?;
+            items.push((out_path, target_norm, false));
+        }
+
+        (had_recovery, mode, items, mod_count)
+    };
+
+    let mut final_items = surviving_items;
+    let mut final_dirs: HashSet<String> = final_items
+        .iter()
+        .filter(|(_, _, is_dir)| *is_dir)
+        .map(|(_, p, _)| p.clone())
+        .collect();
+    let mut final_files: HashSet<String> = final_items
+        .iter()
+        .filter(|(_, _, is_dir)| !*is_dir)
+        .map(|(_, p, _)| p.clone())
+        .collect();
+
+    for (src_path, raw_name, is_dir) in add_items {
+        let norm = normalize_entry_path(&raw_name).trim_end_matches('/').to_string();
+        if norm.is_empty() {
+            continue;
+        }
+        if is_dir {
+            if final_dirs.insert(norm.clone()) {
+                final_items.push((src_path, norm, true));
+                modified_count += 1;
+            }
+        } else if final_files.insert(norm.clone()) {
+            final_items.push((src_path, norm, false));
+            modified_count += 1;
+        }
+    }
+
+    let rec_pct = recovery_percent.unwrap_or(if had_recovery { 5 } else { 0 }) as i32;
+    let (file_count, _output_size, _saved) =
+        create_rzx_from_items(&final_items, archive_path, mode, password, rec_pct, None, None)?;
+
+    Ok((modified_count, file_count))
+}
+
+/// Edit an existing `.rzx` archive atomically (delete, rename, and/or add files/folders) while
+/// preserving optional encryption and Reed-Solomon recovery parity.
+pub fn modify_rzx(
+    archive_path: &Path,
+    add_files: &[String],
+    delete_entries: &[String],
+    rename_entries: &[(String, String)],
+    password: Option<&str>,
+    recovery_percent: Option<u8>,
+) -> std::result::Result<String, String> {
+    let add_paths: Vec<PathBuf> = add_files.iter().map(PathBuf::from).collect();
+    let (_modified_count, file_count) = modify_rzx_with_count(
+        archive_path,
+        &add_paths,
+        delete_entries,
+        rename_entries,
+        password,
+        recovery_percent,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(format!("Updated .rzx archive ({} files)", file_count))
 }
 
 /// Random-access text preview returning `(text, truncated)` for in-app viewer / `archive::read_entry_text`.

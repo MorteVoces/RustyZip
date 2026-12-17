@@ -22,8 +22,9 @@ use jni::JNIEnv;
 use crate::archive::CANCELLED_ERR_MARKER;
 use crate::models::{
     CompressProResponse, CompressResponse, CompressionMode, ExtractProResponse, ExtractResponse,
-    HashFileResponse, ListResponse, ModifyZipResponse, OptimizeMediaResponse,
-    ReadEntryTextResponse, SearchInArchivesResponse, ShredFilesResponse, TestResponse,
+    ExtractSelectedResponse, HashFileResponse, ListResponse, ModifyZipResponse,
+    OptimizeMediaResponse, ReadEntryTextResponse, SearchInArchivesResponse, ShredFilesResponse,
+    TestResponse,
 };
 
 fn jstring_to_string(env: &mut JNIEnv, s: &JString) -> Option<String> {
@@ -673,7 +674,7 @@ pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeModifyZip(
             let resp = ModifyZipResponse {
                 ok: false,
                 modified_count: None,
-                error: Some("Path arsip ZIP kosong".to_string()),
+                error: Some("Path arsip kosong".to_string()),
             };
             return to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default());
         }
@@ -732,7 +733,7 @@ pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeModifyZip(
     };
 
     let result = panic::catch_unwind(AssertUnwindSafe(|| {
-        archive::modify_zip(
+        archive::modify_archive(
             Path::new(&path_str),
             &add_paths,
             &delete_entries,
@@ -755,7 +756,7 @@ pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeModifyZip(
         Err(_) => ModifyZipResponse {
             ok: false,
             modified_count: None,
-            error: Some("Terjadi kesalahan internal saat mengedit ZIP".to_string()),
+            error: Some("Terjadi kesalahan internal saat mengedit arsip".to_string()),
         },
     };
 
@@ -1555,5 +1556,222 @@ pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeLinkServerS
             error: Some("Terjadi kesalahan internal saat membaca status LinkServer".to_string()),
         },
     };
+    to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExtractSelectedRequest {
+    archive_path: String,
+    entry_paths: Vec<String>,
+    dest_dir: String,
+    #[serde(default)]
+    password: Option<String>,
+    #[serde(default = "default_true")]
+    overwrite: bool,
+}
+
+fn default_rzx_format() -> String {
+    "rzx".to_string()
+}
+
+fn default_fast_smart_mode() -> i32 {
+    1
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConvertArchiveRequest {
+    src_path: String,
+    dest_path: String,
+    #[serde(default = "default_rzx_format")]
+    target_format: String,
+    #[serde(default = "default_fast_smart_mode")]
+    mode: i32,
+    #[serde(default)]
+    src_password: Option<String>,
+    #[serde(default)]
+    dst_password: Option<String>,
+    #[serde(default)]
+    recovery_percent: u8,
+    #[serde(default)]
+    delete_source_after_verify: bool,
+}
+
+fn failed_compress_pro_response(cancelled: bool, error: String) -> CompressProResponse {
+    CompressProResponse {
+        ok: false,
+        cancelled,
+        output_path: None,
+        file_count: None,
+        output_size: None,
+        split_count: None,
+        recovery_path: None,
+        recovery_embedded: None,
+        dedup_saved_bytes: None,
+        verified: false,
+        error: Some(error),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeExtractSelected(
+    mut env: JNIEnv,
+    _class: JClass,
+    request_json: JString,
+) -> jstring {
+    let raw = jstring_to_string(&mut env, &request_json).unwrap_or_default();
+    let req: ExtractSelectedRequest = match serde_json::from_str(&raw) {
+        Ok(r) => r,
+        Err(e) => {
+            let resp = ExtractSelectedResponse {
+                ok: false,
+                extracted_paths: Vec::new(),
+                count: 0,
+                error: Some(format!("Request extractSelected JSON tidak valid: {}", e)),
+            };
+            return to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default());
+        }
+    };
+
+    if req.archive_path.trim().is_empty() || req.dest_dir.trim().is_empty() {
+        let resp = ExtractSelectedResponse {
+            ok: false,
+            extracted_paths: Vec::new(),
+            count: 0,
+            error: Some("Path arsip dan folder tujuan wajib diisi".to_string()),
+        };
+        return to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default());
+    }
+
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        archive::extract_selected_entries(
+            Path::new(&req.archive_path),
+            &req.entry_paths,
+            Path::new(&req.dest_dir),
+            req.password.as_deref(),
+            req.overwrite,
+        )
+    }));
+
+    let resp = match result {
+        Ok(Ok(paths)) => {
+            let count = paths.len();
+            ExtractSelectedResponse {
+                ok: true,
+                extracted_paths: paths,
+                count,
+                error: None,
+            }
+        }
+        Ok(Err(e)) => ExtractSelectedResponse {
+            ok: false,
+            extracted_paths: Vec::new(),
+            count: 0,
+            error: Some(e),
+        },
+        Err(_) => ExtractSelectedResponse {
+            ok: false,
+            extracted_paths: Vec::new(),
+            count: 0,
+            error: Some("Terjadi kesalahan internal saat mengekstrak entri terpilih".to_string()),
+        },
+    };
+
+    to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeConvertArchive(
+    mut env: JNIEnv,
+    _class: JClass,
+    request_json: JString,
+    listener: JObject,
+) -> jstring {
+    let raw = jstring_to_string(&mut env, &request_json).unwrap_or_default();
+    let req: ConvertArchiveRequest = match serde_json::from_str(&raw) {
+        Ok(r) => r,
+        Err(e) => {
+            let resp = failed_compress_pro_response(
+                false,
+                format!("Request convertArchive JSON tidak valid: {}", e),
+            );
+            return to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default());
+        }
+    };
+
+    if req.src_path.trim().is_empty() || req.dest_path.trim().is_empty() {
+        let resp = failed_compress_pro_response(
+            false,
+            "Path arsip sumber dan tujuan wajib diisi".to_string(),
+        );
+        return to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default());
+    }
+
+    let comp_mode = CompressionMode::from(req.mode);
+    let has_listener = !listener.is_null();
+    let cancel_flag = std::sync::atomic::AtomicBool::new(false);
+
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        if has_listener {
+            let env_cell = std::cell::RefCell::new(&mut env);
+            let last_emit = std::cell::Cell::new(Instant::now() - Duration::from_secs(1));
+            let cb = |cur: u64, tot: u64, name: &str| {
+                let mut env_ref = env_cell.borrow_mut();
+                let mut last = last_emit.get();
+                let keep_going =
+                    emit_progress_and_check_cancel(&mut env_ref, &listener, &mut last, cur, tot, name);
+                last_emit.set(last);
+                if !keep_going {
+                    cancel_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            };
+            archive::convert_archive(
+                Path::new(&req.src_path),
+                Path::new(&req.dest_path),
+                &req.target_format,
+                comp_mode,
+                req.src_password.as_deref(),
+                req.dst_password.as_deref(),
+                req.recovery_percent,
+                req.delete_source_after_verify,
+                Some(&cb),
+                Some(&cancel_flag),
+            )
+        } else {
+            archive::convert_archive(
+                Path::new(&req.src_path),
+                Path::new(&req.dest_path),
+                &req.target_format,
+                comp_mode,
+                req.src_password.as_deref(),
+                req.dst_password.as_deref(),
+                req.recovery_percent,
+                req.delete_source_after_verify,
+                None,
+                Some(&cancel_flag),
+            )
+        }
+    }));
+
+    let resp = match result {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) => {
+            let is_cancelled = e.contains(CANCELLED_ERR_MARKER);
+            failed_compress_pro_response(
+                is_cancelled,
+                if is_cancelled {
+                    "Dibatalkan oleh pengguna".to_string()
+                } else {
+                    e
+                },
+            )
+        }
+        Err(_) => failed_compress_pro_response(
+            false,
+            "Terjadi kesalahan internal saat mengonversi arsip".to_string(),
+        ),
+    };
+
     to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
 }

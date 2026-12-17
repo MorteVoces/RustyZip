@@ -68,6 +68,27 @@ interface ArchiveEngine {
         password: String? = null
     ): ModifyZipResult
 
+    suspend fun extractSelected(
+        archivePath: String,
+        entryPaths: List<String>,
+        destDir: String,
+        password: String? = null,
+        overwrite: Boolean = true
+    ): ExtractSelectedResult
+
+    suspend fun convertArchive(
+        srcPath: String,
+        destPath: String,
+        targetFormat: String,
+        mode: CompressionMode = CompressionMode.FAST_SMART,
+        srcPassword: String? = null,
+        dstPassword: String? = null,
+        recoveryPercent: Int = 0,
+        deleteSourceAfterVerify: Boolean = false,
+        isCancelled: () -> Boolean = { false },
+        onProgress: ((Long, Long, String) -> Unit)? = null
+    ): CompressResult
+
     suspend fun readEntryText(
         archivePath: String,
         entryPath: String,
@@ -190,6 +211,44 @@ object JniArchiveEngine : ArchiveEngine {
         deleteEntries = deleteEntries,
         renameMap = renameMap,
         password = password
+    )
+
+    override suspend fun extractSelected(
+        archivePath: String,
+        entryPaths: List<String>,
+        destDir: String,
+        password: String?,
+        overwrite: Boolean
+    ): ExtractSelectedResult = NativeEngine.extractSelected(
+        archivePath = archivePath,
+        entryPaths = entryPaths,
+        destDir = destDir,
+        password = password,
+        overwrite = overwrite
+    )
+
+    override suspend fun convertArchive(
+        srcPath: String,
+        destPath: String,
+        targetFormat: String,
+        mode: CompressionMode,
+        srcPassword: String?,
+        dstPassword: String?,
+        recoveryPercent: Int,
+        deleteSourceAfterVerify: Boolean,
+        isCancelled: () -> Boolean,
+        onProgress: ((Long, Long, String) -> Unit)?
+    ): CompressResult = NativeEngine.convertArchive(
+        srcPath = srcPath,
+        destPath = destPath,
+        targetFormat = targetFormat,
+        mode = mode,
+        srcPassword = srcPassword,
+        dstPassword = dstPassword,
+        recoveryPercent = recoveryPercent,
+        deleteSourceAfterVerify = deleteSourceAfterVerify,
+        isCancelled = isCancelled,
+        onProgress = onProgress
     )
 
     override suspend fun readEntryText(
@@ -410,6 +469,74 @@ class FakeArchiveEngine(
         }
         entriesByArchive[archivePath] = existing
         return ModifyZipResult(ok = true, modifiedCount = count)
+    }
+
+    override suspend fun extractSelected(
+        archivePath: String,
+        entryPaths: List<String>,
+        destDir: String,
+        password: String?,
+        overwrite: Boolean
+    ): ExtractSelectedResult {
+        val entries = entriesByArchive[archivePath]
+            ?: return ExtractSelectedResult(ok = false, error = "Arsip tidak ditemukan")
+        if (entryPaths.isEmpty()) {
+            return ExtractSelectedResult(ok = true, extractedPaths = emptyList(), count = 0)
+        }
+        val matched = entries.filter { entry ->
+            !entry.isDir && entryPaths.any { sel ->
+                entry.path == sel || (sel.endsWith("/") && entry.path.startsWith(sel))
+            }
+        }
+        val outPaths = matched.map { File(destDir, it.path).absolutePath }
+        return ExtractSelectedResult(
+            ok = true,
+            extractedPaths = outPaths,
+            count = outPaths.size
+        )
+    }
+
+    override suspend fun convertArchive(
+        srcPath: String,
+        destPath: String,
+        targetFormat: String,
+        mode: CompressionMode,
+        srcPassword: String?,
+        dstPassword: String?,
+        recoveryPercent: Int,
+        deleteSourceAfterVerify: Boolean,
+        isCancelled: () -> Boolean,
+        onProgress: ((Long, Long, String) -> Unit)?
+    ): CompressResult {
+        val entries = entriesByArchive[srcPath]
+            ?: return CompressResult(ok = false, error = "Arsip sumber tidak ditemukan: $srcPath")
+        val total = entries.size.toLong().coerceAtLeast(1L)
+        val converted = mutableListOf<ArchiveEntry>()
+        entries.forEachIndexed { idx, entry ->
+            if (isCancelled()) {
+                return CompressResult(ok = false, cancelled = true, error = "Dibatalkan oleh pengguna")
+            }
+            converted.add(entry.copy(encrypted = !dstPassword.isNullOrEmpty()))
+            onProgress?.invoke((idx + 1).toLong(), total, entry.path)
+        }
+        entriesByArchive[destPath] = converted
+        if (deleteSourceAfterVerify) {
+            entriesByArchive.remove(srcPath)
+            val srcFile = File(srcPath)
+            if (srcFile.exists()) srcFile.delete()
+        }
+        val files = converted.filter { !it.isDir }
+        val recPath = if (recoveryPercent > 0) "$destPath.rprrec" else null
+        val dedupSaved = if (targetFormat.equals("rzx", ignoreCase = true)) simulatedDedupSavedBytes else 0L
+        return CompressResult(
+            ok = true,
+            outputPath = destPath,
+            fileCount = files.size,
+            outputSize = files.sumOf { it.compressedSize },
+            recoveryPath = recPath,
+            verified = true,
+            dedupSavedBytes = dedupSaved
+        )
     }
 
     override suspend fun readEntryText(

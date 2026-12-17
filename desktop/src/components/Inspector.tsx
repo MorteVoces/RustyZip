@@ -3,6 +3,7 @@ import {
   Archive,
   ChevronDown,
   ChevronRight,
+  Edit3,
   Eye,
   FileArchive,
   Flame,
@@ -20,6 +21,7 @@ import {
   ShieldCheck,
   Smartphone,
   Square,
+  Trash2,
   Upload,
 } from "lucide-react";
 import type {
@@ -37,8 +39,13 @@ interface InspectorProps {
   onExtractTo: (archivePath: string) => void;
   onPeekArchive: (archivePath: string) => void;
   onVerifyHeal: (archivePath: string) => void;
-  onConvertToRzx: (archivePath: string) => void;
+  onConvertArchives: (archivePaths: string[]) => void;
   onOpenCompressModal: (paths: string[], format?: string) => void;
+  onDeleteLocalPaths: (paths: string[]) => void;
+  onRenameLocalPath: () => void;
+  onExtractSelectedArchiveEntries: () => void;
+  onDeleteSelectedArchiveEntries: () => void;
+  onRenameSelectedArchiveEntry: () => void;
   onSendToPhone: (paths: string[]) => void;
   onShredPaths: (paths: string[]) => void;
   onOpenDrive: (mountPoint: string) => void;
@@ -105,8 +112,13 @@ export const Inspector: React.FC<InspectorProps> = ({
   onExtractTo,
   onPeekArchive,
   onVerifyHeal,
-  onConvertToRzx,
+  onConvertArchives,
   onOpenCompressModal,
+  onDeleteLocalPaths,
+  onRenameLocalPath,
+  onExtractSelectedArchiveEntries,
+  onDeleteSelectedArchiveEntries,
+  onRenameSelectedArchiveEntry,
   onSendToPhone,
   onShredPaths,
   onOpenDrive,
@@ -229,30 +241,72 @@ export const Inspector: React.FC<InspectorProps> = ({
   const renderActions = () => {
     if (context.kind === "archive") {
       const p = context.path;
-      const isRzx = p.toLowerCase().endsWith(".rzx");
+      const selEntries = context.selectedEntries ?? [];
+      const hasSelEntries = Boolean(context.isOpen && selEntries.length > 0);
       return (
         <div className="space-y-2">
+          {hasSelEntries && (
+            <div className="space-y-2 pb-2 mb-2 border-b border-[#2A2D36]">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--accent)] px-1">
+                Selected Entries ({selEntries.length})
+              </div>
+              <ActionButton
+                icon={FolderOutput}
+                label="Extract Selected"
+                subtitle={
+                  selEntries.length === 1
+                    ? selEntries[0].name
+                    : `${selEntries.length} items`
+                }
+                onClick={onExtractSelectedArchiveEntries}
+                primary
+              />
+              {context.editable && selEntries.length === 1 && (
+                <ActionButton
+                  icon={Edit3}
+                  label="Rename Entry (F2)"
+                  onClick={onRenameSelectedArchiveEntry}
+                />
+              )}
+              {context.editable && (
+                <ActionButton
+                  icon={Trash2}
+                  label={`Delete Selected (${selEntries.length})`}
+                  onClick={onDeleteSelectedArchiveEntries}
+                  danger
+                />
+              )}
+            </div>
+          )}
+
           <ActionButton
             icon={FolderOutput}
             label="Extract Here"
             subtitle={`Into ${getBaseName(p).replace(/\.[^.]+$/, "")}`}
             onClick={() => onExtractHere(p)}
-            primary
+            primary={!hasSelEntries}
           />
           <ActionButton
             icon={FolderOpen}
             label="Extract To..."
             onClick={() => onExtractTo(p)}
           />
-          <ActionButton
-            icon={Eye}
-            label="Peek Inside"
-            onClick={() => onPeekArchive(p)}
-          />
+          {!context.isOpen && (
+            <ActionButton
+              icon={Eye}
+              label="Peek Inside"
+              onClick={() => onPeekArchive(p)}
+            />
+          )}
           <ActionButton
             icon={ShieldCheck}
             label="Verify & Auto-Heal"
             onClick={() => onVerifyHeal(p)}
+          />
+          <ActionButton
+            icon={RefreshCw}
+            label="Convert Format..."
+            onClick={() => onConvertArchives([p])}
           />
           <ActionButton
             icon={Send}
@@ -271,13 +325,12 @@ export const Inspector: React.FC<InspectorProps> = ({
 
           {moreOpen && (
             <div className="space-y-2">
-              {!isRzx && (
-                <ActionButton
-                  icon={RefreshCw}
-                  label="Convert to .rzx"
-                  onClick={() => onConvertToRzx(p)}
-                />
-              )}
+              <ActionButton
+                icon={Trash2}
+                label="Delete Archive"
+                onClick={() => onDeleteLocalPaths([p])}
+                danger
+              />
               <ActionButton
                 icon={Flame}
                 label="Secure Shred"
@@ -292,6 +345,7 @@ export const Inspector: React.FC<InspectorProps> = ({
 
     if (context.kind === "files" && context.items.length > 0) {
       const paths = context.items.map((i) => i.path);
+      const archiveItems = context.items.filter((i) => !i.isDir && i.isArchive);
       return (
         <div className="space-y-2">
           <ActionButton
@@ -306,16 +360,41 @@ export const Inspector: React.FC<InspectorProps> = ({
             label="Compress to .zip"
             onClick={() => onOpenCompressModal(paths, "zip")}
           />
+          {archiveItems.length === 1 && context.items.length === 1 && (
+            <ActionButton
+              icon={FolderOutput}
+              label="Extract Here"
+              onClick={() => onExtractHere(archiveItems[0].path)}
+            />
+          )}
+          {archiveItems.length > 0 && (
+            <ActionButton
+              icon={RefreshCw}
+              label={
+                archiveItems.length > 1
+                  ? `Convert Format (${archiveItems.length})...`
+                  : "Convert Format..."
+              }
+              onClick={() => onConvertArchives(archiveItems.map((a) => a.path))}
+            />
+          )}
+          {context.items.length === 1 && (
+            <ActionButton
+              icon={Edit3}
+              label="Rename (F2)"
+              onClick={onRenameLocalPath}
+            />
+          )}
+          <ActionButton
+            icon={Trash2}
+            label={paths.length > 1 ? `Delete (${paths.length})` : "Delete (Del)"}
+            onClick={() => onDeleteLocalPaths(paths)}
+            danger
+          />
           <ActionButton
             icon={Send}
             label="Send to Phone"
             onClick={() => onSendToPhone(paths)}
-          />
-          <ActionButton
-            icon={Flame}
-            label="Secure Shred"
-            onClick={() => onShredPaths(paths)}
-            danger
           />
 
           <button
@@ -338,6 +417,12 @@ export const Inspector: React.FC<InspectorProps> = ({
                 icon={FileArchive}
                 label="Compress to .tar.zst"
                 onClick={() => onOpenCompressModal(paths, "tar.zst")}
+              />
+              <ActionButton
+                icon={Flame}
+                label="Secure Shred"
+                onClick={() => onShredPaths(paths)}
+                danger
               />
             </div>
           )}

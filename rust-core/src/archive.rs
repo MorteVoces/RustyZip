@@ -16,7 +16,8 @@ use zip::{AesMode, CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::format::{is_already_compressed, normalize_entry_path, safe_join, ArchiveFormat};
 use crate::iso;
-use crate::models::{ArchiveEntry, ArchiveInfo, CompressionMode};
+pub use crate::models::ProgressCallback;
+use crate::models::{ArchiveEntry, ArchiveInfo, CompressProResponse, CompressionMode};
 use crate::recovery;
 use crate::rzx;
 use crate::stream_io::{
@@ -140,6 +141,34 @@ impl Drop for TempFileGuard {
             let _ = fs::remove_file(p);
         }
     }
+}
+
+static ARCHIVE_WORK_SEQ: AtomicU64 = AtomicU64::new(1);
+
+struct TempDirGuard(Option<PathBuf>);
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take() {
+            let _ = fs::remove_dir_all(p);
+        }
+    }
+}
+
+fn create_temp_work_dir(near_path: &Path, tag: &str) -> std::result::Result<(PathBuf, TempDirGuard), String> {
+    let parent = near_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("Gagal membuat folder kerja sementara: {}", e))?;
+    let seq = ARCHIVE_WORK_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = parent.join(format!(".rpr_{}_{}_{}", tag, std::process::id(), seq));
+    if dir.exists() {
+        let _ = fs::remove_dir_all(&dir);
+    }
+    fs::create_dir_all(&dir)
+        .map_err(|e| format!("Gagal membuat folder kerja sementara: {}", e))?;
+    Ok((dir.clone(), TempDirGuard(Some(dir))))
 }
 
 fn entry_name_from_path(p: &str) -> String {
@@ -1741,6 +1770,101 @@ fn extract_tar_single<R: Read>(
     Err(anyhow!("Entri tidak ditemukan di TAR: {}", target_norm))
 }
 
+/// Extract multiple requested entries (exact file paths and/or folder prefixes) from an archive
+/// into `dest_dir`, preserving relative paths. Returns the list of extracted file paths.
+pub fn extract_selected_entries(
+    archive_path: &Path,
+    entry_paths: &[String],
+    dest_dir: &Path,
+    password: Option<&str>,
+    overwrite: bool,
+) -> std::result::Result<Vec<String>, String> {
+    if !archive_path.exists() {
+        return Err(format!("Arsip tidak ditemukan: {}", archive_path.display()));
+    }
+    fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("Gagal membuat folder tujuan: {}", e))?;
+
+    if entry_paths.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let (_info, entries) = list_archive(archive_path, password).map_err(|e| e.to_string())?;
+    let mut dirs_to_create: Vec<String> = Vec::new();
+    let mut files_to_extract: Vec<String> = Vec::new();
+    let mut seen_dirs: HashSet<String> = HashSet::new();
+    let mut seen_files: HashSet<String> = HashSet::new();
+
+    for raw_req in entry_paths {
+        let is_dir_req = raw_req.ends_with('/') || raw_req.ends_with('\\');
+        let req_norm = normalize_entry_path(raw_req).trim_end_matches('/').to_string();
+        if req_norm.is_empty() {
+            continue;
+        }
+        let req_prefix = format!("{}/", req_norm);
+        let mut matched_any = false;
+
+        for entry in &entries {
+            let e_norm = normalize_entry_path(&entry.path).trim_end_matches('/').to_string();
+            if e_norm.is_empty() {
+                continue;
+            }
+            let exact_match = e_norm == req_norm;
+            let child_match = e_norm.starts_with(&req_prefix);
+
+            if entry.is_dir {
+                if exact_match || child_match {
+                    matched_any = true;
+                    if seen_dirs.insert(e_norm.clone()) {
+                        dirs_to_create.push(e_norm);
+                    }
+                }
+            } else if (!is_dir_req && exact_match) || child_match {
+                matched_any = true;
+                if seen_files.insert(e_norm.clone()) {
+                    files_to_extract.push(e_norm);
+                }
+            }
+        }
+
+        if !matched_any {
+            return Err(format!("Entri tidak ditemukan di arsip: {}", raw_req));
+        }
+    }
+
+    if ArchiveFormat::detect(archive_path) == Some(ArchiveFormat::Rzx) && files_to_extract.len() > 1
+    {
+        return rzx::extract_rzx_selected(
+            archive_path,
+            &files_to_extract,
+            &dirs_to_create,
+            dest_dir,
+            password,
+            overwrite,
+        )
+        .map_err(|e| e.to_string());
+    }
+
+    for dir_rel in &dirs_to_create {
+        let dir_path = safe_join(dest_dir, dir_rel).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&dir_path)
+            .map_err(|e| format!("Gagal membuat folder tujuan: {}", e))?;
+    }
+
+    let mut extracted_paths = Vec::with_capacity(files_to_extract.len());
+    for file_rel in &files_to_extract {
+        let target_out = safe_join(dest_dir, file_rel).map_err(|e| e.to_string())?;
+        if !overwrite && target_out.exists() {
+            continue;
+        }
+        let out_path = extract_single_entry(archive_path, file_rel, dest_dir, password)
+            .map_err(|e| e.to_string())?;
+        extracted_paths.push(out_path.to_string_lossy().into_owned());
+    }
+
+    Ok(extracted_paths)
+}
+
 /// Fast built-in UTF-8 text/code reader: reads up to `max_bytes` directly in memory
 /// without writing any temporary files to disk.
 pub fn read_entry_text(
@@ -2098,9 +2222,55 @@ pub fn hash_file_fast(file_path: &Path) -> Result<(String, u64)> {
     Ok((hasher.finalize().to_hex().to_string(), total))
 }
 
+/// Unified in-place atomic archive editing for both `.zip` and `.rzx` archives.
+pub fn modify_archive(
+    archive_path: &Path,
+    add_paths: &[PathBuf],
+    delete_entries: &[String],
+    rename_map: &HashMap<String, String>,
+    password: Option<&str>,
+) -> Result<usize> {
+    if !archive_path.exists() {
+        anyhow::bail!("Arsip tidak ditemukan: {}", archive_path.display());
+    }
+    match ArchiveFormat::detect(archive_path) {
+        Some(ArchiveFormat::Rzx) => {
+            let rename_pairs: Vec<(String, String)> = rename_map
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            let (modified_count, _file_count) = rzx::modify_rzx_with_count(
+                archive_path,
+                add_paths,
+                delete_entries,
+                &rename_pairs,
+                password,
+                None,
+            )?;
+            Ok(modified_count)
+        }
+        Some(ArchiveFormat::Zip) => {
+            modify_zip_inner(archive_path, add_paths, delete_entries, rename_map, password)
+        }
+        _ => anyhow::bail!("Edit arsip hanya didukung untuk format ZIP dan RZX"),
+    }
+}
+
+/// In-place atomic archive editing (supports `.zip` and `.rzx`; kept as `modify_zip` for
+/// backwards compatibility with Desktop & existing callers).
+pub fn modify_zip(
+    archive_path: &Path,
+    add_paths: &[PathBuf],
+    delete_entries: &[String],
+    rename_map: &HashMap<String, String>,
+    password: Option<&str>,
+) -> Result<usize> {
+    modify_archive(archive_path, add_paths, delete_entries, rename_map, password)
+}
+
 /// In-place atomic ZIP editing: copies untouched entries raw (zero recompression)
 /// and applies adds, deletes, and renames atomically via `.rprtmp`.
-pub fn modify_zip(
+fn modify_zip_inner(
     archive_path: &Path,
     add_paths: &[PathBuf],
     delete_entries: &[String],
@@ -2114,27 +2284,27 @@ pub fn modify_zip(
         anyhow::bail!("Edit arsip hanya didukung untuk format ZIP");
     }
 
-    let mut delete_exact = HashSet::new();
-    let mut delete_prefixes = Vec::new();
+    let mut delete_matchers: Vec<(String, bool, String)> = Vec::new();
     for d in delete_entries {
-        let is_dir_pat = d.ends_with('/') || d.ends_with('\\');
+        let dir_only = d.ends_with('/') || d.ends_with('\\');
         let norm = normalize_entry_path(d).trim_end_matches('/').to_string();
         if !norm.is_empty() {
-            if is_dir_pat {
-                delete_prefixes.push(format!("{}/", norm));
-            }
-            delete_exact.insert(norm);
+            let prefix = format!("{}/", norm);
+            delete_matchers.push((norm, dir_only, prefix));
         }
     }
 
     let mut renames: HashMap<String, String> = HashMap::new();
+    let mut prefix_renames: Vec<(String, String)> = Vec::new();
     for (k, v) in rename_map {
         let kn = normalize_entry_path(k).trim_end_matches('/').to_string();
         let vn = normalize_entry_path(v).trim_end_matches('/').to_string();
         if !kn.is_empty() && !vn.is_empty() && kn != vn {
+            prefix_renames.push((format!("{}/", kn), vn.clone()));
             renames.insert(kn, vn);
         }
     }
+    prefix_renames.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
 
     let add_items = collect_inputs(add_paths)?;
     let add_names: HashSet<String> = add_items
@@ -2151,16 +2321,6 @@ pub fn modify_zip(
         {
             let src_file = open_sequential(archive_path)?;
             let mut src = ZipArchive::new(BufReader::with_capacity(buf_sz, src_file))?;
-
-            // Discover any directory entries that were marked for deletion so their children are deleted too
-            for i in 0..src.len() {
-                let raw = src.by_index_raw(i)?;
-                let is_dir = raw.is_dir() || raw.name().ends_with('/');
-                let norm = normalize_entry_path(raw.name()).trim_end_matches('/').to_string();
-                if is_dir && delete_exact.contains(&norm) {
-                    delete_prefixes.push(format!("{}/", norm));
-                }
-            }
 
             let dst_file = File::create(&tmp_path)?;
             advise_sequential(&dst_file);
@@ -2183,8 +2343,11 @@ pub fn modify_zip(
                 };
                 let norm_trimmed = norm_raw.trim_end_matches('/').to_string();
 
-                let is_deleted = delete_exact.contains(&norm_trimmed)
-                    || delete_prefixes.iter().any(|p| norm_raw.starts_with(p));
+                let is_deleted = delete_matchers.iter().any(|(d_norm, dir_only, d_pref)| {
+                    (!*dir_only && norm_trimmed == *d_norm)
+                        || (*dir_only && is_dir && norm_trimmed == *d_norm)
+                        || norm_raw.starts_with(d_pref)
+                });
                 if is_deleted {
                     modified_count += 1;
                     continue;
@@ -2200,9 +2363,8 @@ pub fn modify_zip(
                     };
                     was_renamed = true;
                 } else {
-                    for (old_dir, new_dir) in &renames {
-                        let old_pref = format!("{}/", old_dir);
-                        if let Some(rest) = norm_raw.strip_prefix(&old_pref) {
+                    for (old_pref, new_dir) in &prefix_renames {
+                        if let Some(rest) = norm_raw.strip_prefix(old_pref.as_str()) {
                             target_name = format!("{}/{}", new_dir, rest);
                             was_renamed = true;
                             break;
@@ -2552,11 +2714,11 @@ pub fn compress_pro(
     auto_verify: bool,
     progress: Option<ProgressFn<'_>>,
 ) -> Result<CompressProOutcome> {
-    if let Some(parent) = output_path.parent() {
+    if let Some(parent) = output_path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
 
-    let fmt_lower = format.to_lowercase();
+    let fmt_lower = format.trim().trim_start_matches('.').to_lowercase();
     if fmt_lower == "rzx" {
         if split_size_bytes > 0 {
             anyhow::bail!("Format .rzx tidak mendukung split volume");
@@ -2908,4 +3070,198 @@ fn compress_zst<W: Write>(
     w.flush()?;
     check_progress(&mut progress, 1, 1, name)?;
     Ok(1)
+}
+
+fn cancelled_compress_pro_response() -> CompressProResponse {
+    CompressProResponse {
+        ok: false,
+        cancelled: true,
+        output_path: None,
+        file_count: None,
+        output_size: None,
+        split_count: None,
+        recovery_path: None,
+        recovery_embedded: None,
+        dedup_saved_bytes: None,
+        verified: false,
+        error: Some("Dibatalkan oleh pengguna".to_string()),
+    }
+}
+
+fn paths_refer_to_same_file(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+/// Convert any supported archive (`src_path`) into `dest_path` with `target_format`
+/// (`"rzx"`, `"zip"`, `"7z"`, `"tar.zst"`, `"tar.gz"`, etc.), auto-verifying integrity
+/// and cleaning up temporary workspaces atomically via RAII drop guard.
+#[allow(clippy::too_many_arguments)]
+pub fn convert_archive(
+    src_path: &Path,
+    dest_path: &Path,
+    target_format: &str,
+    mode: CompressionMode,
+    src_password: Option<&str>,
+    dst_password: Option<&str>,
+    recovery_percent: u8,
+    delete_source_after_verify: bool,
+    progress: Option<&ProgressCallback<'_>>,
+    cancel_flag: Option<&AtomicBool>,
+) -> std::result::Result<CompressProResponse, String> {
+    if cancel_flag.map_or(false, |f| f.load(Ordering::Relaxed)) {
+        return Ok(cancelled_compress_pro_response());
+    }
+    if !src_path.exists() {
+        return Err(format!("Arsip sumber tidak ditemukan: {}", src_path.display()));
+    }
+
+    let fmt_norm = target_format.trim().trim_start_matches('.').to_lowercase();
+    match fmt_norm.as_str() {
+        "rzx" | "zip" | "7z" | "tar" | "tar.gz" | "tgz" | "tar.zst" | "tzst" | "zst" => {}
+        _ => return Err(format!("Format tujuan konversi tidak didukung: {}", target_format)),
+    }
+
+    let (work_dir, work_guard) = create_temp_work_dir(dest_path, "conv")?;
+
+    let use_bridge = progress.is_some() || cancel_flag.is_some();
+    let extract_res = if use_bridge {
+        let mut extract_cb = |cur: u64, tot: u64, name: &str| -> bool {
+            if cancel_flag.map_or(false, |f| f.load(Ordering::Relaxed)) {
+                return false;
+            }
+            if let Some(cb) = progress {
+                let pct = if tot > 0 {
+                    (cur.saturating_mul(50) / tot).min(50)
+                } else {
+                    0
+                };
+                cb(pct, 100, name);
+            }
+            !cancel_flag.map_or(false, |f| f.load(Ordering::Relaxed))
+        };
+        extract_all_pro(
+            src_path,
+            &work_dir,
+            src_password,
+            true,
+            true,
+            Some(&mut extract_cb),
+        )
+    } else {
+        extract_all_pro(src_path, &work_dir, src_password, true, true, None)
+    };
+
+    if let Err(e) = extract_res {
+        let msg = e.to_string();
+        if msg.contains(CANCELLED_ERR_MARKER)
+            || cancel_flag.map_or(false, |f| f.load(Ordering::Relaxed))
+        {
+            return Ok(cancelled_compress_pro_response());
+        }
+        return Err(msg);
+    }
+
+    if cancel_flag.map_or(false, |f| f.load(Ordering::Relaxed)) {
+        return Ok(cancelled_compress_pro_response());
+    }
+
+    let mut top_inputs: Vec<PathBuf> = fs::read_dir(&work_dir)
+        .map_err(|e| format!("Gagal membaca hasil ekstraksi sementara: {}", e))?
+        .filter_map(|res| res.ok().map(|e| e.path()))
+        .collect();
+    top_inputs.sort();
+
+    let comp_res = if use_bridge {
+        let mut comp_cb = |cur: u64, tot: u64, name: &str| -> bool {
+            if cancel_flag.map_or(false, |f| f.load(Ordering::Relaxed)) {
+                return false;
+            }
+            if let Some(cb) = progress {
+                let pct = if tot > 0 {
+                    (50 + cur.saturating_mul(50) / tot).min(100)
+                } else {
+                    50
+                };
+                cb(pct, 100, name);
+            }
+            !cancel_flag.map_or(false, |f| f.load(Ordering::Relaxed))
+        };
+        compress_pro(
+            &top_inputs,
+            dest_path,
+            &fmt_norm,
+            mode,
+            dst_password,
+            0,
+            recovery_percent as i32,
+            true,
+            Some(&mut comp_cb),
+        )
+    } else {
+        compress_pro(
+            &top_inputs,
+            dest_path,
+            &fmt_norm,
+            mode,
+            dst_password,
+            0,
+            recovery_percent as i32,
+            true,
+            None,
+        )
+    };
+
+    let outcome = match comp_res {
+        Ok(o) => o,
+        Err(e) => {
+            let msg = e.to_string();
+            if msg.contains(CANCELLED_ERR_MARKER)
+                || cancel_flag.map_or(false, |f| f.load(Ordering::Relaxed))
+            {
+                return Ok(cancelled_compress_pro_response());
+            }
+            return Err(msg);
+        }
+    };
+
+    if let Some(cb) = progress {
+        if !cancel_flag.map_or(false, |f| f.load(Ordering::Relaxed)) {
+            cb(100, 100, "verified");
+        }
+    }
+
+    drop(work_guard);
+
+    let resp = CompressProResponse {
+        ok: true,
+        cancelled: false,
+        output_path: Some(outcome.output_path.to_string_lossy().into_owned()),
+        file_count: Some(outcome.file_count),
+        output_size: Some(outcome.output_size),
+        split_count: Some(outcome.split_count),
+        recovery_path: outcome
+            .recovery_path
+            .map(|p| p.to_string_lossy().into_owned()),
+        recovery_embedded: outcome.recovery_embedded,
+        dedup_saved_bytes: outcome.dedup_saved_bytes,
+        verified: outcome.verified,
+        error: None,
+    };
+
+    if delete_source_after_verify
+        && resp.ok
+        && !resp.cancelled
+        && !paths_refer_to_same_file(src_path, dest_path)
+    {
+        fs::remove_file(src_path)
+            .map_err(|e| format!("Konversi selesai namun gagal menghapus arsip sumber: {}", e))?;
+    }
+
+    Ok(resp)
 }

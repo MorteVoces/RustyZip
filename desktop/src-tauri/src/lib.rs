@@ -13,8 +13,11 @@ use crate::commands::{
 use crate::models::StartupAction;
 use crate::state::AppState;
 
-fn parse_startup_args() -> Option<StartupAction> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+fn parse_args_from<I>(args: I) -> Option<StartupAction>
+where
+    I: IntoIterator<Item = String>,
+{
+    let args: Vec<String> = args.into_iter().collect();
     if args.is_empty() {
         return None;
     }
@@ -56,18 +59,42 @@ fn parse_startup_args() -> Option<StartupAction> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let startup_action = parse_startup_args();
+    let startup_action = parse_args_from(std::env::args().skip(1));
 
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.unminimize();
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
+        if let Some(action) = parse_args_from(argv.into_iter().skip(1)) {
+            if let Some(state) = app.try_state::<AppState>() {
+                state.push_instance_action(action);
+            }
+        }
+    }));
+
+    let app = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(move |app| {
             let state = AppState::init(app.handle().clone(), startup_action);
             let auto_start = state.settings.lock().unwrap().auto_start_link;
-            if auto_start {
-                let _ = state.start_link_server_internal(None);
-            }
             app.manage(state);
+            if auto_start {
+                let handle = app.handle().clone();
+                std::thread::Builder::new()
+                    .name("rzy-link-autostart".to_string())
+                    .spawn(move || {
+                        if let Some(st) = handle.try_state::<AppState>() {
+                            let _ = st.start_link_server_internal(None);
+                        }
+                    })
+                    .ok();
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -75,17 +102,22 @@ pub fn run() {
             fs_commands::list_directory,
             fs_commands::open_in_explorer_cmd,
             fs_commands::scan_folder_archives_cmd,
+            fs_commands::delete_local_paths_cmd,
+            fs_commands::rename_local_path_cmd,
             archive_commands::compress_pro_cmd,
             archive_commands::list_archive_cmd,
             archive_commands::extract_all_cmd,
             archive_commands::extract_single_cmd,
+            archive_commands::extract_selected_cmd,
             archive_commands::read_entry_text_cmd,
             archive_commands::read_entry_preview_image_cmd,
+            archive_commands::modify_archive_cmd,
             archive_commands::modify_zip_cmd,
             archive_commands::test_archive_cmd,
             archive_commands::repair_archive_cmd,
             archive_commands::generate_recovery_cmd,
             archive_commands::convert_to_rzx_cmd,
+            archive_commands::convert_archive_cmd,
             archive_commands::cancel_active_job_cmd,
             toolkit_commands::search_archives_cmd,
             toolkit_commands::find_duplicates_cmd,

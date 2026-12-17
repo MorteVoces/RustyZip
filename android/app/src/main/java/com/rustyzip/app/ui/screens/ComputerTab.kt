@@ -100,6 +100,8 @@ import com.rustyzip.app.core.RemoteArchive
 import com.rustyzip.app.core.StorageModule
 import com.rustyzip.app.ui.components.FolderPickerDialog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -120,7 +122,8 @@ fun ComputerTab(
     transferHistoryVersion: Int = 0,
     onCancelTransfer: () -> Unit = {},
     onPickFilesToSend: (PairedPc, PcLinkSettings) -> Unit,
-    onSendPathsToPc: (PairedPc, List<String>, Boolean, PcLinkSettings) -> Unit
+    onSendPathsToPc: (PairedPc, List<String>, Boolean, PcLinkSettings) -> Unit,
+    onOpenFolder: (File) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -137,6 +140,8 @@ fun ComputerTab(
     var isCheckingOnline by remember { mutableStateOf(false) }
     var serverRunning by remember { mutableStateOf(false) }
     var serverPort by remember { mutableIntStateOf(PcLinkManager.DEFAULT_PORT) }
+    var knownIncomingCount by remember { mutableIntStateOf(-1) }
+    var incomingBanner by remember { mutableStateOf<Pair<String, File>?>(null) }
 
     var showPairDialog by remember { mutableStateOf(false) }
     var pairPrefillAddr by remember { mutableStateOf("") }
@@ -175,6 +180,50 @@ fun ComputerTab(
         transfers = loaded.second.second
         serverRunning = loaded.third.running
         serverPort = loaded.third.port
+        if (knownIncomingCount < 0) {
+            knownIncomingCount = loaded.third.transfers.count { !it.direction.equals("send", ignoreCase = true) }
+        }
+    }
+
+    // Auto-ping active PC silently on open or when active PC / route changes
+    LaunchedEffect(activePc?.deviceId, settings.routeMode, settings.allowLan, settings.allowUsb, settings.allowP2p) {
+        val target = activePc ?: return@LaunchedEffect
+        isCheckingOnline = true
+        val res = PcLinkManager.pingPc(target, settings)
+        isCheckingOnline = false
+        onlineStatus = res.ok
+    }
+
+    // Watch phone receiver status for newly arrived files from Windows
+    LaunchedEffect(serverRunning) {
+        if (!serverRunning) return@LaunchedEffect
+        while (isActive) {
+            delay(3000L)
+            val status = PcLinkManager.getPhoneReceiverStatus()
+            serverRunning = status.running
+            serverPort = status.port
+            val incoming = status.transfers.filter { !it.direction.equals("send", ignoreCase = true) }
+            if (knownIncomingCount < 0) {
+                knownIncomingCount = incoming.size
+            } else if (incoming.size > knownIncomingCount) {
+                knownIncomingCount = incoming.size
+                val latest = incoming.last()
+                val targetFolder = latest.savedPath
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { p -> File(p).let { f -> if (f.isDirectory) f else f.parentFile } }
+                    ?: File(settings.saveDir.ifBlank { PcLinkManager.defaultReceiveDir().absolutePath })
+                incomingBanner = latest.fileName.ifBlank { "File" } to targetFolder
+                val merged = withContext(Dispatchers.IO) {
+                    PcLinkManager.appendTransferHistory(context, status.transfers)
+                }
+                transfers = merged
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.pc_incoming_file_toast, latest.fileName),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
     }
 
     fun updateSettings(newSettings: PcLinkSettings) {
@@ -315,6 +364,73 @@ fun ComputerTab(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // 0. Incoming File Notification Banner (when new file arrives from Windows)
+            incomingBanner?.let { (fileName, targetDir) ->
+                item(key = "pc_incoming_banner") {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Download,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.pc_incoming_banner_title),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                                )
+                                Text(
+                                    text = fileName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.9f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Button(
+                                onClick = {
+                                    incomingBanner = null
+                                    onOpenFolder(targetDir)
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.pc_incoming_open_folder),
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                            IconButton(
+                                onClick = { incomingBanner = null },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = stringResource(R.string.action_close),
+                                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // 1. PC Connection & Pairing Card
             item(key = "pc_connection_card") {
                 PcConnectionCard(

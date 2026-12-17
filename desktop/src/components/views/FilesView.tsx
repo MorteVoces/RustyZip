@@ -1,14 +1,31 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
+  Archive,
+  ArrowDown,
   ArrowUp,
   CheckSquare,
   ChevronRight,
+  Edit3,
   File,
   FileArchive,
   Folder,
+  FolderOpen,
+  FolderOutput,
   HardDrive,
+  RefreshCw,
   Search,
+  Send,
   Square,
+  Trash2,
+  X,
 } from "lucide-react";
 import {
   api,
@@ -18,6 +35,25 @@ import {
   RUSTYZIP_DRAG_MIME,
 } from "../../api/tauri";
 import type { DefaultPathsInfo, DriveInfo, FsEntry } from "../../types/rustyzip";
+import {
+  ConfirmDeleteModal,
+  ContextMenu,
+  type ContextMenuItem,
+  RenameModal,
+} from "../ActionOverlays";
+
+export interface FilesViewHandle {
+  selectAll: () => void;
+  clearSelection: () => void;
+  triggerDelete: () => void;
+  triggerRename: () => void;
+  triggerOpenSelected: () => void;
+  goUp: () => void;
+  focusSearch: () => void;
+  refresh: () => void;
+  closeMenus: () => boolean;
+  hasOpenOverlay: () => boolean;
+}
 
 interface FilesViewProps {
   drives: DriveInfo[];
@@ -30,417 +66,964 @@ interface FilesViewProps {
   onSelectDrive: (drive: DriveInfo) => void;
   onSelectFiles: (items: FsEntry[]) => void;
   onOpenArchive: (archivePath: string) => void;
+  onCompressPaths: (paths: string[], format?: string) => void;
+  onExtractHere: (archivePath: string) => void;
+  onConvertArchives: (archivePaths: string[]) => void;
+  onSendToPhone: (paths: string[]) => void;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
-export const FilesView: React.FC<FilesViewProps> = ({
-  drives,
-  defaultPaths,
-  viewMode,
-  currentPath,
-  selectedDriveMount,
-  selectedPaths,
-  onNavigatePath,
-  onSelectDrive,
-  onSelectFiles,
-  onOpenArchive,
-  onNotify,
-}) => {
-  const [entries, setEntries] = useState<FsEntry[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [filter, setFilter] = useState("");
-  const [lastClickedIdx, setLastClickedIdx] = useState<number | null>(null);
+type SortField = "name" | "size" | "modified";
 
-  const loadDir = async (dir: string) => {
-    setLoading(true);
-    try {
-      const list = await api.listDirectory(dir);
-      setEntries(list);
-      setLastClickedIdx(null);
-    } catch (err) {
-      onNotify(String(err), true);
-    } finally {
-      setLoading(false);
-    }
-  };
+export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
+  (
+    {
+      drives,
+      defaultPaths,
+      viewMode,
+      currentPath,
+      selectedDriveMount,
+      selectedPaths,
+      onNavigatePath,
+      onSelectDrive,
+      onSelectFiles,
+      onOpenArchive,
+      onCompressPaths,
+      onExtractHere,
+      onConvertArchives,
+      onSendToPhone,
+      onNotify,
+    },
+    ref
+  ) => {
+    const [entries, setEntries] = useState<FsEntry[]>([]);
+    const [loading, setLoading] = useState(false);
+    const [mutating, setMutating] = useState(false);
+    const [filter, setFilter] = useState("");
+    const [sortField, setSortField] = useState<SortField>("name");
+    const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
+    const [lastClickedIdx, setLastClickedIdx] = useState<number | null>(null);
 
-  useEffect(() => {
-    if (currentPath) {
-      void loadDir(currentPath);
-    } else {
-      setEntries([]);
-    }
-  }, [currentPath]);
+    const [contextMenu, setContextMenu] = useState<{
+      x: number;
+      y: number;
+      anchor: FsEntry;
+    } | null>(null);
+    const [deleteTargets, setDeleteTargets] = useState<FsEntry[] | null>(null);
+    const [renameTarget, setRenameTarget] = useState<FsEntry | null>(null);
 
-  const filteredEntries = useMemo(() => {
-    const q = filter.trim().toLowerCase();
-    if (!q) return entries;
-    return entries.filter((e) => e.name.toLowerCase().includes(q));
-  }, [entries, filter]);
+    const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  const breadcrumbs = useMemo(() => {
-    if (!currentPath) return [];
-    const clean = currentPath.replace(/\\+$/, "");
-    const parts = clean.split("\\").filter(Boolean);
-    const out: Array<{ label: string; fullPath: string }> = [];
-    let acc = "";
-    parts.forEach((part, idx) => {
-      if (idx === 0 && part.endsWith(":")) {
-        acc = `${part}\\`;
+    const loadDir = useCallback(
+      async (dir: string, reselectPath?: string) => {
+        setLoading(true);
+        try {
+          const list = await api.listDirectory(dir);
+          setEntries(list);
+          setLastClickedIdx(null);
+          if (reselectPath) {
+            const match = list.find(
+              (e) => e.path.toLowerCase() === reselectPath.toLowerCase()
+            );
+            onSelectFiles(match ? [match] : []);
+          }
+        } catch (err) {
+          onNotify(String(err), true);
+        } finally {
+          setLoading(false);
+        }
+      },
+      [onNotify, onSelectFiles]
+    );
+
+    useEffect(() => {
+      if (currentPath) {
+        void loadDir(currentPath);
       } else {
-        acc = acc.endsWith("\\") ? `${acc}${part}` : `${acc}\\${part}`;
+        setEntries([]);
       }
-      out.push({ label: part, fullPath: acc });
-    });
-    return out;
-  }, [currentPath]);
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [currentPath]);
 
-  const handleRowClick = (entry: FsEntry, idx: number, e: React.MouseEvent) => {
-    let nextSelected: FsEntry[] = [];
-    if (e.shiftKey && lastClickedIdx !== null) {
-      const start = Math.min(lastClickedIdx, idx);
-      const end = Math.max(lastClickedIdx, idx);
-      nextSelected = filteredEntries.slice(start, end + 1);
-    } else if (e.ctrlKey || e.metaKey) {
+    const sortedEntries = useMemo(() => {
+      const q = filter.trim().toLowerCase();
+      const base = q
+        ? entries.filter((e) => e.name.toLowerCase().includes(q))
+        : [...entries];
+
+      base.sort((a, b) => {
+        if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+        let cmp = 0;
+        if (sortField === "name") {
+          cmp = a.name.localeCompare(b.name, undefined, {
+            sensitivity: "base",
+            numeric: true,
+          });
+        } else if (sortField === "size") {
+          cmp = a.size - b.size;
+        } else {
+          cmp = a.modifiedMs - b.modifiedMs;
+        }
+        if (cmp === 0) {
+          cmp = a.name.localeCompare(b.name, undefined, {
+            sensitivity: "base",
+            numeric: true,
+          });
+        }
+        return sortDir === "asc" ? cmp : -cmp;
+      });
+      return base;
+    }, [entries, filter, sortDir, sortField]);
+
+    const selectedEntries = useMemo(() => {
+      if (selectedPaths.length === 0) return [];
       const set = new Set(selectedPaths);
-      if (set.has(entry.path)) {
-        set.delete(entry.path);
+      return sortedEntries.filter((e) => set.has(e.path));
+    }, [selectedPaths, sortedEntries]);
+
+    const breadcrumbs = useMemo(() => {
+      if (!currentPath) return [];
+      const clean = currentPath.replace(/\\+$/, "");
+      const parts = clean.split("\\").filter(Boolean);
+      const out: Array<{ label: string; fullPath: string }> = [];
+      let acc = "";
+      parts.forEach((part, idx) => {
+        if (idx === 0 && part.endsWith(":")) {
+          acc = `${part}\\`;
+        } else {
+          acc = acc.endsWith("\\") ? `${acc}${part}` : `${acc}\\${part}`;
+        }
+        out.push({ label: part, fullPath: acc });
+      });
+      return out;
+    }, [currentPath]);
+
+    const toggleSort = (field: SortField) => {
+      if (sortField === field) {
+        setSortDir((d) => (d === "asc" ? "desc" : "asc"));
       } else {
-        set.add(entry.path);
+        setSortField(field);
+        setSortDir(field === "name" ? "asc" : "desc");
       }
-      nextSelected = filteredEntries.filter((x) => set.has(x.path));
+    };
+
+    const handleRowClick = (entry: FsEntry, idx: number, e: React.MouseEvent) => {
+      setContextMenu(null);
+      let nextSelected: FsEntry[] = [];
+      if (e.shiftKey && lastClickedIdx !== null) {
+        const start = Math.min(lastClickedIdx, idx);
+        const end = Math.max(lastClickedIdx, idx);
+        nextSelected = sortedEntries.slice(start, end + 1);
+      } else if (e.ctrlKey || e.metaKey) {
+        const set = new Set(selectedPaths);
+        if (set.has(entry.path)) {
+          set.delete(entry.path);
+        } else {
+          set.add(entry.path);
+        }
+        nextSelected = sortedEntries.filter((x) => set.has(x.path));
+        setLastClickedIdx(idx);
+      } else {
+        nextSelected = [entry];
+        setLastClickedIdx(idx);
+      }
+      onSelectFiles(nextSelected);
+    };
+
+    const toggleCheckbox = (entry: FsEntry, idx: number, e: React.MouseEvent) => {
+      e.stopPropagation();
+      const set = new Set(selectedPaths);
+      if (set.has(entry.path)) set.delete(entry.path);
+      else set.add(entry.path);
+      onSelectFiles(sortedEntries.filter((x) => set.has(x.path)));
       setLastClickedIdx(idx);
-    } else {
-      nextSelected = [entry];
-      setLastClickedIdx(idx);
-    }
-    onSelectFiles(nextSelected);
-  };
+    };
 
-  const toggleCheckbox = (entry: FsEntry, e: React.MouseEvent) => {
-    e.stopPropagation();
-    const set = new Set(selectedPaths);
-    if (set.has(entry.path)) set.delete(entry.path);
-    else set.add(entry.path);
-    onSelectFiles(filteredEntries.filter((x) => set.has(x.path)));
-  };
+    const openEntry = useCallback(
+      (entry: FsEntry) => {
+        if (entry.isDir) {
+          onSelectFiles([]);
+          onNavigatePath(entry.path);
+        } else if (entry.isArchive) {
+          onOpenArchive(entry.path);
+        } else {
+          void api.openInExplorer(entry.path);
+        }
+      },
+      [onNavigatePath, onOpenArchive, onSelectFiles]
+    );
 
-  const handleEntryDoubleClick = (entry: FsEntry) => {
-    if (entry.isDir) {
+    const handleGoUp = useCallback(() => {
+      if (!currentPath) return;
+      const isDriveRoot = /^[A-Za-z]:\\?$/.test(currentPath.trim());
+      if (isDriveRoot) {
+        onSelectFiles([]);
+        onNavigatePath(null);
+        return;
+      }
+      const parent = getParentDir(currentPath);
       onSelectFiles([]);
-      onNavigatePath(entry.path);
-    } else if (entry.isArchive) {
-      onOpenArchive(entry.path);
-    }
-  };
+      onNavigatePath(parent);
+    }, [currentPath, onNavigatePath, onSelectFiles]);
 
-  const handleGoUp = () => {
-    if (!currentPath) return;
-    const isDriveRoot = /^[A-Za-z]:\\?$/.test(currentPath.trim());
-    if (isDriveRoot) {
-      onSelectFiles([]);
-      onNavigatePath(null);
-      return;
-    }
-    const parent = getParentDir(currentPath);
-    onSelectFiles([]);
-    onNavigatePath(parent);
-  };
+    const handleConfirmDelete = async () => {
+      if (!currentPath || !deleteTargets || deleteTargets.length === 0) return;
+      setMutating(true);
+      try {
+        const paths = deleteTargets.map((t) => t.path);
+        const count = await api.deleteLocalPaths(paths);
+        onNotify(`Deleted ${count} item${count === 1 ? "" : "s"}`);
+        setDeleteTargets(null);
+        onSelectFiles([]);
+        await loadDir(currentPath);
+      } catch (err) {
+        onNotify(String(err), true);
+      } finally {
+        setMutating(false);
+      }
+    };
 
-  const dragPayloadForEntry = (entry: FsEntry): string => {
-    if (selectedPaths.includes(entry.path) && selectedPaths.length > 0) {
-      return JSON.stringify(selectedPaths);
-    }
-    return JSON.stringify([entry.path]);
-  };
+    const handleConfirmRename = async (newName: string) => {
+      if (!currentPath || !renameTarget) return;
+      setMutating(true);
+      try {
+        const nextFullPath = await api.renameLocalPath(renameTarget.path, newName);
+        onNotify(`Renamed "${renameTarget.name}" to "${newName}"`);
+        setRenameTarget(null);
+        await loadDir(currentPath, nextFullPath);
+      } catch (err) {
+        onNotify(String(err), true);
+      } finally {
+        setMutating(false);
+      }
+    };
 
-  const getBarTone = (pct: number) => {
-    if (pct >= 90) return { bar: "bg-red-500", badge: "bg-red-500/15 text-red-400 border-red-500/25" };
-    if (pct >= 75) return { bar: "bg-amber-400", badge: "bg-amber-500/15 text-amber-400 border-amber-500/25" };
-    return { bar: "bg-emerald-400", badge: "bg-emerald-500/15 text-emerald-400 border-emerald-500/25" };
-  };
+    const handleRowContextMenu = (
+      entry: FsEntry,
+      idx: number,
+      e: React.MouseEvent
+    ) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!selectedPaths.includes(entry.path)) {
+        onSelectFiles([entry]);
+        setLastClickedIdx(idx);
+      }
+      setContextMenu({ x: e.clientX, y: e.clientY, anchor: entry });
+    };
 
-  // DRIVES OVERVIEW
-  if (!currentPath) {
-    return (
-      <div className="space-y-5">
-        {/* Quick User Shortcuts */}
-        {defaultPaths && (
-          <div className="flex flex-wrap items-center gap-2">
-            {[
-              { label: "Desktop", path: defaultPaths.desktopDir },
-              { label: "Downloads", path: defaultPaths.downloadsDir },
-              { label: "Documents", path: defaultPaths.documentsDir },
-              { label: "User Home", path: defaultPaths.homeDir },
-            ].map((loc) => (
-              <button
-                key={loc.label}
-                type="button"
-                onClick={() => onNavigatePath(loc.path)}
-                className="px-3 py-1.5 rounded-xl bg-[#1E2026] hover:bg-[#252831] border border-[#2A2D36] text-[12px] font-medium text-[#D1D5DB] flex items-center gap-1.5 cursor-pointer"
-              >
-                <Folder className="w-3.5 h-3.5 text-[var(--accent)]" />
-                {loc.label}
-              </button>
-            ))}
-          </div>
-        )}
+    useImperativeHandle(
+      ref,
+      () => ({
+        selectAll: () => {
+          if (!currentPath) return;
+          onSelectFiles(sortedEntries);
+        },
+        clearSelection: () => {
+          onSelectFiles([]);
+          setLastClickedIdx(null);
+        },
+        triggerDelete: () => {
+          if (currentPath && selectedEntries.length > 0) {
+            setDeleteTargets(selectedEntries);
+          }
+        },
+        triggerRename: () => {
+          if (currentPath && selectedEntries.length === 1) {
+            setRenameTarget(selectedEntries[0]);
+          }
+        },
+        triggerOpenSelected: () => {
+          if (!currentPath) {
+            if (selectedDriveMount) {
+              onNavigatePath(selectedDriveMount);
+            }
+            return;
+          }
+          if (selectedEntries.length === 1) {
+            openEntry(selectedEntries[0]);
+          }
+        },
+        goUp: () => {
+          handleGoUp();
+        },
+        focusSearch: () => {
+          searchInputRef.current?.focus();
+          searchInputRef.current?.select();
+        },
+        refresh: () => {
+          if (currentPath) {
+            void loadDir(currentPath);
+          }
+        },
+        closeMenus: () => {
+          if (contextMenu) {
+            setContextMenu(null);
+            return true;
+          }
+          if (renameTarget) {
+            setRenameTarget(null);
+            return true;
+          }
+          if (deleteTargets) {
+            setDeleteTargets(null);
+            return true;
+          }
+          return false;
+        },
+        hasOpenOverlay: () => Boolean(contextMenu || renameTarget || deleteTargets),
+      }),
+      [
+        contextMenu,
+        currentPath,
+        deleteTargets,
+        handleGoUp,
+        loadDir,
+        onNavigatePath,
+        onSelectFiles,
+        openEntry,
+        renameTarget,
+        selectedDriveMount,
+        selectedEntries,
+        sortedEntries,
+      ]
+    );
 
-        {/* Windows Drives Cards */}
-        <div>
-          <h3 className="text-[12px] font-semibold uppercase tracking-wider text-[#8B93A4] mb-3">
-            Windows Drives ({drives.length})
-          </h3>
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
-            {drives.map((drive) => {
-              const tone = getBarTone(drive.usagePercent);
-              const isSelected = selectedDriveMount === drive.mountPoint;
-              const title = drive.name
-                ? `${drive.name} (${drive.mountPoint.replace(/\\$/, "")})`
-                : `Local Disk (${drive.mountPoint.replace(/\\$/, "")})`;
+    const dragPayloadForEntry = (entry: FsEntry): string => {
+      if (selectedPaths.includes(entry.path) && selectedPaths.length > 0) {
+        return JSON.stringify(selectedPaths);
+      }
+      return JSON.stringify([entry.path]);
+    };
 
-              return (
-                <div
-                  key={drive.mountPoint}
-                  onClick={() => onSelectDrive(drive)}
-                  onDoubleClick={() => onNavigatePath(drive.mountPoint)}
-                  className={`p-4 rounded-xl bg-[#1E2026] border transition-all cursor-pointer ${
-                    isSelected
-                      ? "border-[var(--accent)] bg-[var(--accent-soft)]"
-                      : "border-[#2A2D36] hover:border-[#3A3F4D]"
-                  }`}
+    const getBarTone = (pct: number) => {
+      if (pct >= 90)
+        return { bar: "bg-red-500", badge: "bg-red-500/15 text-red-400 border-red-500/25" };
+      if (pct >= 75)
+        return {
+          bar: "bg-amber-400",
+          badge: "bg-amber-500/15 text-amber-400 border-amber-500/25",
+        };
+      return {
+        bar: "bg-emerald-400",
+        badge: "bg-emerald-500/15 text-emerald-400 border-emerald-500/25",
+      };
+    };
+
+    // DRIVES OVERVIEW
+    if (!currentPath) {
+      return (
+        <div className="space-y-5">
+          {defaultPaths && (
+            <div className="flex flex-wrap items-center gap-2">
+              {[
+                { label: "Desktop", path: defaultPaths.desktopDir },
+                { label: "Downloads", path: defaultPaths.downloadsDir },
+                { label: "Documents", path: defaultPaths.documentsDir },
+                { label: "User Home", path: defaultPaths.homeDir },
+              ].map((loc) => (
+                <button
+                  key={loc.label}
+                  type="button"
+                  onClick={() => onNavigatePath(loc.path)}
+                  className="px-3 py-1.5 rounded-xl bg-[#1E2026] hover:bg-[#252831] border border-[#2A2D36] text-[12px] font-medium text-[#D1D5DB] flex items-center gap-1.5 cursor-pointer"
                 >
-                  <div className="flex items-start justify-between gap-2 mb-3">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-9 h-9 rounded-lg bg-[#151619] border border-[#2A2D36] flex items-center justify-center shrink-0">
-                        <HardDrive className="w-4.5 h-4.5 text-[var(--accent)]" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-[14px] font-semibold text-[#F1F3F5] truncate">
-                          {title}
+                  <Folder className="w-3.5 h-3.5 text-[var(--accent)]" />
+                  {loc.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div>
+            <h3 className="text-[12px] font-semibold uppercase tracking-wider text-[#8B93A4] mb-3">
+              Windows Drives ({drives.length})
+            </h3>
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+              {drives.map((drive) => {
+                const tone = getBarTone(drive.usagePercent);
+                const isSelected = selectedDriveMount === drive.mountPoint;
+                const title = drive.name
+                  ? `${drive.name} (${drive.mountPoint.replace(/\\$/, "")})`
+                  : `Local Disk (${drive.mountPoint.replace(/\\$/, "")})`;
+
+                return (
+                  <div
+                    key={drive.mountPoint}
+                    onClick={() => onSelectDrive(drive)}
+                    onDoubleClick={() => onNavigatePath(drive.mountPoint)}
+                    className={`p-4 rounded-xl bg-[#1E2026] border transition-all cursor-pointer ${
+                      isSelected
+                        ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+                        : "border-[#2A2D36] hover:border-[#3A3F4D]"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2 mb-3">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-9 h-9 rounded-lg bg-[#151619] border border-[#2A2D36] flex items-center justify-center shrink-0">
+                          <HardDrive className="w-4.5 h-4.5 text-[var(--accent)]" />
                         </div>
-                        <div className="text-[11px] text-[#7C8494]">
-                          {drive.fileSystem || "NTFS"} · {drive.kind}
-                          {drive.isRemovable ? " · Removable" : ""}
+                        <div className="min-w-0">
+                          <div className="text-[14px] font-semibold text-[#F1F3F5] truncate">
+                            {title}
+                          </div>
+                          <div className="text-[11px] text-[#7C8494]">
+                            {drive.fileSystem || "NTFS"} · {drive.kind}
+                            {drive.isRemovable ? " · Removable" : ""}
+                          </div>
                         </div>
                       </div>
+
+                      <span
+                        className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border tabular-nums shrink-0 ${tone.badge}`}
+                      >
+                        {drive.usagePercent.toFixed(0)}%
+                      </span>
                     </div>
 
-                    <span
-                      className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border tabular-nums shrink-0 ${tone.badge}`}
-                    >
-                      {drive.usagePercent.toFixed(0)}%
-                    </span>
-                  </div>
+                    <div className="w-full h-2 rounded-full bg-[#151619] overflow-hidden border border-[#2A2D36]">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${tone.bar}`}
+                        style={{
+                          width: `${Math.min(100, Math.max(0, drive.usagePercent))}%`,
+                        }}
+                      />
+                    </div>
 
-                  {/* Capacity Progress Bar */}
-                  <div className="w-full h-2 rounded-full bg-[#151619] overflow-hidden border border-[#2A2D36]">
-                    <div
-                      className={`h-full rounded-full transition-all duration-300 ${tone.bar}`}
-                      style={{ width: `${Math.min(100, Math.max(0, drive.usagePercent))}%` }}
-                    />
+                    <div className="mt-2.5 flex items-center justify-between text-[11px] text-[#9CA3AF] tabular-nums">
+                      <span>{formatBytes(drive.usedBytes)} used</span>
+                      <span className="text-[#D1D5DB] font-medium">
+                        {formatBytes(drive.availableBytes)} free of{" "}
+                        {formatBytes(drive.totalBytes)}
+                      </span>
+                    </div>
                   </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      );
+    }
 
-                  <div className="mt-2.5 flex items-center justify-between text-[11px] text-[#9CA3AF] tabular-nums">
-                    <span>{formatBytes(drive.usedBytes)} used</span>
-                    <span className="text-[#D1D5DB] font-medium">
-                      {formatBytes(drive.availableBytes)} free of {formatBytes(drive.totalBytes)}
-                    </span>
-                  </div>
-                </div>
+    // FOLDER BROWSER MODE
+    const allSelected =
+      sortedEntries.length > 0 &&
+      sortedEntries.every((e) => selectedPaths.includes(e.path));
+    const selectedArchives = selectedEntries.filter((e) => !e.isDir && e.isArchive);
+    const selectedBytes = selectedEntries.reduce(
+      (acc, e) => acc + (e.isDir ? 0 : e.size),
+      0
+    );
+
+    const contextTargets =
+      contextMenu &&
+      selectedPaths.includes(contextMenu.anchor.path) &&
+      selectedEntries.length > 0
+        ? selectedEntries
+        : contextMenu
+        ? [contextMenu.anchor]
+        : [];
+    const contextTargetPaths = contextTargets.map((t) => t.path);
+    const contextArchiveTargets = contextTargets.filter((t) => !t.isDir && t.isArchive);
+
+    const contextMenuItems: ContextMenuItem[] = contextMenu
+      ? [
+          {
+            id: "open",
+            label:
+              contextTargets.length === 1 && contextTargets[0].isDir
+                ? "Open Folder"
+                : contextTargets.length === 1 && contextTargets[0].isArchive
+                ? "Open Archive"
+                : "Show in Explorer",
+            icon:
+              contextTargets.length === 1 && contextTargets[0].isArchive
+                ? FileArchive
+                : FolderOpen,
+            disabled: contextTargets.length !== 1,
+            onClick: () => {
+              if (contextTargets[0]) openEntry(contextTargets[0]);
+            },
+          },
+          {
+            id: "compress-rzx",
+            label: "Compress to .rzx",
+            icon: Archive,
+            dividerBefore: true,
+            onClick: () => onCompressPaths(contextTargetPaths, "rzx"),
+          },
+          {
+            id: "compress-zip",
+            label: "Compress to .zip",
+            icon: FileArchive,
+            onClick: () => onCompressPaths(contextTargetPaths, "zip"),
+          },
+          ...(contextArchiveTargets.length === 1 && contextTargets.length === 1
+            ? [
+                {
+                  id: "extract-here",
+                  label: "Extract Here",
+                  icon: FolderOutput,
+                  dividerBefore: true,
+                  onClick: () => onExtractHere(contextArchiveTargets[0].path),
+                } satisfies ContextMenuItem,
+              ]
+            : []),
+          ...(contextArchiveTargets.length > 0
+            ? [
+                {
+                  id: "convert-format",
+                  label:
+                    contextArchiveTargets.length > 1
+                      ? `Convert Format (${contextArchiveTargets.length})...`
+                      : "Convert Format...",
+                  icon: RefreshCw,
+                  dividerBefore: !(
+                    contextArchiveTargets.length === 1 && contextTargets.length === 1
+                  ),
+                  onClick: () =>
+                    onConvertArchives(contextArchiveTargets.map((a) => a.path)),
+                } satisfies ContextMenuItem,
+              ]
+            : []),
+          {
+            id: "rename",
+            label: "Rename",
+            icon: Edit3,
+            shortcut: "F2",
+            dividerBefore: true,
+            disabled: contextTargets.length !== 1,
+            onClick: () => {
+              if (contextTargets[0]) setRenameTarget(contextTargets[0]);
+            },
+          },
+          {
+            id: "delete",
+            label:
+              contextTargets.length > 1
+                ? `Delete (${contextTargets.length})`
+                : "Delete",
+            icon: Trash2,
+            shortcut: "Del",
+            danger: true,
+            onClick: () => setDeleteTargets(contextTargets),
+          },
+          {
+            id: "send-phone",
+            label: "Send to Phone",
+            icon: Send,
+            dividerBefore: true,
+            onClick: () => onSendToPhone(contextTargetPaths),
+          },
+        ]
+      : [];
+
+    return (
+      <div className="h-full flex flex-col gap-3">
+        {/* Clickable Breadcrumb & Search Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+            <button
+              type="button"
+              onClick={handleGoUp}
+              title="Go Up (Backspace)"
+              className="p-2 rounded-xl bg-[#1E2026] hover:bg-[#252831] border border-[#2A2D36] text-[#D1D5DB] cursor-pointer"
+            >
+              <ArrowUp className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onSelectFiles([]);
+                onNavigatePath(null);
+              }}
+              className="px-2.5 py-1.5 rounded-xl bg-[#1E2026] hover:bg-[#252831] border border-[#2A2D36] text-[12px] text-[#D1D5DB] cursor-pointer"
+            >
+              Drives
+            </button>
+
+            {breadcrumbs.map((bc, idx) => {
+              const isLast = idx === breadcrumbs.length - 1;
+              return (
+                <React.Fragment key={bc.fullPath}>
+                  <ChevronRight className="w-3.5 h-3.5 text-[#5E6676]" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelectFiles([]);
+                      onNavigatePath(bc.fullPath);
+                    }}
+                    className={`px-2.5 py-1.5 rounded-xl border text-[12px] cursor-pointer max-w-[160px] truncate ${
+                      isLast
+                        ? "bg-[var(--accent-soft)] border-[var(--accent)]/40 text-[var(--accent)] font-medium"
+                        : "bg-[#1E2026] hover:bg-[#252831] border-[#2A2D36] text-[#F1F3F5]"
+                    }`}
+                  >
+                    {bc.label}
+                  </button>
+                </React.Fragment>
               );
             })}
           </div>
+
+          <div className="flex items-center gap-2">
+            <div className="relative w-52">
+              <Search className="w-3.5 h-3.5 text-[#7C8494] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+                placeholder="Filter folder (Ctrl+F)..."
+                className="w-full bg-[#1E2026] border border-[#2A2D36] focus:border-[var(--accent)] rounded-xl pl-8 pr-7 py-1.5 text-[12px] text-[#F1F3F5] outline-none"
+              />
+              {filter && (
+                <button
+                  type="button"
+                  onClick={() => setFilter("")}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-[#7C8494] hover:text-white cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => onSelectFiles(allSelected ? [] : sortedEntries)}
+              className="px-2.5 py-1.5 rounded-xl bg-[#1E2026] hover:bg-[#252831] border border-[#2A2D36] text-[12px] text-[#D1D5DB] flex items-center gap-1.5 cursor-pointer"
+            >
+              {allSelected ? (
+                <CheckSquare className="w-3.5 h-3.5 text-[var(--accent)]" />
+              ) : (
+                <Square className="w-3.5 h-3.5 text-[#7C8494]" />
+              )}
+              {allSelected ? "Clear" : "Select All"}
+            </button>
+          </div>
         </div>
+
+        {/* Contextual Selection Bar */}
+        {selectedEntries.length > 0 && (
+          <div className="px-3.5 py-2 rounded-xl bg-[#1E2026] border border-[var(--accent)]/40 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 text-[12px]">
+              <span className="font-semibold text-[var(--accent)]">
+                {selectedEntries.length} selected
+              </span>
+              {selectedBytes > 0 && (
+                <span className="text-[#8B93A4] tabular-nums">
+                  {formatBytes(selectedBytes)}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => onSelectFiles([])}
+                className="text-[11px] text-[#8B93A4] hover:text-white cursor-pointer flex items-center gap-0.5"
+              >
+                <X className="w-3 h-3" />
+                Clear
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                onClick={() => onCompressPaths(selectedPaths, "rzx")}
+                className="px-2.5 py-1 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[#151619] text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+              >
+                <Archive className="w-3.5 h-3.5" />
+                Compress
+              </button>
+              {selectedArchives.length === 1 && selectedEntries.length === 1 && (
+                <button
+                  type="button"
+                  onClick={() => onExtractHere(selectedArchives[0].path)}
+                  className="px-2.5 py-1 rounded-lg bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[#E5E7EB] text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                >
+                  <FolderOutput className="w-3.5 h-3.5 text-[var(--accent)]" />
+                  Extract Here
+                </button>
+              )}
+              {selectedArchives.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onConvertArchives(selectedArchives.map((a) => a.path))
+                  }
+                  className="px-2.5 py-1 rounded-lg bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[#E5E7EB] text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 text-[var(--accent)]" />
+                  Convert Format...
+                </button>
+              )}
+              {selectedEntries.length === 1 && (
+                <button
+                  type="button"
+                  onClick={() => setRenameTarget(selectedEntries[0])}
+                  className="px-2.5 py-1 rounded-lg bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[#E5E7EB] text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  Rename (F2)
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setDeleteTargets(selectedEntries)}
+                className="px-2.5 py-1 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-300 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Delete (Del)
+              </button>
+              <button
+                type="button"
+                onClick={() => onSendToPhone(selectedPaths)}
+                className="px-2.5 py-1 rounded-lg bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[#E5E7EB] text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5 text-emerald-400" />
+                Phone
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* File List / Grid */}
+        <div className="flex-1 min-h-0 rounded-xl bg-[#1E2026] border border-[#2A2D36] overflow-hidden flex flex-col">
+          {/* Column Header Sorting Bar */}
+          <div className="px-3.5 py-2 border-b border-[#2A2D36] text-[11px] font-semibold uppercase tracking-wider text-[#7C8494] flex items-center justify-between gap-3 select-none shrink-0 bg-[#1B1D22]/60">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => onSelectFiles(allSelected ? [] : sortedEntries)}
+                title={allSelected ? "Clear selection" : "Select all"}
+                className="text-[#7C8494] hover:text-white cursor-pointer shrink-0"
+              >
+                {allSelected ? (
+                  <CheckSquare className="w-4 h-4 text-[var(--accent)]" />
+                ) : (
+                  <Square className="w-4 h-4" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => toggleSort("name")}
+                className={`flex items-center gap-1 hover:text-white cursor-pointer ${
+                  sortField === "name" ? "text-[#F1F3F5]" : ""
+                }`}
+              >
+                <span>Name ({sortedEntries.length})</span>
+                {sortField === "name" &&
+                  (sortDir === "asc" ? (
+                    <ArrowUp className="w-3 h-3 text-[var(--accent)]" />
+                  ) : (
+                    <ArrowDown className="w-3 h-3 text-[var(--accent)]" />
+                  ))}
+              </button>
+            </div>
+
+            <div className="flex items-center gap-4 shrink-0">
+              <button
+                type="button"
+                onClick={() => toggleSort("size")}
+                className={`w-20 flex items-center justify-end gap-1 hover:text-white cursor-pointer ${
+                  sortField === "size" ? "text-[#F1F3F5]" : ""
+                }`}
+              >
+                <span>Size</span>
+                {sortField === "size" &&
+                  (sortDir === "asc" ? (
+                    <ArrowUp className="w-3 h-3 text-[var(--accent)]" />
+                  ) : (
+                    <ArrowDown className="w-3 h-3 text-[var(--accent)]" />
+                  ))}
+              </button>
+              <button
+                type="button"
+                onClick={() => toggleSort("modified")}
+                className={`w-24 hidden sm:flex items-center justify-end gap-1 hover:text-white cursor-pointer ${
+                  sortField === "modified" ? "text-[#F1F3F5]" : ""
+                }`}
+              >
+                <span>Modified</span>
+                {sortField === "modified" &&
+                  (sortDir === "asc" ? (
+                    <ArrowUp className="w-3 h-3 text-[var(--accent)]" />
+                  ) : (
+                    <ArrowDown className="w-3 h-3 text-[var(--accent)]" />
+                  ))}
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto">
+            {loading ? (
+              <div className="p-8 text-center text-[13px] text-[#8B93A4]">
+                Loading folder...
+              </div>
+            ) : sortedEntries.length === 0 ? (
+              <div className="p-8 text-center text-[13px] text-[#8B93A4]">
+                {filter.trim()
+                  ? "No items match your filter."
+                  : "This folder is empty."}
+              </div>
+            ) : viewMode === "grid" ? (
+              <div className="p-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                {sortedEntries.map((entry, idx) => {
+                  const isSel = selectedPaths.includes(entry.path);
+                  return (
+                    <div
+                      key={entry.path}
+                      draggable
+                      onDragStart={(e) =>
+                        e.dataTransfer.setData(
+                          RUSTYZIP_DRAG_MIME,
+                          dragPayloadForEntry(entry)
+                        )
+                      }
+                      onClick={(e) => handleRowClick(entry, idx, e)}
+                      onDoubleClick={() => openEntry(entry)}
+                      onContextMenu={(e) => handleRowContextMenu(entry, idx, e)}
+                      className={`p-3 rounded-xl border transition-all cursor-pointer select-none ${
+                        isSel
+                          ? "bg-[var(--accent-soft)] border-[var(--accent)]"
+                          : "bg-[#151619]/50 border-[#2A2D36] hover:border-[#3A3F4D]"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between mb-2">
+                        {entry.isDir ? (
+                          <Folder className="w-5 h-5 text-[var(--accent)]" />
+                        ) : entry.isArchive ? (
+                          <FileArchive className="w-5 h-5 text-amber-400" />
+                        ) : (
+                          <File className="w-5 h-5 text-[#8B93A4]" />
+                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => toggleCheckbox(entry, idx, e)}
+                          className="text-[#8B93A4] hover:text-white cursor-pointer"
+                        >
+                          {isSel ? (
+                            <CheckSquare className="w-3.5 h-3.5 text-[var(--accent)]" />
+                          ) : (
+                            <Square className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                      <div
+                        className="text-[12px] font-medium text-[#F1F3F5] truncate"
+                        title={entry.name}
+                      >
+                        {entry.name}
+                      </div>
+                      <div className="text-[11px] text-[#7C8494] mt-0.5 tabular-nums flex items-center justify-between gap-1">
+                        <span>{entry.isDir ? "Folder" : formatBytes(entry.size)}</span>
+                        <span>{formatTimeAgo(entry.modifiedMs)}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="divide-y divide-[#2A2D36]/60">
+                {sortedEntries.map((entry, idx) => {
+                  const isSel = selectedPaths.includes(entry.path);
+                  return (
+                    <div
+                      key={entry.path}
+                      draggable
+                      onDragStart={(e) =>
+                        e.dataTransfer.setData(
+                          RUSTYZIP_DRAG_MIME,
+                          dragPayloadForEntry(entry)
+                        )
+                      }
+                      onClick={(e) => handleRowClick(entry, idx, e)}
+                      onDoubleClick={() => openEntry(entry)}
+                      onContextMenu={(e) => handleRowContextMenu(entry, idx, e)}
+                      className={`px-3.5 py-2 flex items-center justify-between gap-3 cursor-pointer select-none transition-colors ${
+                        isSel ? "bg-[var(--accent-soft)]" : "hover:bg-white/[0.03]"
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <button
+                          type="button"
+                          onClick={(e) => toggleCheckbox(entry, idx, e)}
+                          className="text-[#7C8494] hover:text-white cursor-pointer shrink-0"
+                        >
+                          {isSel ? (
+                            <CheckSquare className="w-4 h-4 text-[var(--accent)]" />
+                          ) : (
+                            <Square className="w-4 h-4" />
+                          )}
+                        </button>
+                        {entry.isDir ? (
+                          <Folder className="w-4 h-4 text-[var(--accent)] shrink-0" />
+                        ) : entry.isArchive ? (
+                          <FileArchive className="w-4 h-4 text-amber-400 shrink-0" />
+                        ) : (
+                          <File className="w-4 h-4 text-[#8B93A4] shrink-0" />
+                        )}
+                        <span className="text-[13px] text-[#F1F3F5] truncate">
+                          {entry.name}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-4 text-[11px] text-[#8B93A4] tabular-nums shrink-0">
+                        <span className="w-20 text-right">
+                          {entry.isDir ? "Folder" : formatBytes(entry.size)}
+                        </span>
+                        <span className="w-24 text-right hidden sm:inline">
+                          {formatTimeAgo(entry.modifiedMs)}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Right-Click Context Menu */}
+        {contextMenu && (
+          <ContextMenu
+            x={contextMenu.x}
+            y={contextMenu.y}
+            items={contextMenuItems}
+            onClose={() => setContextMenu(null)}
+          />
+        )}
+
+        {/* Rename Modal */}
+        {renameTarget && (
+          <RenameModal
+            title={renameTarget.isDir ? "Rename Folder" : "Rename File"}
+            subtitle={renameTarget.path}
+            initialValue={renameTarget.name}
+            selectStemOnly={!renameTarget.isDir}
+            busy={mutating}
+            onCancel={() => setRenameTarget(null)}
+            onConfirm={(newName) => void handleConfirmRename(newName)}
+          />
+        )}
+
+        {/* Delete Confirmation Modal */}
+        {deleteTargets && (
+          <ConfirmDeleteModal
+            title="Delete Local Item(s)"
+            message={`Permanently delete ${deleteTargets.length} selected item${
+              deleteTargets.length === 1 ? "" : "s"
+            }? This removes files and folders directly without moving them to the Recycle Bin.`}
+            items={deleteTargets.map((t) => t.name)}
+            confirmLabel={`Delete (${deleteTargets.length})`}
+            busy={mutating}
+            onCancel={() => setDeleteTargets(null)}
+            onConfirm={() => void handleConfirmDelete()}
+          />
+        )}
       </div>
     );
   }
+);
 
-  // FOLDER BROWSER MODE
-  const allSelected =
-    filteredEntries.length > 0 &&
-    filteredEntries.every((e) => selectedPaths.includes(e.path));
-
-  return (
-    <div className="h-full flex flex-col gap-3">
-      {/* Breadcrumb & Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-          <button
-            type="button"
-            onClick={handleGoUp}
-            title="Go Up"
-            className="p-2 rounded-xl bg-[#1E2026] hover:bg-[#252831] border border-[#2A2D36] text-[#D1D5DB] cursor-pointer"
-          >
-            <ArrowUp className="w-3.5 h-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              onSelectFiles([]);
-              onNavigatePath(null);
-            }}
-            className="px-2.5 py-1.5 rounded-xl bg-[#1E2026] hover:bg-[#252831] border border-[#2A2D36] text-[12px] text-[#D1D5DB] cursor-pointer"
-          >
-            Drives
-          </button>
-
-          {breadcrumbs.map((bc) => (
-            <React.Fragment key={bc.fullPath}>
-              <ChevronRight className="w-3.5 h-3.5 text-[#5E6676]" />
-              <button
-                type="button"
-                onClick={() => {
-                  onSelectFiles([]);
-                  onNavigatePath(bc.fullPath);
-                }}
-                className="px-2.5 py-1.5 rounded-xl bg-[#1E2026] hover:bg-[#252831] border border-[#2A2D36] text-[12px] text-[#F1F3F5] cursor-pointer max-w-[160px] truncate"
-              >
-                {bc.label}
-              </button>
-            </React.Fragment>
-          ))}
-        </div>
-
-        <div className="flex items-center gap-2">
-          <div className="relative w-52">
-            <Search className="w-3.5 h-3.5 text-[#7C8494] absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              placeholder="Filter folder..."
-              className="w-full bg-[#1E2026] border border-[#2A2D36] focus:border-[var(--accent)] rounded-xl pl-8 pr-3 py-1.5 text-[12px] text-[#F1F3F5] outline-none"
-            />
-          </div>
-          <button
-            type="button"
-            onClick={() =>
-              onSelectFiles(allSelected ? [] : filteredEntries)
-            }
-            className="px-2.5 py-1.5 rounded-xl bg-[#1E2026] hover:bg-[#252831] border border-[#2A2D36] text-[12px] text-[#D1D5DB] flex items-center gap-1.5 cursor-pointer"
-          >
-            {allSelected ? (
-              <CheckSquare className="w-3.5 h-3.5 text-[var(--accent)]" />
-            ) : (
-              <Square className="w-3.5 h-3.5 text-[#7C8494]" />
-            )}
-            {allSelected ? "Clear" : "Select All"}
-          </button>
-        </div>
-      </div>
-
-      {/* File List / Grid */}
-      <div className="flex-1 min-h-0 rounded-xl bg-[#1E2026] border border-[#2A2D36] overflow-y-auto">
-        {loading ? (
-          <div className="p-8 text-center text-[13px] text-[#8B93A4]">Loading folder...</div>
-        ) : filteredEntries.length === 0 ? (
-          <div className="p-8 text-center text-[13px] text-[#8B93A4]">
-            This folder is empty.
-          </div>
-        ) : viewMode === "grid" ? (
-          <div className="p-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
-            {filteredEntries.map((entry, idx) => {
-              const isSel = selectedPaths.includes(entry.path);
-              return (
-                <div
-                  key={entry.path}
-                  draggable
-                  onDragStart={(e) =>
-                    e.dataTransfer.setData(RUSTYZIP_DRAG_MIME, dragPayloadForEntry(entry))
-                  }
-                  onClick={(e) => handleRowClick(entry, idx, e)}
-                  onDoubleClick={() => handleEntryDoubleClick(entry)}
-                  className={`p-3 rounded-xl border transition-all cursor-pointer select-none ${
-                    isSel
-                      ? "bg-[var(--accent-soft)] border-[var(--accent)]"
-                      : "bg-[#151619]/50 border-[#2A2D36] hover:border-[#3A3F4D]"
-                  }`}
-                >
-                  <div className="flex items-center justify-between mb-2">
-                    {entry.isDir ? (
-                      <Folder className="w-5 h-5 text-[var(--accent)]" />
-                    ) : entry.isArchive ? (
-                      <FileArchive className="w-5 h-5 text-amber-400" />
-                    ) : (
-                      <File className="w-5 h-5 text-[#8B93A4]" />
-                    )}
-                    <button
-                      type="button"
-                      onClick={(e) => toggleCheckbox(entry, e)}
-                      className="text-[#8B93A4] hover:text-white cursor-pointer"
-                    >
-                      {isSel ? (
-                        <CheckSquare className="w-3.5 h-3.5 text-[var(--accent)]" />
-                      ) : (
-                        <Square className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                  </div>
-                  <div className="text-[12px] font-medium text-[#F1F3F5] truncate" title={entry.name}>
-                    {entry.name}
-                  </div>
-                  <div className="text-[11px] text-[#7C8494] mt-0.5 tabular-nums">
-                    {entry.isDir ? "Folder" : formatBytes(entry.size)}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="divide-y divide-[#2A2D36]/60">
-            {filteredEntries.map((entry, idx) => {
-              const isSel = selectedPaths.includes(entry.path);
-              return (
-                <div
-                  key={entry.path}
-                  draggable
-                  onDragStart={(e) =>
-                    e.dataTransfer.setData(RUSTYZIP_DRAG_MIME, dragPayloadForEntry(entry))
-                  }
-                  onClick={(e) => handleRowClick(entry, idx, e)}
-                  onDoubleClick={() => handleEntryDoubleClick(entry)}
-                  className={`px-3.5 py-2 flex items-center justify-between gap-3 cursor-pointer select-none transition-colors ${
-                    isSel ? "bg-[var(--accent-soft)]" : "hover:bg-white/[0.03]"
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <button
-                      type="button"
-                      onClick={(e) => toggleCheckbox(entry, e)}
-                      className="text-[#7C8494] hover:text-white cursor-pointer shrink-0"
-                    >
-                      {isSel ? (
-                        <CheckSquare className="w-4 h-4 text-[var(--accent)]" />
-                      ) : (
-                        <Square className="w-4 h-4" />
-                      )}
-                    </button>
-                    {entry.isDir ? (
-                      <Folder className="w-4 h-4 text-[var(--accent)] shrink-0" />
-                    ) : entry.isArchive ? (
-                      <FileArchive className="w-4 h-4 text-amber-400 shrink-0" />
-                    ) : (
-                      <File className="w-4 h-4 text-[#8B93A4] shrink-0" />
-                    )}
-                    <span className="text-[13px] text-[#F1F3F5] truncate">{entry.name}</span>
-                  </div>
-
-                  <div className="flex items-center gap-4 text-[11px] text-[#8B93A4] tabular-nums shrink-0">
-                    <span className="w-20 text-right">
-                      {entry.isDir ? "Folder" : formatBytes(entry.size)}
-                    </span>
-                    <span className="w-20 text-right hidden sm:inline">
-                      {formatTimeAgo(entry.modifiedMs)}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-};
+FilesView.displayName = "FilesView";

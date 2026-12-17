@@ -274,9 +274,37 @@ export interface ActiveJobState {
   cancellable: boolean;
 }
 
+export interface ConvertArchiveRequest {
+  srcPaths: string[];
+  destDir: string | null;
+  destPath?: string;
+  targetFormat: string;
+  mode: number;
+  srcPassword: string | null;
+  dstPassword: string | null;
+  recoveryPercent: number;
+  deleteSourceAfterVerify: boolean;
+}
+
+export interface SelectedArchiveEntrySummary {
+  path: string;
+  name: string;
+  isDir: boolean;
+  size: number;
+}
+
 export type InspectorContext =
   | { kind: "none" }
-  | { kind: "archive"; path: string; name: string; size?: number; format?: string }
+  | {
+      kind: "archive";
+      path: string;
+      name: string;
+      size?: number;
+      format?: string;
+      isOpen?: boolean;
+      editable?: boolean;
+      selectedEntries?: SelectedArchiveEntrySummary[];
+    }
   | { kind: "files"; items: FsEntry[] }
   | { kind: "drive"; drive: DriveInfo }
   | { kind: "phone-link"; peer?: TrustedPeer };

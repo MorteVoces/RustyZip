@@ -21,6 +21,8 @@ import com.rustyzip.app.core.PcLinkSettings
 import com.rustyzip.app.core.SortBy
 import com.rustyzip.app.core.StorageModule
 import com.rustyzip.app.core.VaultCodec
+import com.rustyzip.app.ui.screens.ArchiveEntryTreeHelper
+import com.rustyzip.app.ui.screens.ArchiveViewerSortBy
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -779,5 +781,137 @@ class CoreModulesTest {
         )!!
         assertEquals("192.168.1.99:47821" to "lan", PcLinkManager.resolvePairingAddress(qr, LinkRouteMode.AUTO))
         assertEquals("127.0.0.1:47821" to "usb", PcLinkManager.resolvePairingAddress(qr, LinkRouteMode.USB))
+    }
+
+    @Test
+    fun fakeArchiveEngine_extractSelected_andConvertArchive() = runTest {
+        val fake = FakeArchiveEngine().apply {
+            simulatedDedupSavedBytes = 65_536L
+        }
+        val workDir = tempFolder.newFolder("convert_select_test")
+        val srcZip = File(workDir, "project.zip").apply { writeText("dummy-zip") }
+        val dstRzx = File(workDir, "project.rzx")
+        val extractDir = File(workDir, "out").apply { mkdirs() }
+
+        fake.registerArchive(
+            srcZip.absolutePath,
+            listOf(
+                ArchiveEntry("src/Main.kt", "Main.kt", false, 2048, 1024, false, 0),
+                ArchiveEntry("src/ui/App.kt", "App.kt", false, 4096, 2048, false, 0),
+                ArchiveEntry("README.md", "README.md", false, 512, 256, false, 0)
+            )
+        )
+
+        // 1. extractSelected with explicit file + virtual folder prefix
+        val selRes = fake.extractSelected(
+            archivePath = srcZip.absolutePath,
+            entryPaths = listOf("src/ui/", "README.md"),
+            destDir = extractDir.absolutePath,
+            overwrite = true
+        )
+        assertTrue(selRes.ok)
+        assertEquals(2, selRes.count)
+        assertEquals(2, selRes.extractedPaths.size)
+        assertTrue(selRes.extractedPaths.any { it.endsWith("App.kt") })
+        assertTrue(selRes.extractedPaths.any { it.endsWith("README.md") })
+
+        // Missing archive fails cleanly
+        val missingRes = fake.extractSelected("/nonexistent.zip", listOf("a.txt"), extractDir.absolutePath)
+        assertFalse(missingRes.ok)
+
+        // 2. convertArchive to RZX with progress, password, recovery & deleteSourceAfterVerify
+        val progressEvents = mutableListOf<String>()
+        val convRes = fake.convertArchive(
+            srcPath = srcZip.absolutePath,
+            destPath = dstRzx.absolutePath,
+            targetFormat = "rzx",
+            mode = CompressionMode.BALANCED,
+            dstPassword = "rzx-password",
+            recoveryPercent = 5,
+            deleteSourceAfterVerify = true,
+            onProgress = { _, _, file -> progressEvents.add(file) }
+        )
+        assertTrue(convRes.ok)
+        assertTrue(convRes.verified)
+        assertEquals(3, convRes.fileCount)
+        assertEquals(dstRzx.absolutePath, convRes.outputPath)
+        assertEquals("${dstRzx.absolutePath}.rprrec", convRes.recoveryPath)
+        assertEquals(65_536L, convRes.dedupSavedBytes)
+        assertEquals(3, progressEvents.size)
+        assertFalse(srcZip.exists())
+
+        val convertedList = fake.listArchive(dstRzx.absolutePath)
+        assertTrue(convertedList.ok)
+        assertEquals(3, convertedList.entries.size)
+        assertTrue(convertedList.info?.encrypted == true)
+
+        // 3. Cancelled conversion
+        val cancelConv = fake.convertArchive(
+            srcPath = dstRzx.absolutePath,
+            destPath = File(workDir, "cancelled.7z").absolutePath,
+            targetFormat = "7z",
+            isCancelled = { true }
+        )
+        assertFalse(cancelConv.ok)
+        assertTrue(cancelConv.cancelled)
+    }
+
+    @Test
+    fun archiveEntryTreeHelper_groupsVirtualFoldersSortsSearchesAndStepsUp() {
+        val entries = listOf(
+            ArchiveEntry("src/ui/Home.kt", "Home.kt", false, 4096, 1200, false, 0),
+            ArchiveEntry("src/ui/Theme.kt", "Theme.kt", false, 1024, 400, false, 0),
+            ArchiveEntry("src/Core.kt", "Core.kt", false, 8192, 2400, false, 0),
+            ArchiveEntry("assets/logo.png", "logo.png", false, 16384, 15000, false, 0),
+            ArchiveEntry("README.md", "README.md", false, 512, 256, false, 0),
+            ArchiveEntry("LICENSE", "LICENSE", false, 2048, 1000, false, 0)
+        )
+
+        // Root folder view: folders first (assets, src), then files sorted by name (LICENSE, README.md)
+        val rootNodes = ArchiveEntryTreeHelper.buildVisibleNodes(entries, currentSubPath = "")
+        assertEquals(listOf("assets", "src", "LICENSE", "README.md"), rootNodes.map { it.name })
+        assertTrue(rootNodes[0].isDir && rootNodes[0].childCount == 1)
+        assertTrue(rootNodes[1].isDir && rootNodes[1].childCount == 3)
+        assertFalse(rootNodes[2].isDir)
+
+        // Subfolder view at "src/"
+        val srcNodes = ArchiveEntryTreeHelper.buildVisibleNodes(entries, currentSubPath = "src/")
+        assertEquals(listOf("ui", "Core.kt"), srcNodes.map { it.name })
+        assertTrue(srcNodes[0].isDir && srcNodes[0].fullPath == "src/ui/")
+        assertEquals(2, srcNodes[0].childCount)
+
+        // Flat view sorted by SIZE descending
+        val flatBySize = ArchiveEntryTreeHelper.buildVisibleNodes(
+            entries = entries,
+            currentSubPath = "",
+            flatView = true,
+            sortBy = ArchiveViewerSortBy.SIZE
+        )
+        assertEquals(6, flatBySize.size)
+        assertEquals("logo.png", flatBySize.first().name)
+        assertEquals("README.md", flatBySize.last().name)
+
+        // Search query filters across nested paths
+        val searchNodes = ArchiveEntryTreeHelper.buildVisibleNodes(
+            entries = entries,
+            currentSubPath = "",
+            searchQuery = "kt"
+        )
+        assertEquals(listOf("Core.kt", "Home.kt", "Theme.kt"), searchNodes.map { it.name })
+
+        // Step up subfolder path
+        assertEquals("src/", ArchiveEntryTreeHelper.stepUpSubPath("src/ui/"))
+        assertEquals("", ArchiveEntryTreeHelper.stepUpSubPath("src/"))
+        assertEquals("", ArchiveEntryTreeHelper.stepUpSubPath(""))
+
+        // Expand selected folder + file into concrete entry paths
+        val expanded = ArchiveEntryTreeHelper.expandSelectedPaths(
+            selectedPaths = setOf("src/ui/", "README.md"),
+            allEntries = entries
+        )
+        assertEquals(
+            setOf("src/ui/Home.kt", "src/ui/Theme.kt", "README.md"),
+            expanded.toSet()
+        )
     }
 }

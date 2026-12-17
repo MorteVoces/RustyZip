@@ -162,7 +162,7 @@
     <string name="preview_copied">Copied to clipboard</string>
     <string name="preview_truncated">Showing first part of large file</string>
     <string name="zip_add_files">Add Files</string>
-    <string name="zip_modified_success">ZIP updated (%1$d changes)</string>
+    <string name="zip_modified_success">Archive updated (%1$d changes)</string>
 
     <!-- UX Polish & Quick Actions -->
     <string name="exit_press_back_again">Press back again to exit</string>
@@ -392,4 +392,38 @@
     <string name="pc_pair_manual_pin">Enter IP &amp; PIN manually</string>
     <string name="pc_qr_invalid">Invalid RustyZip QR code</string>
     <string name="pc_qr_scanner_fallback">QR scanner unavailable, switched to manual pairing</string>
+
+    <!-- Archive Viewer Pro, Universal Converter & Incoming Banner -->
+    <string name="archive_adding_files">Adding files to archive…</string>
+    <string name="archive_modify_failed">Failed to update archive</string>
+    <string name="archive_extracting_selected">Extracting selected entries…</string>
+    <string name="archive_extracted_selected_ok">%1$d file(s) extracted to %2$s</string>
+    <string name="archive_search_hint">Search inside this archive…</string>
+    <string name="archive_search_count">%1$d matching file(s)</string>
+    <string name="archive_flat_view_count">Flat View (%1$d)</string>
+    <string name="archive_sort_name">Name</string>
+    <string name="archive_sort_size">Size</string>
+    <string name="archive_view_folders">Folder View</string>
+    <string name="archive_view_flat">Flat View</string>
+    <string name="archive_extract_selected">Extract Selected</string>
+    <string name="archive_delete_selected">Delete Selected</string>
+    <string name="archive_renaming_entry">Renaming archive entry…</string>
+    <string name="archive_deleting_entries">Deleting entries from archive…</string>
+
+    <string name="action_convert_format">Convert Format…</string>
+    <string name="convert_dialog_title">Convert Archive Format</string>
+    <string name="convert_target_format">Target Format</string>
+    <string name="convert_compression_mode">Compression Mode</string>
+    <string name="convert_password_optional">Output Password (Optional)</string>
+    <string name="convert_src_password_toggle">Source archive is encrypted?</string>
+    <string name="convert_src_password_hint">Source Archive Password</string>
+    <string name="convert_start_action">Convert</string>
+    <string name="convert_progress_title">Converting to %1$s…</string>
+    <string name="convert_success_toast">Converted to %1$s</string>
+    <string name="convert_cancelled_toast">Conversion cancelled</string>
+    <string name="convert_failed_toast">Failed to convert archive</string>
+
+    <string name="pc_incoming_banner_title">Received from Windows</string>
+    <string name="pc_incoming_open_folder">Open Folder</string>
+    <string name="pc_incoming_file_toast">Received %1$s from Windows</string>
 </resources>

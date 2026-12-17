@@ -26,15 +26,21 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.NoteAdd
+import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.Verified
@@ -49,6 +55,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -93,12 +100,111 @@ import com.rustyzip.app.ui.components.RenameDialog
 import kotlinx.coroutines.launch
 import java.io.File
 
-private data class VirtualNode(
+enum class ArchiveViewerSortBy {
+    NAME,
+    SIZE
+}
+
+data class VirtualNode(
     val name: String,
     val fullPath: String,
     val isDir: Boolean,
-    val entry: ArchiveEntry? = null
+    val entry: ArchiveEntry? = null,
+    val childCount: Int = 0
 )
+
+object ArchiveEntryTreeHelper {
+    fun stepUpSubPath(currentSubPath: String): String {
+        val trimmed = currentSubPath.trimEnd('/')
+        if (trimmed.isEmpty()) return ""
+        val lastSlash = trimmed.lastIndexOf('/')
+        return if (lastSlash >= 0) trimmed.substring(0, lastSlash + 1) else ""
+    }
+
+    fun buildVisibleNodes(
+        entries: List<ArchiveEntry>,
+        currentSubPath: String,
+        flatView: Boolean = false,
+        searchQuery: String = "",
+        sortBy: ArchiveViewerSortBy = ArchiveViewerSortBy.NAME
+    ): List<VirtualNode> {
+        val q = searchQuery.trim().lowercase()
+        val effectiveFlat = flatView || q.isNotEmpty()
+        if (effectiveFlat) {
+            val matchedFiles = entries
+                .filter { !it.isDir }
+                .filter { entry ->
+                    q.isEmpty() ||
+                        entry.name.lowercase().contains(q) ||
+                        entry.path.lowercase().contains(q)
+                }
+                .map { entry ->
+                    VirtualNode(
+                        name = entry.name.ifEmpty { entry.path.substringAfterLast('/') },
+                        fullPath = entry.path,
+                        isDir = false,
+                        entry = entry
+                    )
+                }
+            return when (sortBy) {
+                ArchiveViewerSortBy.NAME -> matchedFiles.sortedBy { it.name.lowercase() }
+                ArchiveViewerSortBy.SIZE -> matchedFiles.sortedByDescending { it.entry?.size ?: 0L }
+            }
+        }
+
+        val dirs = linkedMapOf<String, VirtualNode>()
+        val dirChildCounts = mutableMapOf<String, Int>()
+        val files = mutableListOf<VirtualNode>()
+
+        for (entry in entries) {
+            val clean = entry.path.trimEnd('/')
+            if (clean.isEmpty()) continue
+            if (currentSubPath.isNotEmpty() && !clean.startsWith(currentSubPath)) continue
+            val remainder = if (currentSubPath.isEmpty()) clean else clean.removePrefix(currentSubPath)
+            if (remainder.isEmpty()) continue
+
+            val slashIdx = remainder.indexOf('/')
+            if (slashIdx >= 0) {
+                val dirName = remainder.substring(0, slashIdx)
+                val fullDirPath = "$currentSubPath$dirName/"
+                dirs.putIfAbsent(dirName, VirtualNode(dirName, fullDirPath, isDir = true))
+                if (!entry.isDir) {
+                    dirChildCounts[dirName] = (dirChildCounts[dirName] ?: 0) + 1
+                }
+            } else if (entry.isDir) {
+                val fullDirPath = "$currentSubPath$remainder/"
+                dirs.putIfAbsent(remainder, VirtualNode(remainder, fullDirPath, isDir = true, entry = entry))
+            } else {
+                files.add(VirtualNode(remainder, entry.path, isDir = false, entry = entry))
+            }
+        }
+
+        val dirNodes = dirs.entries.map { (k, v) -> v.copy(childCount = dirChildCounts[k] ?: 0) }
+        val sortedDirs = dirNodes.sortedBy { it.name.lowercase() }
+        val sortedFiles = when (sortBy) {
+            ArchiveViewerSortBy.NAME -> files.sortedBy { it.name.lowercase() }
+            ArchiveViewerSortBy.SIZE -> files.sortedByDescending { it.entry?.size ?: 0L }
+        }
+        return sortedDirs + sortedFiles
+    }
+
+    fun expandSelectedPaths(
+        selectedPaths: Set<String>,
+        allEntries: List<ArchiveEntry>
+    ): List<String> {
+        val result = linkedSetOf<String>()
+        for (sel in selectedPaths) {
+            if (sel.endsWith("/")) {
+                allEntries
+                    .filter { !it.isDir && it.path.startsWith(sel) }
+                    .forEach { result.add(it.path) }
+            } else {
+                result.add(sel)
+            }
+        }
+        return result.toList()
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -118,7 +224,11 @@ fun ArchiveViewerScreen(
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var info by remember { mutableStateOf<ArchiveInfo?>(null) }
     var allEntries by remember { mutableStateOf<List<ArchiveEntry>>(emptyList()) }
-    var currentPrefix by remember { mutableStateOf("") }
+    var currentSubPath by remember { mutableStateOf("") }
+    var flatView by remember { mutableStateOf(false) }
+    var showSearch by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var sortBy by remember { mutableStateOf(ArchiveViewerSortBy.NAME) }
     var password by remember { mutableStateOf<String?>(null) }
     var showPasswordDialog by remember { mutableStateOf(false) }
     var pendingActionAfterPassword by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -130,9 +240,10 @@ fun ArchiveViewerScreen(
     var previewImageEntry by remember { mutableStateOf<ArchiveEntry?>(null) }
     var previewTextEntry by remember { mutableStateOf<ArchiveEntry?>(null) }
 
-    // In-place ZIP editing state
-    val isEditableZip = remember(archiveFile.name) {
-        archiveFile.extension.equals("zip", ignoreCase = true)
+    // In-place ZIP & RZX editing state
+    val isEditableArchive = remember(archiveFile.name) {
+        archiveFile.extension.equals("zip", ignoreCase = true) ||
+            archiveFile.extension.equals("rzx", ignoreCase = true)
     }
     val hasInstallableApk = remember(archiveFile.name, allEntries) {
         archiveFile.extension.equals("apk", ignoreCase = true) ||
@@ -178,7 +289,7 @@ fun ArchiveViewerScreen(
     ) { uris ->
         if (uris.isNotEmpty()) {
             scope.launch {
-                progressTitle = "Menambahkan ke ZIP..."
+                progressTitle = context.getString(R.string.archive_adding_files)
                 progressCurrent = 0
                 progressTotal = 0
                 progressFile = archiveFile.name
@@ -205,7 +316,7 @@ fun ArchiveViewerScreen(
                 } else {
                     Toast.makeText(
                         context,
-                        res?.error ?: "Gagal menambahkan file ke ZIP",
+                        res?.error ?: context.getString(R.string.archive_modify_failed),
                         Toast.LENGTH_LONG
                     ).show()
                 }
@@ -216,39 +327,25 @@ fun ArchiveViewerScreen(
     BackHandler {
         when {
             selectedEntryPaths.isNotEmpty() -> selectedEntryPaths = emptySet()
-            currentPrefix.isNotEmpty() -> {
-                val trimmed = currentPrefix.trimEnd('/')
-                val lastSlash = trimmed.lastIndexOf('/')
-                currentPrefix = if (lastSlash >= 0) trimmed.substring(0, lastSlash + 1) else ""
+            showSearch -> {
+                showSearch = false
+                searchQuery = ""
+            }
+            !flatView && currentSubPath.isNotEmpty() -> {
+                currentSubPath = ArchiveEntryTreeHelper.stepUpSubPath(currentSubPath)
             }
             else -> onClose()
         }
     }
 
-    val visibleNodes = remember(allEntries, currentPrefix) {
-        val dirs = linkedMapOf<String, VirtualNode>()
-        val files = mutableListOf<VirtualNode>()
-
-        for (entry in allEntries) {
-            val clean = entry.path.trimEnd('/')
-            if (clean.isEmpty()) continue
-            if (currentPrefix.isNotEmpty() && !clean.startsWith(currentPrefix)) continue
-            val remainder = if (currentPrefix.isEmpty()) clean else clean.removePrefix(currentPrefix)
-            if (remainder.isEmpty()) continue
-
-            val slashIdx = remainder.indexOf('/')
-            if (slashIdx >= 0) {
-                val dirName = remainder.substring(0, slashIdx)
-                val fullDirPath = "$currentPrefix$dirName/"
-                dirs.putIfAbsent(dirName, VirtualNode(dirName, fullDirPath, isDir = true))
-            } else if (entry.isDir) {
-                val fullDirPath = "$currentPrefix$remainder/"
-                dirs.putIfAbsent(remainder, VirtualNode(remainder, fullDirPath, isDir = true, entry = entry))
-            } else {
-                files.add(VirtualNode(remainder, entry.path, isDir = false, entry = entry))
-            }
-        }
-        dirs.values.sortedBy { it.name.lowercase() } + files.sortedBy { it.name.lowercase() }
+    val visibleNodes = remember(allEntries, currentSubPath, flatView, searchQuery, sortBy) {
+        ArchiveEntryTreeHelper.buildVisibleNodes(
+            entries = allEntries,
+            currentSubPath = currentSubPath,
+            flatView = flatView,
+            searchQuery = searchQuery,
+            sortBy = sortBy
+        )
     }
 
     fun openSingleEntryExternally(entry: ArchiveEntry, pw: String? = password) {
@@ -326,30 +423,42 @@ fun ArchiveViewerScreen(
             }
 
             if (onlySelected) {
-                progressTitle = "Mengekstrak File Terpilih..."
-                progressCurrent = 0
-                val targets = selectedEntryPaths.toList()
-                progressTotal = targets.size.toLong()
-                var okCount = 0
-                var lastErr: String? = null
-                targets.forEachIndexed { idx, entryPath ->
-                    progressCurrent = (idx + 1).toLong()
-                    progressFile = entryPath
-                    val res = engine.extractEntry(
-                        archiveFile.absolutePath,
-                        entryPath,
-                        targetDir.absolutePath,
-                        password
-                    )
-                    if (res.ok) okCount++ else lastErr = res.error
+                val targets = ArchiveEntryTreeHelper.expandSelectedPaths(selectedEntryPaths, allEntries)
+                if (targets.isEmpty()) {
+                    selectedEntryPaths = emptySet()
+                    return@launch
                 }
+                progressTitle = context.getString(R.string.archive_extracting_selected)
+                progressCurrent = 0
+                progressTotal = 0
+                progressFile = "${targets.size} file"
+                val res = engine.extractSelected(
+                    archivePath = archiveFile.absolutePath,
+                    entryPaths = targets,
+                    destDir = targetDir.absolutePath,
+                    password = password,
+                    overwrite = cfg.overwrite
+                )
                 progressTitle = null
                 selectedEntryPaths = emptySet()
-                if (okCount > 0) {
-                    Toast.makeText(context, "$okCount file diekstrak ke ${targetDir.name}", Toast.LENGTH_LONG).show()
+                if (res.ok) {
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.archive_extracted_selected_ok, res.count, targetDir.name),
+                        Toast.LENGTH_LONG
+                    ).show()
                     onExtracted()
                 } else {
-                    Toast.makeText(context, lastErr ?: "Gagal ekstrak", Toast.LENGTH_LONG).show()
+                    val err = res.error ?: "Gagal ekstrak"
+                    if (err.contains("password", ignoreCase = true) ||
+                        err.contains("encrypt", ignoreCase = true) ||
+                        err.contains("dekripsi", ignoreCase = true)
+                    ) {
+                        pendingActionAfterPassword = { runExtract(cfg, true) }
+                        showPasswordDialog = true
+                    } else {
+                        Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                    }
                 }
             } else {
                 val res = jobRunner.runExtractAllPro(
@@ -388,87 +497,74 @@ fun ArchiveViewerScreen(
         }
     }
 
+    val isMultiSelect = selectedEntryPaths.isNotEmpty()
+    val singleSelectedFile = remember(selectedEntryPaths) {
+        if (selectedEntryPaths.size == 1) {
+            selectedEntryPaths.first().takeUnless { it.endsWith("/") }
+        } else {
+            null
+        }
+    }
+
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            text = archiveFile.name,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            fontWeight = FontWeight.Bold
-                        )
-                        info?.let {
-                            Text(
-                                text = "${it.format} • ${it.fileCount} file • ${Formatters.formatSize(it.totalSize)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+            if (isMultiSelect) {
+                TopAppBar(
+                    title = { Text(stringResource(R.string.selected_count, selectedEntryPaths.size)) },
+                    navigationIcon = {
+                        IconButton(onClick = { selectedEntryPaths = emptySet() }) {
+                            Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_cancel))
                         }
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onClose) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali")
-                    }
-                },
-                actions = {
-                    if (isEditableZip && selectedEntryPaths.isEmpty()) {
-                        IconButton(onClick = { addFilesToZipLauncher.launch(arrayOf("*/*")) }) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.NoteAdd,
-                                contentDescription = stringResource(R.string.zip_add_files)
-                            )
+                    },
+                    actions = {
+                        IconButton(onClick = {
+                            val allVisibleKeys = visibleNodes.map { it.fullPath }.toSet()
+                            selectedEntryPaths = if (selectedEntryPaths.containsAll(allVisibleKeys) && allVisibleKeys.isNotEmpty()) {
+                                emptySet()
+                            } else {
+                                allVisibleKeys
+                            }
+                        }) {
+                            Icon(Icons.Default.SelectAll, contentDescription = stringResource(R.string.action_select_all))
                         }
-                    }
-                    if (isEditableZip && selectedEntryPaths.size == 1) {
-                        IconButton(onClick = { pendingZipRenamePath = selectedEntryPaths.first() }) {
-                            Icon(
-                                Icons.Default.DriveFileRenameOutline,
-                                contentDescription = stringResource(R.string.action_rename)
-                            )
+                        if (isEditableArchive && singleSelectedFile != null) {
+                            IconButton(onClick = { pendingZipRenamePath = singleSelectedFile }) {
+                                Icon(
+                                    Icons.Default.DriveFileRenameOutline,
+                                    contentDescription = stringResource(R.string.action_rename)
+                                )
+                            }
                         }
-                    }
-                    if (isEditableZip && selectedEntryPaths.isNotEmpty()) {
-                        IconButton(onClick = { showZipDeleteConfirm = true }) {
-                            Icon(
-                                Icons.Default.Delete,
-                                contentDescription = stringResource(R.string.action_delete)
-                            )
+                        if (isEditableArchive) {
+                            IconButton(onClick = { showZipDeleteConfirm = true }) {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = stringResource(R.string.action_delete)
+                                )
+                            }
                         }
-                    }
-                    IconButton(onClick = {
-                        if (selectedEntryPaths.isNotEmpty()) {
+                        IconButton(onClick = {
                             scope.launch {
                                 val previewDir = File(
                                     CacheManager.previewRoot(context),
                                     "${archiveFile.name.hashCode()}_${archiveFile.lastModified()}"
                                 )
-                                val targets = selectedEntryPaths.toList()
+                                val targets = ArchiveEntryTreeHelper.expandSelectedPaths(selectedEntryPaths, allEntries)
                                 progressTitle = "Menyiapkan File untuk Dibagikan..."
                                 progressCurrent = 0
-                                progressTotal = targets.size.toLong()
-                                val extracted = mutableListOf<File>()
-                                targets.forEachIndexed { idx, entryPath ->
-                                    progressCurrent = (idx + 1).toLong()
-                                    progressFile = entryPath
-                                    val res = engine.extractEntry(
-                                        archiveFile.absolutePath,
-                                        entryPath,
-                                        previewDir.absolutePath,
-                                        password
-                                    )
-                                    if (res.ok && res.extractedPath != null) {
-                                        val f = File(res.extractedPath)
-                                        if (f.exists() && f.isFile) {
-                                            CacheManager.touchAndEnforceLruLimit(context, f)
-                                            extracted.add(f)
-                                        }
-                                    }
-                                }
+                                progressTotal = 0
+                                progressFile = "${targets.size} file"
+                                val res = engine.extractSelected(
+                                    archivePath = archiveFile.absolutePath,
+                                    entryPaths = targets,
+                                    destDir = previewDir.absolutePath,
+                                    password = password,
+                                    overwrite = true
+                                )
                                 progressTitle = null
                                 selectedEntryPaths = emptySet()
+                                val extracted = res.extractedPaths.map(::File).filter { it.exists() && it.isFile }
+                                extracted.forEach { CacheManager.touchAndEnforceLruLimit(context, it) }
                                 if (extracted.isNotEmpty()) {
                                     ExternalLauncher.shareFiles(context, extracted).onFailure {
                                         Toast.makeText(context, it.message ?: "Gagal membagikan file", Toast.LENGTH_SHORT).show()
@@ -477,49 +573,106 @@ fun ArchiveViewerScreen(
                                     Toast.makeText(context, "Gagal menyiapkan file untuk dibagikan", Toast.LENGTH_SHORT).show()
                                 }
                             }
-                        } else {
+                        }) {
+                            Icon(
+                                Icons.Default.Share,
+                                contentDescription = stringResource(R.string.action_share)
+                            )
+                        }
+                    }
+                )
+            } else {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text(
+                                text = archiveFile.name,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                fontWeight = FontWeight.Bold
+                            )
+                            info?.let {
+                                Text(
+                                    text = "${it.format} • ${it.fileCount} file • ${Formatters.formatSize(it.totalSize)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = {
+                            if (!flatView && currentSubPath.isNotEmpty()) {
+                                currentSubPath = ArchiveEntryTreeHelper.stepUpSubPath(currentSubPath)
+                            } else {
+                                onClose()
+                            }
+                        }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = {
+                            if (showSearch) {
+                                showSearch = false
+                                searchQuery = ""
+                            } else {
+                                showSearch = true
+                            }
+                        }) {
+                            Icon(Icons.Default.Search, contentDescription = stringResource(R.string.action_search))
+                        }
+                        if (isEditableArchive) {
+                            IconButton(onClick = { addFilesToZipLauncher.launch(arrayOf("*/*")) }) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.NoteAdd,
+                                    contentDescription = stringResource(R.string.zip_add_files)
+                                )
+                            }
+                        }
+                        IconButton(onClick = {
                             val parts = StorageModule.expandSplitPartsForShare(listOf(archiveFile))
                             ExternalLauncher.shareFiles(context, parts).onFailure {
                                 Toast.makeText(context, it.message ?: "Gagal membagikan arsip", Toast.LENGTH_SHORT).show()
                             }
+                        }) {
+                            Icon(
+                                Icons.Default.Share,
+                                contentDescription = stringResource(R.string.action_share)
+                            )
                         }
-                    }) {
-                        Icon(
-                            Icons.Default.Share,
-                            contentDescription = if (selectedEntryPaths.isNotEmpty()) "Bagikan Terpilih" else "Bagikan Arsip"
-                        )
-                    }
-                    IconButton(onClick = {
-                        scope.launch {
-                            progressTitle = "Menguji Integritas Arsip..."
-                            progressTotal = 0
-                            progressFile = archiveFile.name
-                            val res = engine.testArchive(archiveFile.absolutePath, password)
-                            progressTitle = null
-                            if (res.ok && res.valid) {
-                                Toast.makeText(
-                                    context,
-                                    "Arsip valid! (${res.checkedFiles} file diperiksa)",
-                                    Toast.LENGTH_LONG
-                                ).show()
-                            } else {
-                                Toast.makeText(
-                                    context,
-                                    "Uji integritas gagal: ${res.error}",
-                                    Toast.LENGTH_LONG
-                                ).show()
+                        IconButton(onClick = {
+                            scope.launch {
+                                progressTitle = "Menguji Integritas Arsip..."
+                                progressTotal = 0
+                                progressFile = archiveFile.name
+                                val res = engine.testArchive(archiveFile.absolutePath, password)
+                                progressTitle = null
+                                if (res.ok && res.valid) {
+                                    Toast.makeText(
+                                        context,
+                                        "Arsip valid! (${res.checkedFiles} file diperiksa)",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                } else {
+                                    Toast.makeText(
+                                        context,
+                                        "Uji integritas gagal: ${res.error}",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                        }) {
+                            Icon(Icons.Default.Verified, contentDescription = stringResource(R.string.action_verify))
+                        }
+                        if (info?.encrypted == true) {
+                            IconButton(onClick = { showPasswordDialog = true }) {
+                                Icon(Icons.Default.Lock, contentDescription = stringResource(R.string.action_password))
                             }
                         }
-                    }) {
-                        Icon(Icons.Default.Verified, contentDescription = "Uji Integritas")
                     }
-                    if (info?.encrypted == true) {
-                        IconButton(onClick = { showPasswordDialog = true }) {
-                            Icon(Icons.Default.Lock, contentDescription = "Password")
-                        }
-                    }
-                }
-            )
+                )
+            }
         },
         floatingActionButton = {
             ExtendedFloatingActionButton(
@@ -545,48 +698,183 @@ fun ArchiveViewerScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            // Virtual path breadcrumb inside archive
-            val segments = remember(currentPrefix) {
-                currentPrefix.trimEnd('/').split('/').filter { it.isNotEmpty() }
+            // In-archive search bar
+            if (showSearch) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text(stringResource(R.string.archive_search_hint)) },
+                    singleLine = true,
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_close))
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+
+            // Virtual path breadcrumb + Sort & Folder/Flat View toggles
+            val segments = remember(currentSubPath) {
+                currentSubPath.trimEnd('/').split('/').filter { it.isNotEmpty() }
             }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = stringResource(R.string.archive_root),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (segments.isEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = if (segments.isEmpty()) FontWeight.Bold else FontWeight.Normal,
+                Row(
                     modifier = Modifier
-                        .clickable { currentPrefix = "" }
-                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (flatView || searchQuery.isNotBlank()) {
+                        Text(
+                            text = if (searchQuery.isNotBlank()) {
+                                stringResource(R.string.archive_search_count, visibleNodes.size)
+                            } else {
+                                stringResource(R.string.archive_flat_view_count, visibleNodes.size)
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                        )
+                    } else {
+                        Text(
+                            text = archiveFile.name,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (segments.isEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = if (segments.isEmpty()) FontWeight.Bold else FontWeight.Normal,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .clickable { currentSubPath = "" }
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                        )
+                        var built = ""
+                        segments.forEachIndexed { idx, seg ->
+                            built += "$seg/"
+                            val targetPrefix = built
+                            Icon(
+                                Icons.Default.ChevronRight,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = seg,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (idx == segments.lastIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = if (idx == segments.lastIndex) FontWeight.Bold else FontWeight.Normal,
+                                modifier = Modifier
+                                    .clickable { currentSubPath = targetPrefix }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+                // Compact Sort toggle (Name / Size)
+                AssistChip(
+                    onClick = {
+                        sortBy = if (sortBy == ArchiveViewerSortBy.NAME) {
+                            ArchiveViewerSortBy.SIZE
+                        } else {
+                            ArchiveViewerSortBy.NAME
+                        }
+                    },
+                    leadingIcon = {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Sort,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = stringResource(
+                                if (sortBy == ArchiveViewerSortBy.NAME) R.string.archive_sort_name
+                                else R.string.archive_sort_size
+                            ),
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
                 )
-                var built = ""
-                segments.forEachIndexed { idx, seg ->
-                    built += "$seg/"
-                    val targetPrefix = built
+                Spacer(Modifier.width(4.dp))
+                // Compact Folder View / Flat View toggle
+                IconButton(
+                    onClick = { flatView = !flatView },
+                    modifier = Modifier.size(36.dp)
+                ) {
                     Icon(
-                        Icons.Default.ChevronRight,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = seg,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (idx == segments.lastIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = if (idx == segments.lastIndex) FontWeight.Bold else FontWeight.Normal,
-                        modifier = Modifier
-                            .clickable { currentPrefix = targetPrefix }
-                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                        imageVector = if (flatView) Icons.Default.AccountTree else Icons.AutoMirrored.Filled.FormatListBulleted,
+                        contentDescription = stringResource(
+                            if (flatView) R.string.archive_view_folders else R.string.archive_view_flat
+                        ),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
             HorizontalDivider()
+
+            // Selection action bar when multi-selecting inside archive
+            if (isMultiSelect) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AssistChip(
+                        onClick = {
+                            val allVisibleKeys = visibleNodes.map { it.fullPath }.toSet()
+                            selectedEntryPaths = if (selectedEntryPaths.containsAll(allVisibleKeys) && allVisibleKeys.isNotEmpty()) {
+                                emptySet()
+                            } else {
+                                allVisibleKeys
+                            }
+                        },
+                        leadingIcon = { Icon(Icons.Default.SelectAll, null, Modifier.size(18.dp)) },
+                        label = { Text(stringResource(R.string.action_select_all)) }
+                    )
+                    AssistChip(
+                        onClick = {
+                            extractSelectedOnly = true
+                            showExtractFolderPicker = true
+                        },
+                        leadingIcon = { Icon(Icons.Default.Unarchive, null, Modifier.size(18.dp)) },
+                        label = { Text(stringResource(R.string.archive_extract_selected)) }
+                    )
+                    if (isEditableArchive) {
+                        AssistChip(
+                            onClick = { showZipDeleteConfirm = true },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    null,
+                                    Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            label = {
+                                Text(
+                                    stringResource(R.string.archive_delete_selected),
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        )
+                    }
+                }
+            }
 
             if (!isLoading && hasInstallableApk) {
                 Card(
@@ -725,7 +1013,7 @@ fun ArchiveViewerScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         items(visibleNodes, key = { it.fullPath }) { node ->
-                            val isSelected = !node.isDir && node.fullPath in selectedEntryPaths
+                            val isSelected = node.fullPath in selectedEntryPaths
                             Card(
                                 colors = CardDefaults.cardColors(
                                     containerColor = if (isSelected) {
@@ -738,22 +1026,24 @@ fun ArchiveViewerScreen(
                                     .fillMaxWidth()
                                     .combinedClickable(
                                         onClick = {
-                                            if (node.isDir) {
-                                                currentPrefix = node.fullPath
-                                            } else if (selectedEntryPaths.isNotEmpty()) {
+                                            if (selectedEntryPaths.isNotEmpty()) {
                                                 selectedEntryPaths = if (isSelected) {
                                                     selectedEntryPaths - node.fullPath
                                                 } else {
                                                     selectedEntryPaths + node.fullPath
                                                 }
+                                            } else if (node.isDir) {
+                                                currentSubPath = node.fullPath
                                             } else {
                                                 node.entry?.let { handleEntryTap(it) }
                                             }
                                         },
                                         onLongClick = {
-                                            if (!node.isDir) {
-                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                selectedEntryPaths = selectedEntryPaths + node.fullPath
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            selectedEntryPaths = if (isSelected) {
+                                                selectedEntryPaths - node.fullPath
+                                            } else {
+                                                selectedEntryPaths + node.fullPath
                                             }
                                         }
                                     )
@@ -793,11 +1083,25 @@ fun ArchiveViewerScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        if (!node.isDir && node.entry != null) {
+                                        if (node.isDir) {
                                             Text(
-                                                text = "${Formatters.formatSize(node.entry.size)} • Ketuk untuk buka",
+                                                text = stringResource(R.string.details_items_count, node.childCount),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        } else if (node.entry != null) {
+                                            val subPathHint = if (flatView || searchQuery.isNotBlank()) {
+                                                val parent = node.entry.path.substringBeforeLast('/', "")
+                                                if (parent.isNotEmpty()) "$parent • " else ""
+                                            } else {
+                                                ""
+                                            }
+                                            Text(
+                                                text = "${subPathHint}${Formatters.formatSize(node.entry.size)}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                     }
@@ -888,7 +1192,7 @@ fun ArchiveViewerScreen(
         )
     }
 
-    // In-Place ZIP Entry Rename Dialog
+    // In-Place ZIP / RZX Entry Rename Dialog
     pendingZipRenamePath?.let { oldPath ->
         val currentName = oldPath.substringAfterLast('/')
         val dirPrefix = oldPath.substringBeforeLast('/', "")
@@ -899,7 +1203,7 @@ fun ArchiveViewerScreen(
                 pendingZipRenamePath = null
                 val newPath = if (dirPrefix.isEmpty()) newName else "$dirPrefix/$newName"
                 scope.launch {
-                    progressTitle = "Mengubah Nama Entri ZIP..."
+                    progressTitle = context.getString(R.string.archive_renaming_entry)
                     progressTotal = 0
                     progressFile = newName
                     val res = engine.modifyZip(
@@ -925,16 +1229,23 @@ fun ArchiveViewerScreen(
         )
     }
 
-    // In-Place ZIP Entry Delete Confirmation
+    // In-Place ZIP / RZX Entry Delete Confirmation
     if (showZipDeleteConfirm && selectedEntryPaths.isNotEmpty()) {
+        val expandedDeleteTargets = remember(selectedEntryPaths, allEntries) {
+            ArchiveEntryTreeHelper.expandSelectedPaths(selectedEntryPaths, allEntries)
+        }
         ConfirmDeleteDialog(
-            itemCount = selectedEntryPaths.size,
+            itemCount = expandedDeleteTargets.size.coerceAtLeast(selectedEntryPaths.size),
             onDismiss = { showZipDeleteConfirm = false },
             onConfirm = {
-                val toDelete = selectedEntryPaths.toList()
+                val toDelete = expandedDeleteTargets
                 showZipDeleteConfirm = false
+                if (toDelete.isEmpty()) {
+                    selectedEntryPaths = emptySet()
+                    return@ConfirmDeleteDialog
+                }
                 scope.launch {
-                    progressTitle = "Menghapus Entri dari ZIP..."
+                    progressTitle = context.getString(R.string.archive_deleting_entries)
                     progressTotal = 0
                     progressFile = "${toDelete.size} item"
                     val res = engine.modifyZip(
