@@ -19,7 +19,10 @@ use crate::archive::{
 use crate::format::{is_already_compressed, normalize_entry_path, safe_join};
 use crate::models::{ArchiveEntry, CompressionMode};
 use crate::recovery::{resolve_recovery_percent, RepairStats};
-use crate::stream_io::{adaptive_buf_size, advise_sequential, open_sequential, temp_path_for};
+use crate::stream_io::{
+    adaptive_buf_size, advise_sequential, collect_split_parts, open_sequential, temp_path_for,
+    ArchiveOutputWriter, ArchiveReader,
+};
 
 pub const RZX_MAGIC: &[u8; 4] = b"RZX\0";
 const RZX_VERSION: u16 = 1;
@@ -726,6 +729,33 @@ pub fn create_rzx(
     progress: Option<ProgressFn<'_>>,
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<(usize, u64, u64)> {
+    let (_paths, count, output_size, dedup_saved) = create_rzx_with_split(
+        input_paths,
+        output_path,
+        mode,
+        password,
+        recovery_percent,
+        None,
+        progress,
+        cancel_flag,
+    )?;
+    Ok((count, output_size, dedup_saved))
+}
+
+/// Create a `.rzx` v1 archive with optional byte-level split volumes (`.rzx.001`, `.rzx.002`, ...).
+///
+/// Returns `(output_paths, file_count, total_output_size, dedup_saved_bytes)`.
+#[allow(clippy::too_many_arguments)]
+pub fn create_rzx_with_split(
+    input_paths: &[PathBuf],
+    output_path: &Path,
+    mode: CompressionMode,
+    password: Option<&str>,
+    recovery_percent: i32,
+    split_size_bytes: Option<u64>,
+    progress: Option<ProgressFn<'_>>,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<(Vec<PathBuf>, usize, u64, u64)> {
     let items = collect_inputs(input_paths)?;
     create_rzx_from_items(
         &items,
@@ -733,20 +763,23 @@ pub fn create_rzx(
         mode,
         password,
         recovery_percent,
+        split_size_bytes,
         progress,
         cancel_flag,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn create_rzx_from_items(
     items: &[(PathBuf, String, bool)],
     output_path: &Path,
     mode: CompressionMode,
     password: Option<&str>,
     recovery_percent: i32,
+    split_size_bytes: Option<u64>,
     mut progress: Option<ProgressFn<'_>>,
     cancel_flag: Option<&AtomicBool>,
-) -> Result<(usize, u64, u64)> {
+) -> Result<(Vec<PathBuf>, usize, u64, u64)> {
     if let Some(parent) = output_path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
@@ -1024,27 +1057,44 @@ fn create_rzx_from_items(
         "commit",
     )?;
 
-    if output_path.exists() {
-        let _ = fs::remove_file(output_path);
-    }
-    fs::rename(&tmp_path, output_path)?;
-    guard.disarm();
+    if let Some(part_size) = split_size_bytes.filter(|&s| s > 0) {
+        let total_len = fs::metadata(&tmp_path)?.len();
+        let mut src = open_sequential(&tmp_path)?;
+        let mut out_writer =
+            ArchiveOutputWriter::new(output_path, Some(part_size), adaptive_buf_size(total_len))?;
+        std::io::copy(&mut src, &mut out_writer)?;
+        drop(src);
+        let (final_paths, output_size) = out_writer.commit()?;
+        let _ = fs::remove_file(&tmp_path);
+        guard.disarm();
+        Ok((final_paths, done_files as usize, output_size, dedup_saved_bytes))
+    } else {
+        if output_path.exists() {
+            let _ = fs::remove_file(output_path);
+        }
+        fs::rename(&tmp_path, output_path)?;
+        guard.disarm();
 
-    let output_size = fs::metadata(output_path)?.len();
-    Ok((done_files as usize, output_size, dedup_saved_bytes))
+        let output_size = fs::metadata(output_path)?.len();
+        Ok((
+            vec![output_path.to_path_buf()],
+            done_files as usize,
+            output_size,
+            dedup_saved_bytes,
+        ))
+    }
 }
 
 struct OpenedRzx {
-    file: File,
+    file: ArchiveReader,
     header: RzxHeader,
     cipher: Option<XChaCha20Poly1305>,
     footer: RzxFooterIndex,
 }
 
-fn open_header_and_tail(path: &Path) -> Result<(File, u64, RzxHeader, RzxTail)> {
-    let mut file = open_sequential(path)
+fn open_header_and_tail(path: &Path) -> Result<(ArchiveReader, u64, RzxHeader, RzxTail)> {
+    let (mut file, file_len) = ArchiveReader::open(path)
         .with_context(|| format!("Gagal membuka arsip RZX: {}", path.display()))?;
-    let file_len = file.metadata()?.len();
     if file_len < (RZX_HEADER_SIZE + RZX_TAIL_SIZE) as u64 {
         anyhow::bail!("File arsip RZX terpotong atau terlalu kecil");
     }
@@ -1160,7 +1210,7 @@ pub fn list_rzx(path: &Path, password: Option<&str>) -> Result<Vec<ArchiveEntry>
 }
 
 fn load_solid_block(
-    file: &mut File,
+    file: &mut ArchiveReader,
     version: u16,
     block_idx: u32,
     meta: &RzxBlockMeta,
@@ -1717,8 +1767,16 @@ pub(crate) fn modify_rzx_with_count(
     }
 
     let rec_pct = recovery_percent.unwrap_or(if had_recovery { 5 } else { 0 }) as i32;
-    let (file_count, _output_size, _saved) =
-        create_rzx_from_items(&final_items, archive_path, mode, password, rec_pct, None, None)?;
+    let (_paths, file_count, _output_size, _saved) = create_rzx_from_items(
+        &final_items,
+        archive_path,
+        mode,
+        password,
+        rec_pct,
+        None,
+        None,
+        None,
+    )?;
 
     Ok((modified_count, file_count))
 }
@@ -1838,7 +1896,7 @@ struct RzxrLocation {
     tail_intact: bool,
 }
 
-fn try_read_rzxr_at(file: &mut File, offset: u64, file_len: u64) -> Option<RzxrHeader> {
+fn try_read_rzxr_at(file: &mut ArchiveReader, offset: u64, file_len: u64) -> Option<RzxrHeader> {
     if offset.checked_add(RZX_RECOVERY_HEADER_SIZE as u64)? > file_len {
         return None;
     }
@@ -1852,7 +1910,7 @@ fn try_read_rzxr_at(file: &mut File, offset: u64, file_len: u64) -> Option<RzxrH
     Some(hdr)
 }
 
-fn locate_rzxr(file: &mut File, file_len: u64) -> Result<RzxrLocation> {
+fn locate_rzxr(file: &mut ArchiveReader, file_len: u64) -> Result<RzxrLocation> {
     // 1. Fast path via 48-byte RZXE tail locator
     if file_len >= RZX_TAIL_SIZE as u64 {
         file.seek(SeekFrom::End(-(RZX_TAIL_SIZE as i64)))?;
@@ -1917,7 +1975,7 @@ struct StripeInspection {
 
 fn read_and_inspect_stripe<R: Read>(
     rec_reader: &mut R,
-    data_file: &mut File,
+    data_file: &mut ArchiveReader,
     file_len: u64,
     stripe_offset: u64,
     stripe_idx: u64,
@@ -1982,16 +2040,17 @@ fn read_and_inspect_stripe<R: Read>(
 /// Repair corrupted bytes inside a `.rzx` file in-place (via atomic `.rprtmp` + `sync_all`)
 /// using the embedded Striped Reed-Solomon `RZXR` recovery trailer.
 pub fn repair_rzx(path: &Path) -> Result<RepairStats> {
-    let mut src = open_sequential(path)
+    let split_parts = collect_split_parts(path)?;
+    let (mut src, file_len) = ArchiveReader::open(path)
         .with_context(|| format!("Gagal membuka arsip RZX untuk perbaikan: {}", path.display()))?;
-    let file_len = src.metadata()?.len();
     let loc = locate_rzxr(&mut src, file_len)?;
     let hdr = &loc.header;
 
     // Pass 1: inspect RZXR stripes & count damaged shards
+    let (rec_raw, _) = ArchiveReader::open(path)?;
     let mut rec_reader = BufReader::with_capacity(
         adaptive_buf_size(file_len.saturating_sub(loc.offset)),
-        open_sequential(path)?,
+        rec_raw,
     );
     rec_reader.seek(SeekFrom::Start(loc.offset + RZX_RECOVERY_HEADER_SIZE as u64))?;
 
@@ -2157,16 +2216,36 @@ pub fn repair_rzx(path: &Path) -> Result<RepairStats> {
         .map_err(|e| anyhow!("Gagal flush perbaikan RZX: {}", e.error()))?;
     dst_file.sync_all()?;
 
-    // Close all handles on source file before Windows rename
+    // Close all handles on source file(s) before Windows rename/commit
     drop(dst_file);
     drop(rec_reader);
     drop(data_file);
 
-    if path.exists() {
-        let _ = fs::remove_file(path);
+    if let Some(parts) = split_parts.filter(|p| !p.is_empty()) {
+        let first_path = &parts[0].0;
+        let part_size = parts[0].1.max(1);
+        let first_str = first_path.to_string_lossy();
+        let base_path = if let Some(stripped) = first_str.strip_suffix(".001") {
+            PathBuf::from(stripped)
+        } else {
+            first_path.clone()
+        };
+        let repaired_len = fs::metadata(&tmp_path)?.len();
+        let mut rep_src = open_sequential(&tmp_path)?;
+        let mut out_writer =
+            ArchiveOutputWriter::new(&base_path, Some(part_size), adaptive_buf_size(repaired_len))?;
+        std::io::copy(&mut rep_src, &mut out_writer)?;
+        drop(rep_src);
+        let _ = out_writer.commit()?;
+        let _ = fs::remove_file(&tmp_path);
+        guard.disarm();
+    } else {
+        if path.exists() {
+            let _ = fs::remove_file(path);
+        }
+        fs::rename(&tmp_path, path)?;
+        guard.disarm();
     }
-    fs::rename(&tmp_path, path)?;
-    guard.disarm();
 
     // Count tail repair if only tail locator was corrupted
     let reported_repaired = if repaired_shards == 0 && !exact_tail_ok {

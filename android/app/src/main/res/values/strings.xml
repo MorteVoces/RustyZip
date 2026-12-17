@@ -6,6 +6,7 @@
     <string name="tab_home">Home</string>
     <string name="tab_archives">Archives</string>
     <string name="tab_files">Files</string>
+    <string name="tab_gallery">Gallery</string>
     <string name="tab_computer">Computer</string>
 
     <!-- Home Dashboard -->
@@ -426,4 +427,13 @@
     <string name="pc_incoming_banner_title">Received from Windows</string>
     <string name="pc_incoming_open_folder">Open Folder</string>
     <string name="pc_incoming_file_toast">Received %1$s from Windows</string>
+
+    <!-- In-App Gallery -->
+    <string name="gallery_subtitle">%1$d items • Long-press two items to select range</string>
+    <string name="gallery_selected_count">%1$d selected</string>
+    <string name="gallery_select_all">Select All</string>
+    <string name="gallery_filter_all">All</string>
+    <string name="gallery_all_albums">All Albums</string>
+    <string name="gallery_empty">No photos or videos found</string>
+    <string name="gallery_send_pc">Send PC</string>
 </resources>

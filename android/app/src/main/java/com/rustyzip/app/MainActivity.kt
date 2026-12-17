@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.InstallMobile
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -96,6 +97,7 @@ import com.rustyzip.app.ui.screens.ArchiveViewerScreen
 import com.rustyzip.app.ui.screens.ArchivesTab
 import com.rustyzip.app.ui.screens.ComputerTab
 import com.rustyzip.app.ui.screens.FileManagerTab
+import com.rustyzip.app.ui.screens.GalleryTab
 import com.rustyzip.app.ui.screens.HomeTab
 import com.rustyzip.app.ui.screens.PermissionScreen
 import com.rustyzip.app.ui.screens.SettingsScreen
@@ -365,6 +367,7 @@ class MainActivity : FragmentActivity() {
         var homeScrollTrigger by remember { mutableIntStateOf(0) }
         var archivesScrollTrigger by remember { mutableIntStateOf(0) }
         var filesScrollTrigger by remember { mutableIntStateOf(0) }
+        var galleryScrollTrigger by remember { mutableIntStateOf(0) }
         var computerScrollTrigger by remember { mutableIntStateOf(0) }
         var lastBackPressMs by remember { mutableLongStateOf(0L) }
 
@@ -670,6 +673,14 @@ class MainActivity : FragmentActivity() {
                                 label = { Text(stringResource(R.string.tab_files)) }
                             )
                             NavigationBarItem(
+                                selected = selectedTab == 4,
+                                onClick = {
+                                    if (selectedTab == 4) galleryScrollTrigger++ else selectedTab = 4
+                                },
+                                icon = { Icon(Icons.Default.PhotoLibrary, contentDescription = null) },
+                                label = { Text(stringResource(R.string.tab_gallery)) }
+                            )
+                            NavigationBarItem(
                                 selected = selectedTab == 3,
                                 onClick = {
                                     if (selectedTab == 3) computerScrollTrigger++ else selectedTab = 3
@@ -706,7 +717,7 @@ class MainActivity : FragmentActivity() {
                                             showSettings = true
                                         }
                                     },
-                                    onZipFromGallery = ::launchGalleryChooser,
+                                    onZipFromGallery = { selectedTab = 4 },
                                     onGoToCompressFiles = { selectedTab = 2 },
                                     onGoToAllArchives = { selectedTab = 1 },
                                     onGoToFileManager = { selectedTab = 2 },
@@ -728,7 +739,7 @@ class MainActivity : FragmentActivity() {
                                     scrollToTopTrigger = archivesScrollTrigger,
                                     onRefresh = ::refreshArchives,
                                     onOpenArchive = { openedArchiveFile = it },
-                                    onZipFromGallery = ::launchGalleryChooser,
+                                    onZipFromGallery = { selectedTab = 4 },
                                     onMoveSelected = { pendingMoveFiles = it },
                                     onShareSelected = { files -> shareFilesWithToast(files, expandSplit = true) },
                                     onSendToPc = { files -> sendFilesToActivePc(files) },
@@ -823,6 +834,25 @@ class MainActivity : FragmentActivity() {
                                         pendingDeleteFiles = it
                                     },
                                     onNewFolder = { pendingNewFolderParent = it }
+                                )
+                            }
+                            4 -> {
+                                GalleryTab(
+                                    scrollToTopTrigger = galleryScrollTrigger,
+                                    defaultDestDir = defaultDestDir,
+                                    onCompressSelected = { files, dir ->
+                                        pendingCompressInputs = files to dir
+                                    },
+                                    onSendToPc = { files -> sendFilesToActivePc(files) },
+                                    onOpenRegularFile = { file ->
+                                        ExternalLauncher.openFileExternally(this@MainActivity, file).onFailure {
+                                            Toast.makeText(
+                                                this@MainActivity,
+                                                "Tidak ada aplikasi yang dapat membuka ${file.name}",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
                                 )
                             }
                             else -> {

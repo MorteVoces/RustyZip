@@ -1,13 +1,18 @@
 package com.rustyzip.app.core
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlin.coroutines.coroutineContext
 
 data class ReleaseInfo(
     val tagName: String,
@@ -31,6 +36,7 @@ object AppUpdater {
     private const val LATEST_RELEASE_API = "https://api.github.com/repos/MorteVoces/RustyZip/releases/latest"
     private const val RELEASES_FALLBACK_URL = "https://github.com/MorteVoces/RustyZip/releases"
     private const val DOWNLOAD_BUF_SIZE = 64 * 1024
+    private const val MAX_DOWNLOAD_RETRIES = 8
 
     /**
      * Pure JVM-testable semantic version comparison (e.g., `"v1.2.0"` > `"1.1.0"`).
@@ -122,56 +128,136 @@ object AppUpdater {
         context: Context,
         url: String,
         fileName: String,
+        expectedSizeBytes: Long = 0L,
         onProgress: (Long, Long) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
             val safeName = fileName.ifBlank { "RustyZip-update.apk" }
-            val tempFile = File(updatesDir, "$safeName.tmp")
+            val partFile = File(updatesDir, "$safeName.part")
             val finalFile = File(updatesDir, safeName)
-            if (tempFile.exists()) tempFile.delete()
 
-            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                instanceFollowRedirects = true
-                connectTimeout = 15_000
-                readTimeout = 30_000
-                setRequestProperty("User-Agent", "RustyZip-Updater")
+            // Reuse already completed download if size matches
+            if (finalFile.exists() && expectedSizeBytes > 0L && finalFile.length() == expectedSizeBytes) {
+                onProgress(expectedSizeBytes, expectedSizeBytes)
+                return@runCatching finalFile
             }
-            try {
-                val code = conn.responseCode
-                if (code !in 200..299) {
-                    throw IllegalStateException("HTTP $code")
-                }
-                val totalBytes = conn.contentLengthLong.coerceAtLeast(0L)
-                var downloaded = 0L
-                val buffer = ByteArray(DOWNLOAD_BUF_SIZE)
+            // Discard corrupted/oversized partial file
+            if (partFile.exists() && expectedSizeBytes > 0L && partFile.length() > expectedSizeBytes) {
+                partFile.delete()
+            }
 
-                conn.inputStream.use { input ->
-                    FileOutputStream(tempFile).use { output ->
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read <= 0) break
-                            output.write(buffer, 0, read)
-                            downloaded += read
-                            onProgress(downloaded, totalBytes)
-                        }
-                        output.flush()
+            var lastError: Throwable? = null
+            var lastEmitMs = 0L
+            fun emitProgress(cur: Long, tot: Long, force: Boolean = false) {
+                val now = System.currentTimeMillis()
+                if (force || now - lastEmitMs >= 80L) {
+                    lastEmitMs = now
+                    onProgress(cur, tot)
+                }
+            }
+
+            for (attempt in 0..MAX_DOWNLOAD_RETRIES) {
+                coroutineContext.ensureActive()
+                val existingBytes = if (partFile.exists()) partFile.length() else 0L
+                if (expectedSizeBytes > 0L && existingBytes == expectedSizeBytes) {
+                    break
+                }
+                emitProgress(existingBytes, expectedSizeBytes, force = true)
+
+                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = true
+                    connectTimeout = 15_000
+                    readTimeout = 30_000
+                    setRequestProperty("User-Agent", "RustyZip-Updater")
+                    if (existingBytes > 0L) {
+                        setRequestProperty("Range", "bytes=$existingBytes-")
                     }
                 }
+                try {
+                    val code = conn.responseCode
+                    if (code == 416) {
+                        partFile.delete()
+                        continue
+                    }
+                    if (code !in 200..299) {
+                        if (code in 500..599 || code == 429) {
+                            throw IOException("HTTP $code")
+                        }
+                        if (code == 404) partFile.delete()
+                        throw IllegalStateException("HTTP $code")
+                    }
 
-                if (finalFile.exists()) finalFile.delete()
-                if (!tempFile.renameTo(finalFile)) {
-                    tempFile.copyTo(finalFile, overwrite = true)
-                    tempFile.delete()
+                    val isPartial = code == HttpURLConnection.HTTP_PARTIAL && existingBytes > 0L
+                    val contentLen = conn.contentLengthLong.coerceAtLeast(0L)
+                    val totalFromRange = conn.getHeaderField("Content-Range")
+                        ?.substringAfter('/', "")
+                        ?.trim()
+                        ?.toLongOrNull()
+                        ?.takeIf { it > 0L }
+                    val totalBytes = when {
+                        totalFromRange != null -> totalFromRange
+                        isPartial && contentLen > 0L -> existingBytes + contentLen
+                        contentLen > 0L -> contentLen
+                        expectedSizeBytes > 0L -> expectedSizeBytes
+                        else -> 0L
+                    }
+
+                    var downloaded = if (isPartial) existingBytes else 0L
+                    val buffer = ByteArray(DOWNLOAD_BUF_SIZE)
+                    conn.inputStream.use { input ->
+                        FileOutputStream(partFile, isPartial).use { output ->
+                            while (true) {
+                                coroutineContext.ensureActive()
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                output.write(buffer, 0, read)
+                                downloaded += read
+                                emitProgress(downloaded, totalBytes)
+                            }
+                            output.flush()
+                        }
+                    }
+
+                    if (totalBytes > 0L && downloaded < totalBytes) {
+                        throw IOException("Connection interrupted ($downloaded / $totalBytes bytes)")
+                    }
+                    if (expectedSizeBytes > 0L && downloaded != expectedSizeBytes) {
+                        throw IOException("Incomplete download ($downloaded / $expectedSizeBytes bytes)")
+                    }
+
+                    emitProgress(downloaded, totalBytes.coerceAtLeast(downloaded), force = true)
+                    lastError = null
+                    break
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (ise: IllegalStateException) {
+                    throw ise
+                } catch (e: Throwable) {
+                    lastError = e
+                    if (attempt < MAX_DOWNLOAD_RETRIES) {
+                        val backoffMs = (1000L shl attempt.coerceAtMost(3)).coerceAtMost(8000L)
+                        delay(backoffMs)
+                    }
+                } finally {
+                    conn.disconnect()
                 }
-                finalFile
-            } catch (e: Throwable) {
-                tempFile.delete()
-                throw e
-            } finally {
-                conn.disconnect()
             }
+
+            if (lastError != null) {
+                throw lastError
+            }
+            if (!partFile.exists() || partFile.length() == 0L) {
+                throw IOException("Downloaded APK is empty")
+            }
+
+            if (finalFile.exists()) finalFile.delete()
+            if (!partFile.renameTo(finalFile)) {
+                partFile.copyTo(finalFile, overwrite = true)
+                partFile.delete()
+            }
+            finalFile
         }
     }
 }

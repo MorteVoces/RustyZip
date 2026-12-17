@@ -1,9 +1,11 @@
 use std::path::PathBuf;
+use std::time::Duration;
 
+use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 
 use crate::context_menu;
-use crate::models::{DefaultPathsInfo, DesktopSettings, StartupAction};
+use crate::models::{DefaultPathsInfo, DesktopSettings, ProgressPayload, StartupAction};
 use crate::state::{default_save_dir, AppState};
 
 #[tauri::command]
@@ -114,8 +116,11 @@ pub fn open_external_url_cmd(url: String) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn download_and_run_installer_cmd(
+    app: AppHandle,
     url: String,
     file_name: String,
+    expected_size: Option<u64>,
+    on_progress: Channel<ProgressPayload>,
 ) -> Result<String, String> {
     let trimmed = url.trim().to_string();
     if !trimmed.starts_with("https://github.com/MorteVoces/RustyZip/")
@@ -134,34 +139,179 @@ pub async fn download_and_run_installer_cmd(
         "RustyZip-update-setup.exe".to_string()
     };
 
-    tauri::async_runtime::spawn_blocking(move || {
+    let expected = expected_size.unwrap_or(0);
+    let current_exe = std::env::current_exe().ok();
+
+    let dest_str = tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "windows")]
+        use std::os::windows::process::CommandExt;
+        #[cfg(target_os = "windows")]
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
         let dir = std::env::temp_dir().join("RustyZip-Update");
         std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create temp dir: {e}"))?;
         let dest = dir.join(&final_name);
+        let part_dest = dir.join(format!("{final_name}.part"));
 
-        let status = std::process::Command::new("curl.exe")
-            .args(["-fSL", "--retry", "2", "-o"])
-            .arg(&dest)
-            .arg(&trimmed)
-            .status()
-            .map_err(|e| format!("Failed to run curl.exe: {e}"))?;
+        let already_complete = dest
+            .metadata()
+            .map(|m| m.len() >= 100_000 && (expected == 0 || m.len() == expected))
+            .unwrap_or(false);
 
-        if !status.success() {
-            return Err("Failed to download installer from GitHub Releases".to_string());
-        }
+        if !already_complete {
+            if let Ok(m) = part_dest.metadata() {
+                if expected > 0 && m.len() > expected {
+                    let _ = std::fs::remove_file(&part_dest);
+                }
+            }
 
-        let meta = std::fs::metadata(&dest).map_err(|e| format!("Download missing: {e}"))?;
-        if meta.len() < 100_000 {
+            const MAX_ATTEMPTS: u32 = 6;
+            let mut last_err = String::new();
+            let mut succeeded = false;
+
+            for attempt in 0..MAX_ATTEMPTS {
+                let mut cmd = std::process::Command::new("curl.exe");
+                cmd.args([
+                    "-fSL",
+                    "-C",
+                    "-",
+                    "--retry",
+                    "3",
+                    "--retry-all-errors",
+                    "--retry-delay",
+                    "2",
+                    "--connect-timeout",
+                    "15",
+                    "--speed-limit",
+                    "1024",
+                    "--speed-time",
+                    "20",
+                    "-o",
+                ])
+                .arg(&part_dest)
+                .arg(&trimmed);
+
+                #[cfg(target_os = "windows")]
+                cmd.creation_flags(CREATE_NO_WINDOW);
+
+                let mut child = cmd
+                    .spawn()
+                    .map_err(|e| format!("Failed to run curl.exe: {e}"))?;
+
+                let status = loop {
+                    if let Ok(meta) = part_dest.metadata() {
+                        let _ = on_progress.send(ProgressPayload {
+                            current: meta.len(),
+                            total: expected,
+                            message: if attempt > 0 {
+                                format!("Resuming download (retry {attempt})...")
+                            } else {
+                                "Downloading update...".to_string()
+                            },
+                            phase: "download".to_string(),
+                        });
+                    }
+                    match child.try_wait() {
+                        Ok(Some(st)) => break st,
+                        Ok(None) => std::thread::sleep(Duration::from_millis(150)),
+                        Err(e) => return Err(format!("Failed while downloading update: {e}")),
+                    }
+                };
+
+                let downloaded_len = part_dest.metadata().map(|m| m.len()).unwrap_or(0);
+                if status.success()
+                    && downloaded_len >= 100_000
+                    && (expected == 0 || downloaded_len == expected)
+                {
+                    let _ = on_progress.send(ProgressPayload {
+                        current: downloaded_len,
+                        total: expected.max(downloaded_len),
+                        message: "Installing update...".to_string(),
+                        phase: "install".to_string(),
+                    });
+                    succeeded = true;
+                    break;
+                }
+
+                // Exit 33 = HTTP range error; reset partial file before retrying
+                if status.code() == Some(33) {
+                    let _ = std::fs::remove_file(&part_dest);
+                }
+
+                last_err = format!(
+                    "Download interrupted (exit {:?}). Click again to resume.",
+                    status.code()
+                );
+                if attempt + 1 < MAX_ATTEMPTS {
+                    let wait_secs = (1u64 << attempt.min(3)).min(8);
+                    std::thread::sleep(Duration::from_secs(wait_secs));
+                }
+            }
+
+            if !succeeded {
+                return Err(last_err);
+            }
+
             let _ = std::fs::remove_file(&dest);
-            return Err("Downloaded installer appears incomplete".to_string());
+            std::fs::rename(&part_dest, &dest)
+                .or_else(|_| {
+                    std::fs::copy(&part_dest, &dest)?;
+                    let _ = std::fs::remove_file(&part_dest);
+                    Ok::<(), std::io::Error>(())
+                })
+                .map_err(|e| format!("Failed to finalize installer: {e}"))?;
+        } else {
+            let len = dest.metadata().map(|m| m.len()).unwrap_or(expected);
+            let _ = on_progress.send(ProgressPayload {
+                current: len,
+                total: len,
+                message: "Installing update...".to_string(),
+                phase: "install".to_string(),
+            });
         }
 
-        std::process::Command::new(&dest)
-            .spawn()
-            .map_err(|e| format!("Failed to launch installer: {e}"))?;
+        // Launch NSIS installer silently after a short delay so this process can exit
+        // and release its .exe lock, then relaunch RustyZip automatically.
+        #[cfg(target_os = "windows")]
+        {
+            let dest_s = dest.to_string_lossy().replace('"', "\"\"");
+            let relaunch_part = current_exe
+                .as_ref()
+                .map(|p| {
+                    format!(
+                        " & start \"\" \"{}\"",
+                        p.to_string_lossy().replace('"', "\"\"")
+                    )
+                })
+                .unwrap_or_default();
+            let script = format!(
+                "timeout /t 2 /nobreak >nul & start /wait \"\" \"{dest_s}\" /S{relaunch_part}"
+            );
+            std::process::Command::new("cmd.exe")
+                .args(["/C", &script])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .map_err(|e| format!("Failed to launch silent installer: {e}"))?;
+        }
 
-        Ok(dest.to_string_lossy().into_owned())
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = current_exe;
+            std::process::Command::new(&dest)
+                .spawn()
+                .map_err(|e| format!("Failed to launch installer: {e}"))?;
+        }
+
+        Ok::<String, String>(dest.to_string_lossy().into_owned())
     })
     .await
-    .map_err(|e| format!("Updater task failed: {e}"))?
+    .map_err(|e| format!("Updater task failed: {e}"))??;
+
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(350));
+        handle.exit(0);
+    });
+
+    Ok(dest_str)
 }

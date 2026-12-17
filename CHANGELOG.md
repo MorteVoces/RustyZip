@@ -2,6 +2,16 @@
 
 All notable changes to **RustyZip** are documented in this file.
 
+## [2.1.0] - 2026-12-18
+
+### Added
+- **In-App Media Gallery on Android (5th Bottom Tab):** Added a dedicated **Gallery** tab backed by `MediaStore.Files` with zero 100/200 system picker limit — select hundreds or thousands of photos and videos at once using a 4-column `LruCache` thumbnail grid, **All / Photos / Videos** filters, album/folder chips with counts, **Select All / Deselect All**, and **long-press range selection** (long-press two items to select everything in between). Includes video duration badges, full-screen image preview (`LocalImageGalleryDialog`), and direct **Compress** & **Send PC** actions. Tapping **Zip Gallery** on Home/Archives now opens this gallery directly.
+- **Split Volume Support for `.rzx` (`.rzx.001`, `.rzx.002`, ...) + Split Repair:** Enabled byte-level split volumes for `.rzx` archives in `rust-core` (`create_rzx_with_split`, `ArchiveReader`, `ArchiveOutputWriter`), including full **embedded Reed-Solomon `RZXR` repair across split parts** (`repair_rzx`). Unlocked the **Split Volume** selector for `.rzx` in Windows Desktop **Create Archive**.
+- **Seamless Silent In-App Update on Windows:** After downloading the installer, RustyZip now closes cleanly, runs the NSIS installer silently (`/S`) with no wizard or manual reinstall prompts, and relaunches automatically (with `CREATE_NO_WINDOW` and real-time download percentage/MB progress in **Settings**).
+
+### Improved
+- **Resumable Update Downloads with Auto-Retry (Android & Windows):** Update downloads now write to `*.part` files that are preserved across disconnects, use HTTP `Range` (`206 Partial Content`) with up to 8 automatic retries & backoff on Android (`AppUpdater`), and use `curl.exe -C - --retry-all-errors` with automatic retries & backoff on Windows (`download_and_run_installer_cmd`), plus expected-size verification and instant reuse of already-completed downloads.
+
 ## [2.0.2] - 2026-12-17
 
 ### Fixed

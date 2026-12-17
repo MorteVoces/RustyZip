@@ -2720,33 +2720,37 @@ pub fn compress_pro(
 
     let fmt_lower = format.trim().trim_start_matches('.').to_lowercase();
     if fmt_lower == "rzx" {
-        if split_size_bytes > 0 {
-            anyhow::bail!("Format .rzx tidak mendukung split volume");
-        }
-        let (count, output_size, dedup_saved_bytes) = rzx::create_rzx(
+        let split_opt = (split_size_bytes > 0).then_some(split_size_bytes);
+        let (final_paths, count, output_size, dedup_saved_bytes) = rzx::create_rzx_with_split(
             input_paths,
             output_path,
             mode,
             password,
             recovery_percent,
+            split_opt,
             progress,
             None,
         )?;
+        let primary_path = final_paths
+            .first()
+            .cloned()
+            .unwrap_or_else(|| output_path.to_path_buf());
+        let split_count = final_paths.len();
         let verified = if auto_verify {
             if output_size < SMART_VERIFY_THRESHOLD {
-                let _ = test_archive(output_path, password)?;
+                let _ = test_archive(&primary_path, password)?;
             } else {
-                verify_archive_structure(output_path, password)?;
+                verify_archive_structure(&primary_path, password)?;
             }
             true
         } else {
             false
         };
         return Ok(CompressProOutcome {
-            output_path: output_path.to_path_buf(),
+            output_path: primary_path,
             file_count: count,
             output_size,
-            split_count: 1,
+            split_count,
             recovery_path: None,
             recovery_embedded: Some(recovery_percent != 0),
             dedup_saved_bytes: Some(dedup_saved_bytes),

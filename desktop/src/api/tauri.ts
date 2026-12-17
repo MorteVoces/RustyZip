@@ -588,8 +588,21 @@ export const api = {
 
   openExternalUrl: (url: string) => invoke<void>("open_external_url_cmd", { url }),
 
-  downloadAndRunInstaller: (url: string, fileName: string) =>
-    invoke<string>("download_and_run_installer_cmd", { url, fileName }),
+  downloadAndRunInstaller: (
+    url: string,
+    fileName: string,
+    expectedSize?: number,
+    onProgress?: (p: ProgressPayload) => void
+  ) => {
+    const channel = new Channel<ProgressPayload>();
+    channel.onmessage = (msg) => onProgress?.(msg);
+    return invoke<string>("download_and_run_installer_cmd", {
+      url,
+      fileName,
+      expectedSize: expectedSize ?? 0,
+      onProgress: channel,
+    });
+  },
 };
 
 export interface GitHubUpdateInfo {

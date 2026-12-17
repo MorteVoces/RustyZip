@@ -74,9 +74,6 @@ export const CompressModal: React.FC<CompressModalProps> = ({
 
   const handleFormatChange = (nextFmt: string) => {
     setFormat(nextFmt);
-    if (nextFmt === "rzx") {
-      setSplitBytes(0);
-    }
     // Replace extension in outputPath cleanly
     const dir = getParentDir(outputPath);
     const sep = dir.endsWith("\\") || dir.endsWith("/") ? "" : "\\";
@@ -99,7 +96,7 @@ export const CompressModal: React.FC<CompressModalProps> = ({
       format,
       mode,
       password: password.trim() ? password : null,
-      splitSizeBytes: format === "rzx" ? 0 : splitBytes,
+      splitSizeBytes: splitBytes,
       recoveryPercent,
       autoVerify,
     });
@@ -248,10 +245,9 @@ export const CompressModal: React.FC<CompressModalProps> = ({
                 Split Volume
               </label>
               <select
-                disabled={format === "rzx"}
                 value={splitBytes}
                 onChange={(e) => setSplitBytes(Number(e.target.value))}
-                className="w-full bg-[#151619] border border-[#2A2D36] disabled:opacity-45 rounded-xl px-3 py-2 text-[13px] text-[#F1F3F5] outline-none"
+                className="w-full bg-[#151619] border border-[#2A2D36] rounded-xl px-3 py-2 text-[13px] text-[#F1F3F5] outline-none"
               >
                 {SPLIT_PRESETS.map((s) => (
                   <option key={s.bytes} value={s.bytes}>

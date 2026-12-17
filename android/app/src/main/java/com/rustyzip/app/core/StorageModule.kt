@@ -32,6 +32,17 @@ data class FileItem(
 
 enum class FileCategory { ALL, PHOTOS, VIDEOS, APK, DOCS }
 
+data class GalleryMediaItem(
+    val id: Long,
+    val file: File,
+    val name: String,
+    val size: Long,
+    val lastModified: Long,
+    val isVideo: Boolean,
+    val durationMs: Long,
+    val bucketName: String
+)
+
 data class StorageStats(
     val usedBytes: Long,
     val totalBytes: Long,
@@ -278,6 +289,100 @@ object StorageModule {
 
         sortFileItems(items, sortBy)
     }
+
+    /**
+     * Instant `MediaStore.Files` query returning all photos and videos sorted newest-first,
+     * including album (`bucket_display_name`) and duration — with no 100/200 picker cap.
+     */
+    suspend fun queryGalleryMediaFast(context: Context): List<GalleryMediaItem> =
+        withContext(Dispatchers.IO) {
+            val rootPath = storageRoot.absolutePath
+            runCatching {
+                val idCol = MediaStore.Files.FileColumns._ID
+                @Suppress("DEPRECATION")
+                val dataCol = MediaStore.Files.FileColumns.DATA
+                val sizeCol = MediaStore.Files.FileColumns.SIZE
+                val dateCol = MediaStore.Files.FileColumns.DATE_MODIFIED
+                val mediaTypeCol = MediaStore.Files.FileColumns.MEDIA_TYPE
+                val bucketCol = "bucket_display_name"
+                val durationCol = "duration"
+
+                val projection = arrayOf(
+                    idCol,
+                    dataCol,
+                    sizeCol,
+                    dateCol,
+                    mediaTypeCol,
+                    bucketCol,
+                    durationCol
+                )
+                val selection = "$mediaTypeCol = ? OR $mediaTypeCol = ?"
+                val selectionArgs = arrayOf(
+                    MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),
+                    MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString()
+                )
+
+                val result = mutableListOf<GalleryMediaItem>()
+                val seenPaths = HashSet<String>()
+                context.contentResolver.query(
+                    MediaStore.Files.getContentUri("external"),
+                    projection,
+                    selection,
+                    selectionArgs,
+                    "$dateCol DESC"
+                )?.use { cursor ->
+                    val idIdx = cursor.getColumnIndex(idCol)
+                    val dataIdx = cursor.getColumnIndex(dataCol)
+                    val sizeIdx = cursor.getColumnIndex(sizeCol)
+                    val dateIdx = cursor.getColumnIndex(dateCol)
+                    val typeIdx = cursor.getColumnIndex(mediaTypeCol)
+                    val bucketIdx = cursor.getColumnIndex(bucketCol)
+                    val durationIdx = cursor.getColumnIndex(durationCol)
+                    if (dataIdx < 0) return@use
+
+                    while (cursor.moveToNext()) {
+                        val path = cursor.getString(dataIdx) ?: continue
+                        if (path.isBlank() || !seenPaths.add(path)) continue
+                        if (isSkippedPath(path, rootPath)) continue
+
+                        val file = File(path)
+                        if (!file.exists() || !file.isFile) continue
+
+                        val id = if (idIdx >= 0) cursor.getLong(idIdx) else 0L
+                        val msSize = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L
+                        val msDateSec = if (dateIdx >= 0) cursor.getLong(dateIdx) else 0L
+                        val isVideo = if (typeIdx >= 0) {
+                            cursor.getInt(typeIdx) == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
+                        } else {
+                            false
+                        }
+                        val durationMs = if (durationIdx >= 0 && isVideo) {
+                            cursor.getLong(durationIdx).coerceAtLeast(0L)
+                        } else {
+                            0L
+                        }
+                        val rawBucket = if (bucketIdx >= 0) cursor.getString(bucketIdx) else null
+                        val bucketName = rawBucket?.takeIf { it.isNotBlank() }
+                            ?: file.parentFile?.name
+                            ?: "Other"
+
+                        result.add(
+                            GalleryMediaItem(
+                                id = id,
+                                file = file,
+                                name = file.name,
+                                size = if (msSize > 0L) msSize else file.length(),
+                                lastModified = if (msDateSec > 0L) msDateSec * 1000L else file.lastModified(),
+                                isVideo = isVideo,
+                                durationMs = durationMs,
+                                bucketName = bucketName
+                            )
+                        )
+                    }
+                }
+                result
+            }.getOrDefault(emptyList())
+        }
 
     private fun sortFileItems(items: List<FileItem>, sortBy: SortBy): List<FileItem> {
         val comparator = when (sortBy) {

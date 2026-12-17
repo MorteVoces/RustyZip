@@ -53,6 +53,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [appVersion, setAppVersion] = useState("2.0.0");
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState<{
+    current: number;
+    total: number;
+    message: string;
+  } | null>(null);
   const [updateInfo, setUpdateInfo] = useState<GitHubUpdateInfo | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [showChangelog, setShowChangelog] = useState(false);
@@ -81,9 +86,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       return;
     }
     setDownloadingUpdate(true);
+    setDownloadProgress({
+      current: 0,
+      total: updateInfo.installerSize || 0,
+      message: "Downloading update...",
+    });
     setUpdateError(null);
     try {
-      await api.downloadAndRunInstaller(updateInfo.installerUrl, updateInfo.installerName);
+      await api.downloadAndRunInstaller(
+        updateInfo.installerUrl,
+        updateInfo.installerName,
+        updateInfo.installerSize,
+        (p) => setDownloadProgress({ current: p.current, total: p.total, message: p.message })
+      );
     } catch (e) {
       setUpdateError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -358,7 +373,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   >
                     <Download className="w-3.5 h-3.5" />
                     {downloadingUpdate
-                      ? "Downloading..."
+                      ? downloadProgress && downloadProgress.total > 0
+                        ? `${Math.min(100, Math.round((downloadProgress.current / downloadProgress.total) * 100))}% (${formatBytes(downloadProgress.current)})`
+                        : downloadProgress?.message || "Downloading..."
                       : `Download & Install (${formatBytes(updateInfo.installerSize)})`}
                   </button>
                 )}

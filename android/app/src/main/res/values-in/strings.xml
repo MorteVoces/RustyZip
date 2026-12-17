@@ -6,6 +6,7 @@
     <string name="tab_home">Beranda</string>
     <string name="tab_archives">Arsip</string>
     <string name="tab_files">File</string>
+    <string name="tab_gallery">Galeri</string>
     <string name="tab_computer">Komputer</string>
 
     <!-- Home Dashboard -->
@@ -426,4 +427,13 @@
     <string name="pc_incoming_banner_title">Diterima dari Windows</string>
     <string name="pc_incoming_open_folder">Buka Folder</string>
     <string name="pc_incoming_file_toast">Menerima %1$s dari Windows</string>
+
+    <!-- In-App Gallery -->
+    <string name="gallery_subtitle">%1$d item • Tekan lama 2 item untuk pilih rentang</string>
+    <string name="gallery_selected_count">%1$d dipilih</string>
+    <string name="gallery_select_all">Pilih Semua</string>
+    <string name="gallery_filter_all">Semua</string>
+    <string name="gallery_all_albums">Semua Album</string>
+    <string name="gallery_empty">Tidak ada foto atau video</string>
+    <string name="gallery_send_pc">Kirim PC</string>
 </resources>

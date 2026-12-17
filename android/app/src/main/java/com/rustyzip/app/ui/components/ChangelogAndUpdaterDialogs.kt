@@ -355,6 +355,7 @@ fun UpdateAvailableDialog(
                                 context = context,
                                 url = downloadUrl,
                                 fileName = fileName,
+                                expectedSizeBytes = release.apkSizeBytes,
                                 onProgress = { cur, tot ->
                                     downloadedBytes = cur
                                     if (tot > 0L) totalBytes = tot
