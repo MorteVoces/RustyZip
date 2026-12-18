@@ -1,3 +1,4 @@
+pub mod addons_commands;
 pub mod archive_commands;
 pub mod fs_commands;
 pub mod link_commands;

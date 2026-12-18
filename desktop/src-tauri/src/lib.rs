@@ -8,8 +8,8 @@ use std::path::Path;
 use tauri::{Manager, RunEvent};
 
 use crate::commands::{
-    archive_commands, fs_commands, link_commands, mirror_commands, system_commands,
-    toolkit_commands,
+    addons_commands, archive_commands, fs_commands, link_commands, mirror_commands,
+    system_commands, toolkit_commands,
 };
 use crate::models::StartupAction;
 use crate::state::AppState;
@@ -136,6 +136,10 @@ pub fn run() {
             link_commands::peek_remote_archive_cmd,
             link_commands::pull_remote_entry_cmd,
             link_commands::forget_trusted_peer_cmd,
+            addons_commands::list_addons_cmd,
+            addons_commands::install_addon_cmd,
+            addons_commands::launch_addon_cmd,
+            addons_commands::uninstall_addon_cmd,
             system_commands::get_context_menu_status_cmd,
             system_commands::set_context_menu_enabled_cmd,
             system_commands::get_startup_action_cmd,

@@ -2,6 +2,22 @@
 
 All notable changes to **RustyZip** are documented in this file.
 
+## [2.4.0] - 2026-12-18
+
+### Added
+- **Unified Add-on Manager on Windows Desktop (`Settings → Add-ons` & `Phone Link`):** Download, install, launch, and uninstall optional open-source add-ons on demand from official GitHub Releases (resumable `curl.exe -C -` with `*.part` & live `%` progress, keeping the main installer tiny):
+  - **`scrcpy` (PC → Android):** Reuses `v2.3.0`'s existing `app_data_dir()/scrcpy` installation with zero duplication, now upgraded with resumable downloads and 1-click uninstall.
+  - **`Deskflow` (PC ↔ Laptop KVM):** Glide mouse, keyboard, and clipboard seamlessly across Windows/Mac/Linux machines.
+  - **`Sunshine` (PC → Phone Gaming Host):** Self-hosted 60–120 FPS GPU streaming host for Moonlight, with 1-click Web UI launch.
+  - **`RustDesk` (PC ↔ Phone / PC):** Open-source portable/installable remote desktop for work and outside-home access.
+- **Built-in Android → Windows `Control PC` (Trackpad, Keyboard & Smart Live Screen):** Added a dedicated **Control PC** button in the Android **Computer** tab with zero extra software required:
+  - **Encrypted Remote Input (`rust-core/src/link.rs`):** Low-latency `RemoteInput` RPC over a cached `XChaCha20-Poly1305` TCP session, injected natively on Windows via Win32 `SendInput` (`user32.dll`, zero extra crates).
+  - **Full-Screen Trackpad & Keyboard (`RemotePcScreen`):** 1-finger move/tap (left click), 2-finger tap (right click), 2-finger scroll, dedicated Left/Right buttons, adjustable speed slider, haptic feedback, inline Unicode text bar, media controls, and Windows shortcut strip (`Esc`, `Win`, `Alt+Tab`, `Copy`, `Paste`, `Undo`, arrows).
+  - **Smart `Live Screen` Toggle:** Automatically detects **Moonlight** (`com.limelight`) or **RustDesk** (`com.carriez.flutter_hbb`) installed on Android and launches it in 1 tap (or opens a guided download sheet when neither is installed).
+
+### Improved
+- **Resumable `scrcpy` Downloads & Cache Cleanup:** `download_scrcpy_cmd` now shares the resumable downloader helper (`RustyZip-Addons/*.part`), and **Settings → Clear Cache** now cleans leftover add-on `.part` files as well.
+
 ## [2.3.0] - 2026-12-18
 
 ### Added

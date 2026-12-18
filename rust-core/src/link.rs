@@ -191,6 +191,20 @@ enum RpcRequest {
         #[serde(default)]
         offset: u64,
     },
+    /// Low-latency encrypted remote mouse/keyboard/media input (fire-and-forget).
+    RemoteInput {
+        kind: String,
+        #[serde(default)]
+        dx: i32,
+        #[serde(default)]
+        dy: i32,
+        #[serde(default)]
+        button: Option<String>,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        key: Option<String>,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1145,6 +1159,24 @@ fn process_rpc_request(
             password.as_deref(),
             offset,
         ),
+        RpcRequest::RemoteInput {
+            kind,
+            dx,
+            dy,
+            button,
+            text,
+            key,
+        } => {
+            let _ = inject_remote_input(
+                &kind,
+                dx,
+                dy,
+                button.as_deref(),
+                text.as_deref(),
+                key.as_deref(),
+            );
+            true
+        }
     }
 }
 
@@ -2545,6 +2577,304 @@ pub fn global_server_status() -> LinkStatusSnapshot {
             },
             trusted_peers: Vec::new(),
             transfers: Vec::new(),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn inject_remote_input(
+    kind: &str,
+    dx: i32,
+    dy: i32,
+    button: Option<&str>,
+    text: Option<&str>,
+    key: Option<&str>,
+) -> Result<()> {
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct MouseInput {
+        dx: i32,
+        dy: i32,
+        mouse_data: u32,
+        dw_flags: u32,
+        time: u32,
+        dw_extra_info: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct KeybdInput {
+        w_vk: u16,
+        w_scan: u16,
+        dw_flags: u32,
+        time: u32,
+        dw_extra_info: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct HardwareInput {
+        u_msg: u32,
+        w_param_l: u16,
+        w_param_h: u16,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    union InputUnion {
+        mi: MouseInput,
+        ki: KeybdInput,
+        hi: HardwareInput,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Input {
+        r#type: u32,
+        u: InputUnion,
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn SendInput(c_inputs: u32, p_inputs: *const Input, cb_size: i32) -> u32;
+    }
+
+    const INPUT_MOUSE: u32 = 0;
+    const INPUT_KEYBOARD: u32 = 1;
+    const MOUSEEVENTF_MOVE: u32 = 0x0001;
+    const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
+    const MOUSEEVENTF_LEFTUP: u32 = 0x0004;
+    const MOUSEEVENTF_RIGHTDOWN: u32 = 0x0008;
+    const MOUSEEVENTF_RIGHTUP: u32 = 0x0010;
+    const MOUSEEVENTF_MIDDLEDOWN: u32 = 0x0020;
+    const MOUSEEVENTF_MIDDLEUP: u32 = 0x0040;
+    const MOUSEEVENTF_WHEEL: u32 = 0x0800;
+    const MOUSEEVENTF_HWHEEL: u32 = 0x1000;
+    const KEYEVENTF_KEYUP: u32 = 0x0002;
+    const KEYEVENTF_UNICODE: u32 = 0x0004;
+
+    let send = |inputs: &[Input]| {
+        if inputs.is_empty() {
+            return;
+        }
+        unsafe {
+            SendInput(
+                inputs.len() as u32,
+                inputs.as_ptr(),
+                std::mem::size_of::<Input>() as i32,
+            );
+        }
+    };
+
+    let mk_mouse = |flags: u32, mx: i32, my: i32, data: u32| Input {
+        r#type: INPUT_MOUSE,
+        u: InputUnion {
+            mi: MouseInput {
+                dx: mx,
+                dy: my,
+                mouse_data: data,
+                dw_flags: flags,
+                time: 0,
+                dw_extra_info: 0,
+            },
+        },
+    };
+
+    let mk_vk = |vk: u16, up: bool| Input {
+        r#type: INPUT_KEYBOARD,
+        u: InputUnion {
+            ki: KeybdInput {
+                w_vk: vk,
+                w_scan: 0,
+                dw_flags: if up { KEYEVENTF_KEYUP } else { 0 },
+                time: 0,
+                dw_extra_info: 0,
+            },
+        },
+    };
+
+    match kind {
+        "move" => {
+            if dx != 0 || dy != 0 {
+                send(&[mk_mouse(MOUSEEVENTF_MOVE, dx, dy, 0)]);
+            }
+        }
+        "click" => {
+            let (down, up) = match button.unwrap_or("left") {
+                "right" => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+                "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+                _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+            };
+            send(&[mk_mouse(down, 0, 0, 0), mk_mouse(up, 0, 0, 0)]);
+        }
+        "down" => {
+            let flag = match button.unwrap_or("left") {
+                "right" => MOUSEEVENTF_RIGHTDOWN,
+                "middle" => MOUSEEVENTF_MIDDLEDOWN,
+                _ => MOUSEEVENTF_LEFTDOWN,
+            };
+            send(&[mk_mouse(flag, 0, 0, 0)]);
+        }
+        "up" => {
+            let flag = match button.unwrap_or("left") {
+                "right" => MOUSEEVENTF_RIGHTUP,
+                "middle" => MOUSEEVENTF_MIDDLEUP,
+                _ => MOUSEEVENTF_LEFTUP,
+            };
+            send(&[mk_mouse(flag, 0, 0, 0)]);
+        }
+        "scroll" => {
+            let mut list = Vec::with_capacity(2);
+            if dy != 0 {
+                list.push(mk_mouse(MOUSEEVENTF_WHEEL, 0, 0, dy as u32));
+            }
+            if dx != 0 {
+                list.push(mk_mouse(MOUSEEVENTF_HWHEEL, 0, 0, dx as u32));
+            }
+            send(&list);
+        }
+        "text" => {
+            if let Some(s) = text {
+                let mut list = Vec::with_capacity(s.len() * 2);
+                for code_unit in s.encode_utf16() {
+                    if code_unit == '\n' as u16 {
+                        list.push(mk_vk(0x0D, false));
+                        list.push(mk_vk(0x0D, true));
+                    } else if code_unit != '\r' as u16 {
+                        list.push(Input {
+                            r#type: INPUT_KEYBOARD,
+                            u: InputUnion {
+                                ki: KeybdInput {
+                                    w_vk: 0,
+                                    w_scan: code_unit,
+                                    dw_flags: KEYEVENTF_UNICODE,
+                                    time: 0,
+                                    dw_extra_info: 0,
+                                },
+                            },
+                        });
+                        list.push(Input {
+                            r#type: INPUT_KEYBOARD,
+                            u: InputUnion {
+                                ki: KeybdInput {
+                                    w_vk: 0,
+                                    w_scan: code_unit,
+                                    dw_flags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                                    time: 0,
+                                    dw_extra_info: 0,
+                                },
+                            },
+                        });
+                    }
+                }
+                send(&list);
+            }
+        }
+        "key" => {
+            let k = key.unwrap_or("").to_ascii_lowercase();
+            let tap = |vk: u16| send(&[mk_vk(vk, false), mk_vk(vk, true)]);
+            let chord = |m: u16, vk: u16| {
+                send(&[mk_vk(m, false), mk_vk(vk, false), mk_vk(vk, true), mk_vk(m, true)])
+            };
+            match k.as_str() {
+                "enter" => tap(0x0D),
+                "backspace" => tap(0x08),
+                "tab" => tap(0x09),
+                "escape" | "esc" => tap(0x1B),
+                "space" => tap(0x20),
+                "win" => tap(0x5B),
+                "left" => tap(0x25),
+                "up" => tap(0x26),
+                "right" => tap(0x27),
+                "down" => tap(0x28),
+                "delete" => tap(0x2E),
+                "play_pause" => tap(0xB3),
+                "next" => tap(0xB0),
+                "prev" => tap(0xB1),
+                "vol_mute" => tap(0xAD),
+                "vol_down" => tap(0xAE),
+                "vol_up" => tap(0xAF),
+                "alt_tab" => chord(0x12, 0x09),
+                "copy" => chord(0x11, 0x43),
+                "paste" => chord(0x11, 0x56),
+                "select_all" => chord(0x11, 0x41),
+                "undo" => chord(0x11, 0x5A),
+                "close_tab" => chord(0x11, 0x57),
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn inject_remote_input(
+    _kind: &str,
+    _dx: i32,
+    _dy: i32,
+    _button: Option<&str>,
+    _text: Option<&str>,
+    _key: Option<&str>,
+) -> Result<()> {
+    Ok(())
+}
+
+static REMOTE_INPUT_SESSION: OnceLock<Mutex<Option<(String, EncryptedChannel)>>> = OnceLock::new();
+
+/// Sends a low-latency encrypted `RemoteInput` event over a cached TCP session (no round-trip wait).
+pub fn send_remote_input(
+    addr: &str,
+    secret_hex: &str,
+    kind: &str,
+    dx: i32,
+    dy: i32,
+    button: Option<&str>,
+    text: Option<&str>,
+    key: Option<&str>,
+) -> Result<()> {
+    let secret_bytes = decode_hex(secret_hex)?;
+    let slot = REMOTE_INPUT_SESSION.get_or_init(|| Mutex::new(None));
+    let mut guard = slot.lock().unwrap();
+
+    let needs_connect = match guard.as_ref() {
+        Some((saved_addr, _)) => saved_addr != addr,
+        None => true,
+    };
+    if needs_connect {
+        let ch = EncryptedChannel::connect(addr, &secret_bytes)?;
+        *guard = Some((addr.to_string(), ch));
+    }
+
+    let req = RpcRequest::RemoteInput {
+        kind: kind.to_string(),
+        dx,
+        dy,
+        button: button.filter(|s| !s.is_empty()).map(|s| s.to_string()),
+        text: text.filter(|s| !s.is_empty()).map(|s| s.to_string()),
+        key: key.filter(|s| !s.is_empty()).map(|s| s.to_string()),
+    };
+
+    if let Some((_, ref mut ch)) = *guard {
+        if ch.write_json(&req).is_ok() && ch.flush().is_ok() {
+            return Ok(());
+        }
+    }
+
+    // Reconnect once if the cached TCP channel was closed
+    *guard = None;
+    let mut ch = EncryptedChannel::connect(addr, &secret_bytes)?;
+    ch.write_json(&req)?;
+    ch.flush()?;
+    *guard = Some((addr.to_string(), ch));
+    Ok(())
+}
+
+/// Closes the cached remote input session (called when leaving the Android Control PC screen).
+pub fn close_remote_input_session() {
+    if let Some(slot) = REMOTE_INPUT_SESSION.get() {
+        if let Ok(mut guard) = slot.lock() {
+            *guard = None;
         }
     }
 }

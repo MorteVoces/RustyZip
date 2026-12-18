@@ -1,0 +1,650 @@
+package com.rustyzip.app.ui.screens
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Gamepad
+import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.Monitor
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.rustyzip.app.R
+import com.rustyzip.app.core.NativeEngine
+import com.rustyzip.app.core.PairedPc
+import com.rustyzip.app.core.PcLinkManager
+import com.rustyzip.app.core.PcLinkSettings
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+
+private const val PKG_MOONLIGHT = "com.limelight"
+private const val PKG_RUSTDESK = "com.carriez.flutter_hbb"
+private const val URL_MOONLIGHT_RELEASES = "https://github.com/moonlight-stream/moonlight-android/releases/latest"
+private const val URL_RUSTDESK_RELEASES = "https://github.com/rustdesk/rustdesk/releases/latest"
+
+@OptIn(ExperimentalCoroutinesApi::class)
+private val RemoteInputDispatcher = Dispatchers.IO.limitedParallelism(1)
+
+private fun isPackageInstalled(context: Context, pkg: String): Boolean =
+    runCatching { context.packageManager.getLaunchIntentForPackage(pkg) != null }.getOrDefault(false)
+
+private fun launchPackage(context: Context, pkg: String): Boolean =
+    runCatching {
+        val intent = context.packageManager.getLaunchIntentForPackage(pkg) ?: return false
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+        true
+    }.getOrDefault(false)
+
+private fun openUrl(context: Context, url: String) {
+    runCatching {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RemotePcScreen(
+    pc: PairedPc,
+    settings: PcLinkSettings,
+    onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+
+    val targetAddr = remember(pc, settings) {
+        PcLinkManager.resolveTargetAddress(pc, settings).first
+    }
+
+    var sensitivity by remember { mutableFloatStateOf(1.6f) }
+    var showSensitivity by remember { mutableStateOf(false) }
+    var showKeyboardBar by remember { mutableStateOf(false) }
+    var textDraft by remember { mutableStateOf("") }
+    var showLiveScreenSheet by remember { mutableStateOf(false) }
+
+    fun emitInput(
+        kind: String,
+        dx: Int = 0,
+        dy: Int = 0,
+        button: String = "",
+        text: String = "",
+        key: String = ""
+    ) {
+        scope.launch(RemoteInputDispatcher) {
+            NativeEngine.linkSendRemoteInput(targetAddr, pc.secretHex, kind, dx, dy, button, text, key)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            scope.launch(RemoteInputDispatcher) {
+                NativeEngine.linkCloseRemoteInput()
+            }
+        }
+    }
+
+    BackHandler(onBack = onClose)
+
+    val shortcuts = remember {
+        listOf(
+            "Esc" to "esc",
+            "Win" to "win",
+            "Alt+Tab" to "alt_tab",
+            "Tab" to "tab",
+            "⌫" to "backspace",
+            "↵" to "enter",
+            "Copy" to "copy",
+            "Paste" to "paste",
+            "Undo" to "undo",
+            "←" to "left",
+            "↑" to "up",
+            "↓" to "down",
+            "→" to "right"
+        )
+    }
+
+    Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding(),
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = onClose) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
+                    }
+                },
+                title = {
+                    Column {
+                        Text(
+                            text = pc.deviceName,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = stringResource(R.string.remote_pc_subtitle),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                actions = {
+                    FilledTonalButton(
+                        onClick = {
+                            val hasMoonlight = isPackageInstalled(context, PKG_MOONLIGHT)
+                            val hasRustDesk = isPackageInstalled(context, PKG_RUSTDESK)
+                            if (hasMoonlight && !hasRustDesk) {
+                                launchPackage(context, PKG_MOONLIGHT)
+                            } else if (hasRustDesk && !hasMoonlight) {
+                                launchPackage(context, PKG_RUSTDESK)
+                            } else {
+                                showLiveScreenSheet = true
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Default.Cast, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.remote_pc_live_screen), style = MaterialTheme.typography.labelMedium)
+                    }
+                    IconButton(onClick = { showSensitivity = !showSensitivity }) {
+                        Icon(Icons.Default.Tune, contentDescription = null)
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .navigationBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (showSensitivity) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    tonalElevation = 2.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.remote_pc_speed),
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                        Slider(
+                            value = sensitivity,
+                            onValueChange = { sensitivity = it },
+                            valueRange = 0.6f..3.5f,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = String.format("%.1fx", sensitivity),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
+            // Media & Keyboard quick row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    tonalElevation = 2.dp,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        IconButton(onClick = { emitInput("key", key = "prev") }) {
+                            Icon(Icons.Default.SkipPrevious, contentDescription = null)
+                        }
+                        IconButton(onClick = { emitInput("key", key = "play_pause") }) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null)
+                        }
+                        IconButton(onClick = { emitInput("key", key = "next") }) {
+                            Icon(Icons.Default.SkipNext, contentDescription = null)
+                        }
+                        IconButton(onClick = { emitInput("key", key = "vol_down") }) {
+                            Icon(Icons.AutoMirrored.Filled.VolumeDown, contentDescription = null)
+                        }
+                        IconButton(onClick = { emitInput("key", key = "vol_up") }) {
+                            Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null)
+                        }
+                    }
+                }
+                FilledTonalButton(
+                    onClick = { showKeyboardBar = !showKeyboardBar },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.height(48.dp)
+                ) {
+                    Icon(Icons.Default.Keyboard, contentDescription = null)
+                }
+            }
+
+            // Shortcut strip
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                items(shortcuts, key = { it.second }) { (label, keyName) ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        tonalElevation = 2.dp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                emitInput("key", key = keyName)
+                            }
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+
+            // Inline Keyboard Input Bar
+            if (showKeyboardBar) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = textDraft,
+                        onValueChange = { textDraft = it },
+                        placeholder = { Text(stringResource(R.string.remote_pc_type_hint)) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(
+                            onSend = {
+                                if (textDraft.isNotEmpty()) {
+                                    emitInput("text", text = textDraft)
+                                    textDraft = ""
+                                } else {
+                                    emitInput("key", key = "enter")
+                                }
+                            }
+                        )
+                    )
+                    Button(
+                        onClick = {
+                            if (textDraft.isNotEmpty()) {
+                                emitInput("text", text = textDraft)
+                                textDraft = ""
+                            } else {
+                                emitInput("key", key = "enter")
+                            }
+                        },
+                        modifier = Modifier.height(54.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null)
+                    }
+                }
+            }
+
+            // Main Trackpad Surface (1-finger move/tap, 2-finger tap=right click, 2-finger drag=scroll)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .border(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                        shape = RoundedCornerShape(22.dp)
+                    )
+                    .pointerInput(sensitivity, targetAddr) {
+                        awaitEachGesture {
+                            val first = awaitFirstDown(requireUnconsumed = false)
+                            val downTime = System.currentTimeMillis()
+                            var maxPointers = 1
+                            var totalDist = 0f
+                            var scrollAccumY = 0f
+                            var scrollAccumX = 0f
+                            var moveAccumX = 0f
+                            var moveAccumY = 0f
+                            var lastCentroid: Offset? = null
+
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val pressed = event.changes.filter { it.pressed }
+                                if (pressed.size > maxPointers) maxPointers = pressed.size
+
+                                if (pressed.isEmpty()) {
+                                    val elapsed = System.currentTimeMillis() - downTime
+                                    if (elapsed < 260L && totalDist < 18f) {
+                                        if (maxPointers >= 2) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            emitInput("click", button = "right")
+                                        } else {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            emitInput("click", button = "left")
+                                        }
+                                    }
+                                    break
+                                }
+
+                                if (pressed.size >= 2) {
+                                    var cx = 0f
+                                    var cy = 0f
+                                    for (c in pressed) {
+                                        cx += c.position.x
+                                        cy += c.position.y
+                                        c.consume()
+                                    }
+                                    val centroid = Offset(cx / pressed.size, cy / pressed.size)
+                                    val prev = lastCentroid
+                                    if (prev != null) {
+                                        val d = centroid - prev
+                                        totalDist += hypot(d.x, d.y)
+                                        scrollAccumY += d.y
+                                        scrollAccumX += d.x
+                                        val stepY = (scrollAccumY / 10f).toInt()
+                                        val stepX = (scrollAccumX / 10f).toInt()
+                                        if (stepY != 0 || stepX != 0) {
+                                            scrollAccumY -= stepY * 10f
+                                            scrollAccumX -= stepX * 10f
+                                            // Windows wheel delta: 120 per notch
+                                            emitInput("scroll", dx = -stepX * 30, dy = stepY * 30)
+                                        }
+                                    }
+                                    lastCentroid = centroid
+                                } else {
+                                    lastCentroid = null
+                                    val c = pressed[0]
+                                    val delta = c.positionChange()
+                                    if (delta != Offset.Zero) {
+                                        c.consume()
+                                        totalDist += hypot(delta.x, delta.y)
+                                        moveAccumX += delta.x * sensitivity
+                                        moveAccumY += delta.y * sensitivity
+                                        val ix = moveAccumX.roundToInt()
+                                        val iy = moveAccumY.roundToInt()
+                                        if (ix != 0 || iy != 0) {
+                                            moveAccumX -= ix
+                                            moveAccumY -= iy
+                                            emitInput("move", dx = ix, dy = iy)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.TouchApp,
+                        contentDescription = null,
+                        modifier = Modifier.size(32.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                    )
+                    Text(
+                        text = stringResource(R.string.remote_pc_pad_hint),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                    )
+                }
+            }
+
+            // Dedicated Left & Right Click Buttons
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                FilledTonalButton(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(54.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        emitInput("click", button = "left")
+                    }
+                ) {
+                    Text(stringResource(R.string.remote_pc_left_click), fontWeight = FontWeight.Medium)
+                }
+                FilledTonalButton(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(54.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        emitInput("click", button = "right")
+                    }
+                ) {
+                    Text(stringResource(R.string.remote_pc_right_click), fontWeight = FontWeight.Medium)
+                }
+            }
+        }
+    }
+
+    if (showLiveScreenSheet) {
+        val hasMoonlight = isPackageInstalled(context, PKG_MOONLIGHT)
+        val hasRustDesk = isPackageInstalled(context, PKG_RUSTDESK)
+        ModalBottomSheet(
+            onDismissRequest = { showLiveScreenSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.remote_pc_live_sheet_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = stringResource(R.string.remote_pc_live_sheet_sub),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                // Moonlight (+ Sunshine on PC)
+                OutlinedCard(shape = RoundedCornerShape(16.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Gamepad,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Moonlight", fontWeight = FontWeight.SemiBold)
+                                if (hasMoonlight) {
+                                    Icon(Icons.Default.CheckCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                            Text(
+                                text = stringResource(R.string.remote_pc_moonlight_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (hasMoonlight) {
+                            Button(onClick = {
+                                showLiveScreenSheet = false
+                                launchPackage(context, PKG_MOONLIGHT)
+                            }) {
+                                Icon(Icons.Default.OpenInNew, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.remote_pc_open))
+                            }
+                        } else {
+                            OutlinedButton(onClick = { openUrl(context, URL_MOONLIGHT_RELEASES) }) {
+                                Icon(Icons.Default.Download, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.remote_pc_download))
+                            }
+                        }
+                    }
+                }
+
+                // RustDesk
+                OutlinedCard(shape = RoundedCornerShape(16.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Monitor,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("RustDesk", fontWeight = FontWeight.SemiBold)
+                                if (hasRustDesk) {
+                                    Icon(Icons.Default.CheckCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                            Text(
+                                text = stringResource(R.string.remote_pc_rustdesk_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (hasRustDesk) {
+                            Button(onClick = {
+                                showLiveScreenSheet = false
+                                launchPackage(context, PKG_RUSTDESK)
+                            }) {
+                                Icon(Icons.Default.OpenInNew, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.remote_pc_open))
+                            }
+                        } else {
+                            OutlinedButton(onClick = { openUrl(context, URL_RUSTDESK_RELEASES) }) {
+                                Icon(Icons.Default.Download, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.remote_pc_download))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

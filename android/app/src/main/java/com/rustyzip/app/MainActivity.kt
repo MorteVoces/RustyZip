@@ -100,6 +100,7 @@ import com.rustyzip.app.ui.screens.FileManagerTab
 import com.rustyzip.app.ui.screens.GalleryTab
 import com.rustyzip.app.ui.screens.HomeTab
 import com.rustyzip.app.ui.screens.PermissionScreen
+import com.rustyzip.app.ui.screens.RemotePcScreen
 import com.rustyzip.app.ui.screens.SettingsScreen
 import com.rustyzip.app.ui.theme.RustyZipTheme
 import com.rustyzip.app.core.ArchiveForegroundService
@@ -424,6 +425,7 @@ class MainActivity : FragmentActivity() {
         var showPasswordVault by remember { mutableStateOf(false) }
         var showDuplicateFinder by remember { mutableStateOf(false) }
         var showAppBackupScreen by remember { mutableStateOf(false) }
+        var remoteControlTarget by remember { mutableStateOf<Pair<PairedPc, PcLinkSettings>?>(null) }
         var pendingInstallPackageFile by remember { mutableStateOf<File?>(null) }
         var apkInstallStatus by remember { mutableStateOf<String?>(null) }
         var cacheSizeBytes by remember { mutableStateOf(0L) }
@@ -647,7 +649,7 @@ class MainActivity : FragmentActivity() {
         // Natural Back Button Hierarchy:
         // Child screens (ArchiveViewerScreen, AppBackupScreen, SettingsScreen, FileManagerTab, ArchivesTab) handle inner states first.
         // Here: Tab 1/2 -> Tab 0 (Home), Tab 0 -> Double-Back within 2s to exit.
-        BackHandler(enabled = openedArchiveFile == null && !showAppBackupScreen && !showSettings) {
+        BackHandler(enabled = openedArchiveFile == null && !showAppBackupScreen && !showSettings && remoteControlTarget == null) {
             if (selectedTab != 0) {
                 selectedTab = 0
             } else {
@@ -895,6 +897,9 @@ class MainActivity : FragmentActivity() {
                                     onSendPathsToPc = { pc, paths, packRzx, cfg ->
                                         startSendPathsToPc(pc, paths, packRzx, cfg)
                                     },
+                                    onOpenRemoteControl = { pc, cfg ->
+                                        remoteControlTarget = pc to cfg
+                                    },
                                     onOpenFolder = { dir ->
                                         currentFileDir = dir
                                         fileCategory = FileCategory.ALL
@@ -970,6 +975,20 @@ class MainActivity : FragmentActivity() {
                     onClose = { showAppBackupScreen = false },
                     onBackupCompleted = { refreshAll() }
                 )
+            }
+
+            AnimatedVisibility(
+                visible = remoteControlTarget != null,
+                enter = fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 12 },
+                exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { it / 12 }
+            ) {
+                remoteControlTarget?.let { (pc, cfg) ->
+                    RemotePcScreen(
+                        pc = pc,
+                        settings = cfg,
+                        onClose = { remoteControlTarget = null }
+                    )
+                }
             }
 
             // Full-screen Archive Viewer overlay with smooth fade + slide transition

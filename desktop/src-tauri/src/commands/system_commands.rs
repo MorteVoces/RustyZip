@@ -388,6 +388,7 @@ fn collect_incomplete_cache_files(save_dir: &str) -> Vec<(PathBuf, u64)> {
     let tmp = std::env::temp_dir();
     scan(tmp.clone(), &|n| n.starts_with("rpr_pack_") && n.ends_with(".rzx"));
     scan(tmp.join("RustyZip-Update"), &|n| n.ends_with(".part"));
+    scan(tmp.join("RustyZip-Addons"), &|n| n.ends_with(".part"));
     out
 }
 

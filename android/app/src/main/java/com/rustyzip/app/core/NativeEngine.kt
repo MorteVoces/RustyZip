@@ -226,6 +226,17 @@ object NativeEngine {
     private external fun nativeLinkDiscover(timeoutMs: Long): String
     private external fun nativeLinkPair(requestJson: String): String
     private external fun nativeLinkPing(addr: String, secretHex: String): String
+    private external fun nativeLinkSendRemoteInput(
+        addr: String,
+        secretHex: String,
+        kind: String,
+        dx: Int,
+        dy: Int,
+        button: String,
+        text: String,
+        key: String
+    ): Boolean
+    private external fun nativeLinkCloseRemoteInput()
     private external fun nativeLinkSendFiles(requestJson: String, listener: ProgressCallback?): String
     private external fun nativeLinkListRemoteArchives(addr: String, secretHex: String): String
     private external fun nativeLinkPeekRemoteArchive(
@@ -1092,5 +1103,22 @@ object NativeEngine {
                 )
             }
         }
+    }
+
+    fun linkSendRemoteInput(
+        addr: String,
+        secretHex: String,
+        kind: String,
+        dx: Int = 0,
+        dy: Int = 0,
+        button: String = "",
+        text: String = "",
+        key: String = ""
+    ): Boolean = runCatching {
+        nativeLinkSendRemoteInput(addr, secretHex, kind, dx, dy, button, text, key)
+    }.getOrDefault(false)
+
+    fun linkCloseRemoteInput() {
+        runCatching { nativeLinkCloseRemoteInput() }
     }
 }

@@ -33,6 +33,7 @@ import {
   RUSTYZIP_DRAG_MIME,
 } from "../../api/tauri";
 import { MirrorPhoneCard } from "../MirrorPhoneCard";
+import { AddonsSection } from "../AddonsSection";
 import type {
   ArchiveEntry,
   DiscoveredDevice,
@@ -549,6 +550,9 @@ export const PhoneLinkView: React.FC<PhoneLinkViewProps> = ({
         }
         onNotify={onNotify}
       />
+
+      {/* Multi-Device & Remote PC Add-ons (Deskflow, Sunshine, RustDesk) */}
+      <AddonsSection compact onNotify={onNotify} />
 
       {/* Middle Row: Easy Toggle Settings & Remote Peek Shared Folders */}
       {config && (

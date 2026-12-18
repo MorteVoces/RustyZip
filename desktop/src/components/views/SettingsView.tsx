@@ -19,6 +19,7 @@ import {
   GITHUB_RELEASES_URL,
   type GitHubUpdateInfo,
 } from "../../api/tauri";
+import { AddonsSection } from "../AddonsSection";
 import type { DesktopSettings, LinkConfig } from "../../types/rustyzip";
 
 interface SettingsViewProps {
@@ -332,6 +333,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Add-ons & Remote Extensions */}
+      <AddonsSection />
 
       {/* Updates & Changelog (GitHub Releases) */}
       <div className="rounded-xl bg-[#1E2026] border border-[#2A2D36] p-4 space-y-3">

@@ -437,4 +437,20 @@
     <string name="gallery_all_albums">Semua Album</string>
     <string name="gallery_empty">Tidak ada foto atau video</string>
     <string name="gallery_send_pc">Kirim PC</string>
+
+    <!-- Remote PC Control -->
+    <string name="pc_quick_control">Kontrol PC (Trackpad &amp; Layar Live)</string>
+    <string name="remote_pc_subtitle">Trackpad &amp; Keyboard • Video Mati</string>
+    <string name="remote_pc_live_screen">Layar Live</string>
+    <string name="remote_pc_speed">Kecepatan</string>
+    <string name="remote_pc_type_hint">Ketik teks untuk dikirim ke PC…</string>
+    <string name="remote_pc_pad_hint">1 jari gerak/ketuk • 2 jari ketuk klik kanan • 2 jari scroll</string>
+    <string name="remote_pc_left_click">Klik Kiri</string>
+    <string name="remote_pc_right_click">Klik Kanan</string>
+    <string name="remote_pc_live_sheet_title">Lihat Layar PC</string>
+    <string name="remote_pc_live_sheet_sub">Pilih add-on open-source untuk streaming layar PC (pasang pasangannya di RustyZip Windows → Settings → Add-ons).</string>
+    <string name="remote_pc_moonlight_desc">60–120 FPS, latency super rendah (pasangan Sunshine di PC). Terbaik untuk gaming &amp; Wi-Fi rumah.</string>
+    <string name="remote_pc_rustdesk_desc">Remote desktop simpel untuk kerja &amp; akses PC dari luar rumah.</string>
+    <string name="remote_pc_open">Buka</string>
+    <string name="remote_pc_download">Unduh</string>
 </resources>

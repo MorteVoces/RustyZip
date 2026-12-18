@@ -613,6 +613,18 @@ export const api = {
   clearIncompleteCache: () =>
     invoke<{ fileCount: number; totalBytes: number }>("clear_incomplete_cache_cmd"),
 
+  listAddons: () => invoke<AddonInfo[]>("list_addons_cmd"),
+
+  installAddon: (id: string, onProgress?: (p: ProgressPayload) => void) => {
+    const channel = new Channel<ProgressPayload>();
+    channel.onmessage = (msg) => onProgress?.(msg);
+    return invoke<AddonInfo>("install_addon_cmd", { id, onProgress: channel });
+  },
+
+  launchAddon: (id: string) => invoke<void>("launch_addon_cmd", { id }),
+
+  uninstallAddon: (id: string) => invoke<AddonInfo>("uninstall_addon_cmd", { id }),
+
   getMirrorStatus: () => invoke<MirrorStatus>("get_mirror_status_cmd"),
 
   downloadScrcpy: () => invoke<MirrorStatus>("download_scrcpy_cmd"),
@@ -661,6 +673,18 @@ export interface MirrorOptions {
   virtualResolution?: string | null;
   startApp?: string | null;
   windowTitle?: string | null;
+}
+
+export interface AddonInfo {
+  id: string;
+  name: string;
+  direction: string;
+  description: string;
+  license: string;
+  repoUrl: string;
+  installed: boolean;
+  executablePath: string | null;
+  installKind: "portable" | "installer";
 }
 
 export interface GitHubUpdateInfo {

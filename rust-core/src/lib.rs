@@ -1252,6 +1252,51 @@ pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeLinkPing(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeLinkSendRemoteInput(
+    mut env: JNIEnv,
+    _class: JClass,
+    addr: JString,
+    secret_hex: JString,
+    kind: JString,
+    dx: jint,
+    dy: jint,
+    button: JString,
+    text: JString,
+    key: JString,
+) -> jboolean {
+    let addr_str = jstring_to_string(&mut env, &addr).unwrap_or_default();
+    let secret_str = jstring_to_string(&mut env, &secret_hex).unwrap_or_default();
+    let kind_str = jstring_to_string(&mut env, &kind).unwrap_or_default();
+    let btn_str = jstring_to_string(&mut env, &button).unwrap_or_default();
+    let text_str = jstring_to_string(&mut env, &text).unwrap_or_default();
+    let key_str = jstring_to_string(&mut env, &key).unwrap_or_default();
+
+    let ok = panic::catch_unwind(AssertUnwindSafe(|| {
+        link::send_remote_input(
+            &addr_str,
+            &secret_str,
+            &kind_str,
+            dx,
+            dy,
+            if btn_str.is_empty() { None } else { Some(btn_str.as_str()) },
+            if text_str.is_empty() { None } else { Some(text_str.as_str()) },
+            if key_str.is_empty() { None } else { Some(key_str.as_str()) },
+        )
+        .is_ok()
+    }))
+    .unwrap_or(false);
+    if ok { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeLinkCloseRemoteInput(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    let _ = panic::catch_unwind(link::close_remote_input_session);
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeLinkSendFiles(
     mut env: JNIEnv,
     _class: JClass,

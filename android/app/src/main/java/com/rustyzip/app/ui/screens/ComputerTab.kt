@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.rounded.Computer
@@ -123,6 +124,7 @@ fun ComputerTab(
     onCancelTransfer: () -> Unit = {},
     onPickFilesToSend: (PairedPc, PcLinkSettings) -> Unit,
     onSendPathsToPc: (PairedPc, List<String>, Boolean, PcLinkSettings) -> Unit,
+    onOpenRemoteControl: (PairedPc, PcLinkSettings) -> Unit = { _, _ -> },
     onOpenFolder: (File) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -519,6 +521,20 @@ fun ComputerTab(
                             enabled = activePc != null && activeTransfer == null,
                             modifier = Modifier.weight(1f),
                             onClick = { showBackupFolderPicker = true }
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    androidx.compose.material3.FilledTonalButton(
+                        enabled = activePc != null,
+                        onClick = { activePc?.let { onOpenRemoteControl(it, settings) } },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Default.TouchApp, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.pc_quick_control),
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 }

@@ -437,4 +437,20 @@
     <string name="gallery_all_albums">All Albums</string>
     <string name="gallery_empty">No photos or videos found</string>
     <string name="gallery_send_pc">Send PC</string>
+
+    <!-- Remote PC Control -->
+    <string name="pc_quick_control">Control PC (Trackpad &amp; Live Screen)</string>
+    <string name="remote_pc_subtitle">Trackpad &amp; Keyboard • Video Off</string>
+    <string name="remote_pc_live_screen">Live Screen</string>
+    <string name="remote_pc_speed">Speed</string>
+    <string name="remote_pc_type_hint">Type text to send to PC…</string>
+    <string name="remote_pc_pad_hint">1-finger move/tap • 2-finger tap right-click • 2-finger scroll</string>
+    <string name="remote_pc_left_click">Left Click</string>
+    <string name="remote_pc_right_click">Right Click</string>
+    <string name="remote_pc_live_sheet_title">View PC Screen</string>
+    <string name="remote_pc_live_sheet_sub">Choose an open-source add-on for smooth live screen streaming (install its companion in Windows RustyZip → Settings → Add-ons).</string>
+    <string name="remote_pc_moonlight_desc">60–120 FPS, ultra-low latency (pairs with Sunshine on PC). Best for gaming &amp; home Wi-Fi.</string>
+    <string name="remote_pc_rustdesk_desc">Simple remote desktop for work &amp; accessing your PC from outside home.</string>
+    <string name="remote_pc_open">Open</string>
+    <string name="remote_pc_download">Download</string>
 </resources>

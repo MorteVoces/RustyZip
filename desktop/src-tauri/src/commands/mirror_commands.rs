@@ -320,26 +320,16 @@ pub async fn download_scrcpy_cmd(
             .as_str()
             .ok_or_else(|| "Missing download URL".to_string())?;
 
-        if !download_url.starts_with("https://github.com/Genymobile/scrcpy/")
-            && !download_url.starts_with("https://objects.githubusercontent.com/")
-        {
-            return Err("Unexpected scrcpy download origin".to_string());
-        }
-
-        let temp_zip = std::env::temp_dir().join("rustyzip-scrcpy-win64.zip");
-        let _ = fs::remove_file(&temp_zip);
-
-        let dl_status = silent_cmd("curl.exe")
-            .args(["-fSL", "--retry", "2", "-o"])
-            .arg(&temp_zip)
-            .arg(download_url)
-            .status()
-            .map_err(|e| format!("Failed to download scrcpy: {e}"))?;
-
-        if !dl_status.success() {
-            let _ = fs::remove_file(&temp_zip);
-            return Err("Failed to download scrcpy archive from GitHub".to_string());
-        }
+        let expected_size = win_asset["size"].as_u64().unwrap_or(0);
+        let dl_dir = std::env::temp_dir().join("RustyZip-Addons");
+        let temp_zip = dl_dir.join("rustyzip-scrcpy-win64.zip");
+        super::addons_commands::download_file_resumable(
+            download_url,
+            &temp_zip,
+            expected_size,
+            &["https://github.com/Genymobile/scrcpy/"],
+            None,
+        )?;
 
         let base = scrcpy_base_dir(&app_clone);
         let _ = fs::remove_dir_all(&base);
