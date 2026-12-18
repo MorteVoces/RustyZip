@@ -2,6 +2,17 @@
 
 All notable changes to **RustyZip** are documented in this file.
 
+## [2.3.0] - 2026-12-18
+
+### Added
+- **Phone Mirror & Remote Control on Windows Desktop (`scrcpy`):** Added a dedicated **Mirror & Remote Control** card in **Phone Link** with 1-click official `Genymobile/scrcpy` (Apache 2.0) auto-download (extracted automatically via RustyZip's `rpr_core` engine to keep the main installer tiny) and zero-flash background execution (`CREATE_NO_WINDOW`).
+- **4 Smart Mirror Modes:**
+  - **Mirror (USB):** 60–120 FPS low-latency mirroring with automatic `adb reverse tcp:47821` USB Direct tunnel activation.
+  - **Auto Wi-Fi (`--tcpip`):** Automatically switches a USB-connected phone to wireless mirroring so you can unplug the cable.
+  - **Virtual Display (`--new-display`):** Opens an independent virtual Android display (e.g. `1920x1080`, optional `--start-app`) while keeping the physical phone screen free.
+  - **KB / Mouse Only (`-MK` / UHID):** Control and type on your Android phone with your PC keyboard and mouse without streaming video.
+- **Mirror Options & Wireless Debugging:** Collapsible **Options** for max resolution (`Native` / `1440p` / `1080p` / `720p`), FPS (`30` / `60` / `120`), audio (`Forward` / `Duplicate A13+` / `Off`), **Turn phone screen off & stay awake (`-Sw`)**, **Always on top**, forced wireless reconnect (`--tcpip=+IP`), Android 11+ cable-free pairing (`adb pair` / `adb connect`), and a 1-click **Enable USB Direct** button.
+
 ## [2.2.0] - 2026-12-18
 
 ### Fixed

@@ -32,6 +32,7 @@ import {
   pickFolder,
   RUSTYZIP_DRAG_MIME,
 } from "../../api/tauri";
+import { MirrorPhoneCard } from "../MirrorPhoneCard";
 import type {
   ArchiveEntry,
   DiscoveredDevice,
@@ -538,6 +539,16 @@ export const PhoneLinkView: React.FC<PhoneLinkViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Mirror & Remote Control (scrcpy + Auto-USB Direct) */}
+      <MirrorPhoneCard
+        defaultPeerIp={
+          trustedPeers[0]?.lastAddr
+            ? trustedPeers[0].lastAddr.split(":")[0]
+            : ""
+        }
+        onNotify={onNotify}
+      />
 
       {/* Middle Row: Easy Toggle Settings & Remote Peek Shared Folders */}
       {config && (

@@ -83,9 +83,16 @@ if not errorlevel 1 (
     exit /b 1
 )
 
+set "DEFAULT_MSG=Release !TAG!"
+if exist "tools\scripts\get-release-summary.ps1" (
+    for /f "usebackq delims=" %%m in (`powershell -NoProfile -ExecutionPolicy Bypass -File "tools\scripts\get-release-summary.ps1" -Tag "!TAG!"`) do set "DEFAULT_MSG=%%m"
+)
+
 if defined HAS_CHANGES (
-    set /p "COMMIT_MSG=Pesan commit [Enter = Release !TAG!]: "
-    if "!COMMIT_MSG!"=="" set "COMMIT_MSG=Release !TAG!"
+    echo Default pesan commit:
+    echo   !DEFAULT_MSG!
+    set /p "COMMIT_MSG=Pesan commit [Enter = pakai default]: "
+    if "!COMMIT_MSG!"=="" set "COMMIT_MSG=!DEFAULT_MSG!"
 ) else (
     echo [INFO] Tidak ada perubahan baru yang belum di-commit.
     echo        Script akan langsung push '!BRANCH!' dan buat tag '!TAG!' di commit terakhir.

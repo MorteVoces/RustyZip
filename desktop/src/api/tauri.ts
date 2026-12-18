@@ -612,7 +612,56 @@ export const api = {
 
   clearIncompleteCache: () =>
     invoke<{ fileCount: number; totalBytes: number }>("clear_incomplete_cache_cmd"),
+
+  getMirrorStatus: () => invoke<MirrorStatus>("get_mirror_status_cmd"),
+
+  downloadScrcpy: () => invoke<MirrorStatus>("download_scrcpy_cmd"),
+
+  startMirror: (options: MirrorOptions) =>
+    invoke<string>("start_mirror_cmd", { options }),
+
+  stopMirror: () => invoke<boolean>("stop_mirror_cmd"),
+
+  adbPairWireless: (addr: string, code: string) =>
+    invoke<string>("adb_pair_wireless_cmd", { addr, code }),
+
+  adbConnectWireless: (addr: string) =>
+    invoke<string>("adb_connect_wireless_cmd", { addr }),
+
+  enableUsbDirectLink: (serial?: string | null) =>
+    invoke<string>("enable_usb_direct_link_cmd", { serial: serial ?? null }),
 };
+
+export interface AdbDevice {
+  serial: string;
+  state: string;
+  model: string;
+  transport: "usb" | "wireless" | string;
+}
+
+export interface MirrorStatus {
+  installed: boolean;
+  scrcpyPath: string | null;
+  adbPath: string | null;
+  version: string | null;
+  running: boolean;
+  devices: AdbDevice[];
+}
+
+export interface MirrorOptions {
+  serial?: string | null;
+  mode: "usb" | "wireless_auto" | "wireless_ip" | "virtual_display" | "hid_only";
+  targetIp?: string | null;
+  maxSize: number;
+  maxFps: number;
+  turnScreenOff: boolean;
+  stayAwake: boolean;
+  audioMode: "forward" | "duplicate" | "off";
+  alwaysOnTop: boolean;
+  virtualResolution?: string | null;
+  startApp?: string | null;
+  windowTitle?: string | null;
+}
 
 export interface GitHubUpdateInfo {
   currentVersion: string;

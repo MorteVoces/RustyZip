@@ -8,7 +8,8 @@ use std::path::Path;
 use tauri::{Manager, RunEvent};
 
 use crate::commands::{
-    archive_commands, fs_commands, link_commands, system_commands, toolkit_commands,
+    archive_commands, fs_commands, link_commands, mirror_commands, system_commands,
+    toolkit_commands,
 };
 use crate::models::StartupAction;
 use crate::state::AppState;
@@ -148,6 +149,13 @@ pub fn run() {
             system_commands::set_prevent_sleep_cmd,
             system_commands::get_incomplete_cache_info_cmd,
             system_commands::clear_incomplete_cache_cmd,
+            mirror_commands::get_mirror_status_cmd,
+            mirror_commands::download_scrcpy_cmd,
+            mirror_commands::start_mirror_cmd,
+            mirror_commands::stop_mirror_cmd,
+            mirror_commands::adb_pair_wireless_cmd,
+            mirror_commands::adb_connect_wireless_cmd,
+            mirror_commands::enable_usb_direct_link_cmd,
         ])
         .build(tauri::generate_context!())
         .expect("error while building RustyZip Desktop");
@@ -156,6 +164,7 @@ pub fn run() {
         if let RunEvent::Exit = event {
             if let Some(state) = app_handle.try_state::<AppState>() {
                 let _ = state.stop_link_server_internal();
+                state.stop_mirror_internal();
             }
         }
     });

@@ -23,6 +23,7 @@ pub struct AppState {
     pub cancel_flag: Arc<AtomicBool>,
     pub startup_action: Mutex<Option<StartupAction>>,
     pub frontend_ready: AtomicBool,
+    pub mirror_child: Mutex<Option<std::process::Child>>,
 }
 
 impl AppState {
@@ -55,6 +56,18 @@ impl AppState {
             cancel_flag: Arc::new(AtomicBool::new(false)),
             startup_action: Mutex::new(startup_action),
             frontend_ready: AtomicBool::new(false),
+            mirror_child: Mutex::new(None),
+        }
+    }
+
+    pub fn stop_mirror_internal(&self) -> bool {
+        let mut guard = self.mirror_child.lock().unwrap();
+        if let Some(mut child) = guard.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+            true
+        } else {
+            false
         }
     }
 
