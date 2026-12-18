@@ -261,7 +261,7 @@ fn build_addon_info(app: &AppHandle, id: &str) -> Option<AddonInfo> {
             direction: "PC → Phone (Gaming)".to_string(),
             description: "Self-hosted 60–120 FPS GPU game/screen streaming host for Moonlight on Android.".to_string(),
             license: "GPL-3.0".to_string(),
-            repo_url: "https://github.com/LizardByte/Sunshine".to_string(),
+            repo_url: "https://github.com/SunshineStream/Sunshine".to_string(),
             installed,
             executable_path,
             install_kind: "installer".to_string(),
@@ -346,16 +346,16 @@ pub async fn install_addon_cmd(
         let dl_dir = std::env::temp_dir().join("RustyZip-Addons");
         fs::create_dir_all(&dl_dir).map_err(|e| format!("Failed to create temp dir: {e}"))?;
 
-        let (repo, allow_prefix, asset_pred): (&str, &str, Box<dyn Fn(&str) -> bool>) =
+        let (repo, allow_prefixes, asset_pred): (&str, &[&str], Box<dyn Fn(&str) -> bool>) =
             match id_clone.as_str() {
                 "scrcpy" => (
                     "Genymobile/scrcpy",
-                    "https://github.com/Genymobile/scrcpy/",
+                    &["https://github.com/Genymobile/scrcpy/"],
                     Box::new(|n| n.starts_with("scrcpy-win64-v") && n.ends_with(".zip")),
                 ),
                 "deskflow" => (
                     "deskflow/deskflow",
-                    "https://github.com/deskflow/deskflow/",
+                    &["https://github.com/deskflow/deskflow/"],
                     Box::new(|n| {
                         n.contains("win")
                             && (n.contains("x86_64") || n.contains("amd64") || n.contains("x64"))
@@ -364,8 +364,13 @@ pub async fn install_addon_cmd(
                     }),
                 ),
                 "sunshine" => (
-                    "LizardByte/Sunshine",
-                    "https://github.com/LizardByte/Sunshine/",
+                    // Repo moved from LizardByte/Sunshine to SunshineStream/Sunshine; keep the
+                    // old prefix too in case GitHub still hands out legacy download URLs.
+                    "SunshineStream/Sunshine",
+                    &[
+                        "https://github.com/SunshineStream/Sunshine/",
+                        "https://github.com/LizardByte/Sunshine/",
+                    ],
                     Box::new(|n| {
                         n.contains("sunshine")
                             && n.contains("windows")
@@ -377,7 +382,7 @@ pub async fn install_addon_cmd(
                 ),
                 "rustdesk" => (
                     "rustdesk/rustdesk",
-                    "https://github.com/rustdesk/rustdesk/",
+                    &["https://github.com/rustdesk/rustdesk/"],
                     Box::new(|n| {
                         n.starts_with("rustdesk-")
                             && n.ends_with("x86_64.exe")
@@ -399,7 +404,7 @@ pub async fn install_addon_cmd(
             &download_url,
             &dest_file,
             expected_size,
-            &[allow_prefix],
+            allow_prefixes,
             Some(&on_progress),
         )?;
 

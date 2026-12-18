@@ -2,6 +2,11 @@
 
 All notable changes to **RustyZip** are documented in this file.
 
+## [2.4.2] - 2026-12-18
+
+### Fixed
+- **Sunshine Add-on `Download URL origin is not in the trusted allowlist`:** Sunshine moved from `LizardByte/Sunshine` to `SunshineStream/Sunshine`, so the GitHub API returned `SunshineStream` download URLs that the `LizardByte`-only allowlist rejected. The add-on now queries `SunshineStream/Sunshine`, trusts both the new and legacy release prefixes, and links the card to the new repo.
+
 ## [2.4.1] - 2026-12-18
 
 ### Fixed
