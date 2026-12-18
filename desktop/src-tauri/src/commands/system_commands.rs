@@ -274,23 +274,29 @@ pub async fn download_and_run_installer_cmd(
 
         // Launch NSIS installer silently after a short delay so this process can exit
         // and release its .exe lock, then relaunch RustyZip automatically.
+        // Write a temporary .cmd script instead of passing inline quoted args to
+        // `cmd.exe /C`, because Rust escapes `"` as `\"` (MSVC rules), which breaks `start ""`.
         #[cfg(target_os = "windows")]
         {
             let dest_s = dest.to_string_lossy().replace('"', "\"\"");
-            let relaunch_part = current_exe
+            let relaunch_line = current_exe
                 .as_ref()
                 .map(|p| {
                     format!(
-                        " & start \"\" \"{}\"",
+                        "\r\nstart \"\" \"{}\"",
                         p.to_string_lossy().replace('"', "\"\"")
                     )
                 })
                 .unwrap_or_default();
-            let script = format!(
-                "timeout /t 2 /nobreak >nul & start /wait \"\" \"{dest_s}\" /S{relaunch_part}"
+            let bat_path = dir.join("run-update.cmd");
+            let bat_contents = format!(
+                "@echo off\r\nping 127.0.0.1 -n 3 >nul\r\nstart /wait \"\" \"{dest_s}\" /S{relaunch_line}\r\n"
             );
+            std::fs::write(&bat_path, bat_contents)
+                .map_err(|e| format!("Failed to write update launcher script: {e}"))?;
             std::process::Command::new("cmd.exe")
-                .args(["/C", &script])
+                .arg("/C")
+                .arg(&bat_path)
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn()
                 .map_err(|e| format!("Failed to launch silent installer: {e}"))?;

@@ -986,6 +986,9 @@ class MainActivity : FragmentActivity() {
                     RemotePcScreen(
                         pc = pc,
                         settings = cfg,
+                        onInstallApk = { apkFile ->
+                            triggerDirectApkInstall(apkFile)
+                        },
                         onClose = { remoteControlTarget = null }
                     )
                 }

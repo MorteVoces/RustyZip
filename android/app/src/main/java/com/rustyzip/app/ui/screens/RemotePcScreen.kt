@@ -3,6 +3,7 @@ package com.rustyzip.app.ui.screens
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.Keyboard
@@ -50,6 +52,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -59,6 +62,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -84,13 +88,19 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rustyzip.app.R
+import com.rustyzip.app.core.AppUpdater
+import com.rustyzip.app.core.CompanionApkAsset
+import com.rustyzip.app.core.Formatters
 import com.rustyzip.app.core.NativeEngine
 import com.rustyzip.app.core.PairedPc
 import com.rustyzip.app.core.PcLinkManager
 import com.rustyzip.app.core.PcLinkSettings
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import java.io.File
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -122,16 +132,82 @@ private fun openUrl(context: Context, url: String) {
     }
 }
 
+private const val REPO_MOONLIGHT = "moonlight-stream/moonlight-android"
+private const val REPO_RUSTDESK = "rustdesk/rustdesk"
+
+private data class CompanionDownloadState(
+    val appId: String,
+    val fetching: Boolean = true,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val error: String? = null
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RemotePcScreen(
     pc: PairedPc,
     settings: PcLinkSettings,
+    onInstallApk: (File) -> Unit = {},
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
+
+    var companionDl by remember { mutableStateOf<CompanionDownloadState?>(null) }
+    var companionDlJob by remember { mutableStateOf<Job?>(null) }
+
+    fun cancelCompanionDownload() {
+        companionDlJob?.cancel()
+        companionDlJob = null
+        companionDl = null
+    }
+
+    fun startCompanionDownload(
+        appId: String,
+        repo: String,
+        picker: (List<CompanionApkAsset>) -> CompanionApkAsset?
+    ) {
+        companionDlJob?.cancel()
+        companionDl = CompanionDownloadState(appId = appId, fetching = true)
+        companionDlJob = scope.launch {
+            try {
+                val asset = AppUpdater.fetchLatestRepoApk(repo, picker).getOrThrow()
+                companionDl = CompanionDownloadState(
+                    appId = appId,
+                    fetching = false,
+                    downloadedBytes = 0L,
+                    totalBytes = asset.sizeBytes
+                )
+                val apkFile = AppUpdater.downloadApkUpdate(
+                    context = context,
+                    url = asset.downloadUrl,
+                    fileName = "${appId}-${asset.fileName}",
+                    expectedSizeBytes = asset.sizeBytes,
+                    onProgress = { cur, tot ->
+                        companionDl = CompanionDownloadState(
+                            appId = appId,
+                            fetching = false,
+                            downloadedBytes = cur,
+                            totalBytes = if (tot > 0L) tot else asset.sizeBytes
+                        )
+                    }
+                ).getOrThrow()
+                companionDl = null
+                companionDlJob = null
+                onInstallApk(apkFile)
+            } catch (_: CancellationException) {
+                companionDl = null
+            } catch (e: Throwable) {
+                companionDl = CompanionDownloadState(
+                    appId = appId,
+                    fetching = false,
+                    error = e.message ?: "Download failed"
+                )
+            }
+        }
+    }
 
     val targetAddr = remember(pc, settings) {
         PcLinkManager.resolveTargetAddress(pc, settings).first
@@ -552,94 +628,192 @@ fun RemotePcScreen(
                 )
 
                 // Moonlight (+ Sunshine on PC)
+                val mlDl = companionDl?.takeIf { it.appId == "moonlight" }
                 OutlinedCard(shape = RoundedCornerShape(16.dp)) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Gamepad,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(28.dp)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Moonlight", fontWeight = FontWeight.SemiBold)
-                                if (hasMoonlight) {
-                                    Icon(Icons.Default.CheckCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Gamepad,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("Moonlight", fontWeight = FontWeight.SemiBold)
+                                    if (hasMoonlight) {
+                                        Icon(Icons.Default.CheckCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                                Text(
+                                    text = stringResource(R.string.remote_pc_moonlight_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (hasMoonlight) {
+                                Button(onClick = {
+                                    showLiveScreenSheet = false
+                                    launchPackage(context, PKG_MOONLIGHT)
+                                }) {
+                                    Icon(Icons.Default.OpenInNew, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(stringResource(R.string.remote_pc_open))
+                                }
+                            } else if (mlDl != null && mlDl.error == null) {
+                                IconButton(onClick = { cancelCompanionDownload() }) {
+                                    Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_cancel))
+                                }
+                            } else {
+                                OutlinedButton(
+                                    enabled = companionDl == null || companionDl?.error != null,
+                                    onClick = {
+                                        startCompanionDownload("moonlight", REPO_MOONLIGHT) { assets ->
+                                            AppUpdater.selectMoonlightApk(assets)
+                                        }
+                                    }
+                                ) {
+                                    Icon(Icons.Default.Download, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(stringResource(R.string.remote_pc_download))
                                 }
                             }
+                        }
+                        if (mlDl != null && mlDl.error == null) {
+                            if (mlDl.fetching || mlDl.totalBytes <= 0L) {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            } else {
+                                LinearProgressIndicator(
+                                    progress = { (mlDl.downloadedBytes.toFloat() / mlDl.totalBytes.toFloat()).coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            val pct = if (mlDl.totalBytes > 0L) ((mlDl.downloadedBytes * 100) / mlDl.totalBytes).toInt() else 0
                             Text(
-                                text = stringResource(R.string.remote_pc_moonlight_desc),
-                                style = MaterialTheme.typography.bodySmall,
+                                text = if (mlDl.fetching) "Fetching latest release..." else "${Formatters.formatSize(mlDl.downloadedBytes)} / ${Formatters.formatSize(mlDl.totalBytes)} ($pct%)",
+                                style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                        }
-                        if (hasMoonlight) {
-                            Button(onClick = {
-                                showLiveScreenSheet = false
-                                launchPackage(context, PKG_MOONLIGHT)
-                            }) {
-                                Icon(Icons.Default.OpenInNew, null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(stringResource(R.string.remote_pc_open))
-                            }
-                        } else {
-                            OutlinedButton(onClick = { openUrl(context, URL_MOONLIGHT_RELEASES) }) {
-                                Icon(Icons.Default.Download, null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(stringResource(R.string.remote_pc_download))
+                        } else if (mlDl?.error != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = mlDl.error,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = { openUrl(context, URL_MOONLIGHT_RELEASES) }) {
+                                    Text("GitHub")
+                                }
                             }
                         }
                     }
                 }
 
                 // RustDesk
+                val rdDl = companionDl?.takeIf { it.appId == "rustdesk" }
                 OutlinedCard(shape = RoundedCornerShape(16.dp)) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Monitor,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(28.dp)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("RustDesk", fontWeight = FontWeight.SemiBold)
-                                if (hasRustDesk) {
-                                    Icon(Icons.Default.CheckCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Monitor,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("RustDesk", fontWeight = FontWeight.SemiBold)
+                                    if (hasRustDesk) {
+                                        Icon(Icons.Default.CheckCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                                Text(
+                                    text = stringResource(R.string.remote_pc_rustdesk_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (hasRustDesk) {
+                                Button(onClick = {
+                                    showLiveScreenSheet = false
+                                    launchPackage(context, PKG_RUSTDESK)
+                                }) {
+                                    Icon(Icons.Default.OpenInNew, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(stringResource(R.string.remote_pc_open))
+                                }
+                            } else if (rdDl != null && rdDl.error == null) {
+                                IconButton(onClick = { cancelCompanionDownload() }) {
+                                    Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_cancel))
+                                }
+                            } else {
+                                OutlinedButton(
+                                    enabled = companionDl == null || companionDl?.error != null,
+                                    onClick = {
+                                        startCompanionDownload("rustdesk", REPO_RUSTDESK) { assets ->
+                                            AppUpdater.selectRustDeskApk(assets, Build.SUPPORTED_ABIS.toList())
+                                        }
+                                    }
+                                ) {
+                                    Icon(Icons.Default.Download, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(stringResource(R.string.remote_pc_download))
                                 }
                             }
+                        }
+                        if (rdDl != null && rdDl.error == null) {
+                            if (rdDl.fetching || rdDl.totalBytes <= 0L) {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            } else {
+                                LinearProgressIndicator(
+                                    progress = { (rdDl.downloadedBytes.toFloat() / rdDl.totalBytes.toFloat()).coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            val pct = if (rdDl.totalBytes > 0L) ((rdDl.downloadedBytes * 100) / rdDl.totalBytes).toInt() else 0
                             Text(
-                                text = stringResource(R.string.remote_pc_rustdesk_desc),
-                                style = MaterialTheme.typography.bodySmall,
+                                text = if (rdDl.fetching) "Fetching latest release..." else "${Formatters.formatSize(rdDl.downloadedBytes)} / ${Formatters.formatSize(rdDl.totalBytes)} ($pct%)",
+                                style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                        }
-                        if (hasRustDesk) {
-                            Button(onClick = {
-                                showLiveScreenSheet = false
-                                launchPackage(context, PKG_RUSTDESK)
-                            }) {
-                                Icon(Icons.Default.OpenInNew, null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(stringResource(R.string.remote_pc_open))
-                            }
-                        } else {
-                            OutlinedButton(onClick = { openUrl(context, URL_RUSTDESK_RELEASES) }) {
-                                Icon(Icons.Default.Download, null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(stringResource(R.string.remote_pc_download))
+                        } else if (rdDl?.error != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = rdDl.error,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = { openUrl(context, URL_RUSTDESK_RELEASES) }) {
+                                    Text("GitHub")
+                                }
                             }
                         }
                     }

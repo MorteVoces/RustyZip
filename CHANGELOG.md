@@ -2,6 +2,15 @@
 
 All notable changes to **RustyZip** are documented in this file.
 
+## [2.4.1] - 2026-12-18
+
+### Fixed
+- **Windows In-App Updater (`Windows cannot find '\\'`):** The silent installer launcher now writes a temporary `run-update.cmd` script (with `ping`-based delay) instead of passing inline quoted arguments to `cmd.exe /C`, avoiding Rust's `\"` escaping that broke `start ""` and caused the update to fail.
+- **Sunshine Add-on Download on Windows:** The add-on matcher now recognizes the new `Sunshine-Windows-AMD64-installer.msi` release asset (and legacy `.exe` installers) while excluding ARM64 and debug-info packages.
+
+### Improved
+- **One-Tap Moonlight & RustDesk Install on Android:** The **Download** buttons in the Remote PC screen now fetch the latest GitHub release APK directly (Moonlight non-root build; RustDesk matched to your CPU ABI with universal fallback), show live progress with Cancel, and open the Android installer automatically instead of sending you to the GitHub website.
+
 ## [2.4.0] - 2026-12-18
 
 ### Added

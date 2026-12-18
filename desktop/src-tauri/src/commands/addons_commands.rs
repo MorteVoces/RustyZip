@@ -367,7 +367,12 @@ pub async fn install_addon_cmd(
                     "LizardByte/Sunshine",
                     "https://github.com/LizardByte/Sunshine/",
                     Box::new(|n| {
-                        n.contains("sunshine-windows-installer") && n.ends_with(".exe")
+                        n.contains("sunshine")
+                            && n.contains("windows")
+                            && n.contains("installer")
+                            && !n.contains("arm")
+                            && !n.contains("debuginfo")
+                            && (n.ends_with(".msi") || n.ends_with(".exe"))
                     }),
                 ),
                 "rustdesk" => (

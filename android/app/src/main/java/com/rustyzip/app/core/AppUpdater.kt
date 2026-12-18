@@ -14,6 +14,12 @@ import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.coroutines.coroutineContext
 
+data class CompanionApkAsset(
+    val fileName: String,
+    val downloadUrl: String,
+    val sizeBytes: Long
+)
+
 data class ReleaseInfo(
     val tagName: String,
     val versionName: String,
@@ -123,6 +129,87 @@ object AppUpdater {
                 }
             }
         }
+
+    /**
+     * Queries GitHub Releases latest endpoint for any third-party companion repo
+     * (e.g. `moonlight-stream/moonlight-android`, `rustdesk/rustdesk`) and picks the best APK.
+     */
+    suspend fun fetchLatestRepoApk(
+        repo: String,
+        preferredAssetPicker: (List<CompanionApkAsset>) -> CompanionApkAsset?
+    ): Result<CompanionApkAsset> = withContext(Dispatchers.IO) {
+        runCatching {
+            val apiUrl = "https://api.github.com/repos/$repo/releases/latest"
+            val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 10_000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "RustyZip-CompanionDownloader")
+            }
+            try {
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    throw IllegalStateException("HTTP $code")
+                }
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val json = JSONObject(body)
+                val assetsArr = json.optJSONArray("assets")
+                val apkAssets = buildList {
+                    if (assetsArr != null) {
+                        for (i in 0 until assetsArr.length()) {
+                            val o = assetsArr.optJSONObject(i) ?: continue
+                            val name = o.optString("name", "").trim()
+                            val url = o.optString("browser_download_url", "").trim()
+                            val size = o.optLong("size", 0L)
+                            if (name.endsWith(".apk", ignoreCase = true) && url.startsWith("https://")) {
+                                add(CompanionApkAsset(name, url, size))
+                            }
+                        }
+                    }
+                }
+                preferredAssetPicker(apkAssets)
+                    ?: throw IllegalStateException("No compatible APK found in $repo latest release")
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    fun selectMoonlightApk(assets: List<CompanionApkAsset>): CompanionApkAsset? {
+        return assets.firstOrNull { it.fileName.equals("app-nonRoot-release.apk", ignoreCase = true) }
+            ?: assets.firstOrNull {
+                val n = it.fileName.lowercase()
+                n.contains("nonroot") || !n.contains("root")
+            }
+            ?: assets.firstOrNull()
+    }
+
+    fun selectRustDeskApk(
+        assets: List<CompanionApkAsset>,
+        supportedAbis: List<String>
+    ): CompanionApkAsset? {
+        val abiTokens = supportedAbis.mapNotNull { abi ->
+            when {
+                abi.contains("arm64", ignoreCase = true) || abi.contains("aarch64", ignoreCase = true) -> "aarch64"
+                abi.contains("armeabi-v7a", ignoreCase = true) || abi.contains("armv7", ignoreCase = true) -> "armv7"
+                abi.contains("x86_64", ignoreCase = true) -> "x86_64"
+                else -> null
+            }
+        }.distinct()
+
+        for (token in abiTokens) {
+            val signed = assets.firstOrNull {
+                val n = it.fileName.lowercase()
+                n.contains(token) && n.contains("signed")
+            }
+            if (signed != null) return signed
+            val any = assets.firstOrNull { it.fileName.lowercase().contains(token) }
+            if (any != null) return any
+        }
+        return assets.firstOrNull { it.fileName.lowercase().contains("universal") }
+            ?: assets.firstOrNull()
+    }
 
     suspend fun downloadApkUpdate(
         context: Context,
