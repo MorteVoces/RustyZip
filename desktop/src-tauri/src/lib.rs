@@ -145,6 +145,9 @@ pub fn run() {
             system_commands::get_changelog_cmd,
             system_commands::open_external_url_cmd,
             system_commands::download_and_run_installer_cmd,
+            system_commands::set_prevent_sleep_cmd,
+            system_commands::get_incomplete_cache_info_cmd,
+            system_commands::clear_incomplete_cache_cmd,
         ])
         .build(tauri::generate_context!())
         .expect("error while building RustyZip Desktop");

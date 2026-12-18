@@ -232,6 +232,21 @@ export function App() {
     };
   }, []);
 
+  // Prevent Windows sleep while a job or active incoming/outgoing transfer is running
+  const shouldPreventSleep =
+    Boolean(activeJob) ||
+    Boolean(
+      linkStatus?.transfers?.some((t) => t.status === "in_progress" || t.status === "resuming")
+    );
+  useEffect(() => {
+    void api.setPreventSleep(shouldPreventSleep).catch(() => {});
+  }, [shouldPreventSleep]);
+  useEffect(() => {
+    return () => {
+      void api.setPreventSleep(false).catch(() => {});
+    };
+  }, []);
+
   // Mirror active job progress to the Windows taskbar button
   const lastTaskbarStateRef = useRef<string>("");
   useEffect(() => {
@@ -286,8 +301,25 @@ export function App() {
             }
           );
           if (ok) {
+            const storageKey = "rustyzip.pendingBatchExtract";
+            let remaining = [...incoming.paths];
+            try {
+              localStorage.setItem(storageKey, JSON.stringify(remaining));
+            } catch {
+              // ignore quota errors
+            }
             for (const archivePath of incoming.paths) {
               await handleExtractHereRef.current(archivePath);
+              remaining = remaining.filter((p) => p !== archivePath);
+              try {
+                if (remaining.length > 0) {
+                  localStorage.setItem(storageKey, JSON.stringify(remaining));
+                } else {
+                  localStorage.removeItem(storageKey);
+                }
+              } catch {
+                // ignore
+              }
             }
           }
         }
@@ -378,6 +410,33 @@ export function App() {
       const startup = await api.getStartupAction();
       if (startup && startup.paths.length > 0) {
         void dispatchIncomingAction(startup, sett, link);
+      } else {
+        // Offer to resume any unfinished batch extract queue from a prior crash/close
+        try {
+          const raw = localStorage.getItem("rustyzip.pendingBatchExtract");
+          if (raw) {
+            const saved = JSON.parse(raw);
+            if (Array.isArray(saved) && saved.length > 0) {
+              const resume = await confirm(
+                `Resume unfinished batch extract (${saved.length} archive(s) remaining)?`,
+                {
+                  title: "Unfinished Batch Extract",
+                  kind: "info",
+                  okLabel: "Resume",
+                  cancelLabel: "Discard",
+                }
+              );
+              localStorage.removeItem("rustyzip.pendingBatchExtract");
+              if (resume) {
+                void dispatchIncomingAction({ action: "extract", paths: saved }, sett, link);
+              }
+            } else {
+              localStorage.removeItem("rustyzip.pendingBatchExtract");
+            }
+          }
+        } catch {
+          // ignore corrupted storage
+        }
       }
     })();
 

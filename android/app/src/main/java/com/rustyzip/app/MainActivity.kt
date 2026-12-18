@@ -102,7 +102,10 @@ import com.rustyzip.app.ui.screens.HomeTab
 import com.rustyzip.app.ui.screens.PermissionScreen
 import com.rustyzip.app.ui.screens.SettingsScreen
 import com.rustyzip.app.ui.theme.RustyZipTheme
+import com.rustyzip.app.core.ArchiveForegroundService
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -515,41 +518,68 @@ class MainActivity : FragmentActivity() {
             stageDirToClean: File? = null
         ) {
             if (paths.isEmpty()) return
+            val appCtx = applicationContext
             pcTransferCancelFlag.set(false)
+            ArchiveForegroundService.activeTransferCancelFlag = pcTransferCancelFlag
             val startMs = System.currentTimeMillis()
+            val firstName = File(paths.first()).name
+            val notifTitle = "Sending to ${pc.deviceName}"
             activePcTransfer = ActivePcTransferState(
                 peerName = pc.deviceName,
-                currentFile = File(paths.first()).name
+                currentFile = firstName
             )
-            scope.launch {
-                val res = PcLinkManager.sendFilesToPc(
-                    context = this@MainActivity,
-                    pc = pc,
-                    inputPaths = paths,
-                    autoPackRzx = autoPackRzx,
-                    settings = settings,
-                    isCancelled = { pcTransferCancelFlag.get() },
-                    onProgress = { cur, tot, name ->
-                        val elapsedSec = ((System.currentTimeMillis() - startMs).coerceAtLeast(200L)) / 1000.0
-                        val speed = if (cur > 0L) (cur / elapsedSec).toLong() else 0L
-                        activePcTransfer = ActivePcTransferState(
-                            peerName = pc.deviceName,
-                            currentBytes = cur,
-                            totalBytes = tot,
-                            currentFile = name,
-                            speedBytesPerSec = speed
-                        )
-                    }
-                )
-                stageDirToClean?.deleteRecursively()
-                activePcTransfer = null
-                pcTransferHistoryVersion++
-                val toastMsg = when {
-                    res.ok -> getString(R.string.pc_transfer_sent_ok, paths.size, pc.deviceName)
-                    res.cancelled -> getString(R.string.pc_transfer_cancelled)
-                    else -> getString(R.string.pc_transfer_failed, res.error ?: "Error")
+            ArchiveForegroundService.startOrUpdate(appCtx, notifTitle, 0L, 1L, firstName)
+
+            val transferScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            transferScope.launch {
+                var lastNotifMs = 0L
+                val res = try {
+                    PcLinkManager.sendFilesToPc(
+                        context = appCtx,
+                        pc = pc,
+                        inputPaths = paths,
+                        autoPackRzx = autoPackRzx,
+                        settings = settings,
+                        isCancelled = { pcTransferCancelFlag.get() },
+                        onProgress = { cur, tot, name ->
+                            val now = System.currentTimeMillis()
+                            val elapsedSec = ((now - startMs).coerceAtLeast(200L)) / 1000.0
+                            val speed = if (cur > 0L) (cur / elapsedSec).toLong() else 0L
+                            if (now - lastNotifMs >= 400L || (tot > 0L && cur >= tot)) {
+                                lastNotifMs = now
+                                ArchiveForegroundService.startOrUpdate(appCtx, notifTitle, cur, tot, name)
+                            }
+                            activePcTransfer = ActivePcTransferState(
+                                peerName = pc.deviceName,
+                                currentBytes = cur,
+                                totalBytes = tot,
+                                currentFile = name,
+                                speedBytesPerSec = speed
+                            )
+                        }
+                    )
+                } finally {
+                    ArchiveForegroundService.activeTransferCancelFlag = null
                 }
-                Toast.makeText(this@MainActivity, toastMsg, Toast.LENGTH_LONG).show()
+
+                if (res.ok || res.cancelled) {
+                    stageDirToClean?.deleteRecursively()
+                }
+                val toastMsg = when {
+                    res.ok -> appCtx.getString(R.string.pc_transfer_sent_ok, paths.size, pc.deviceName)
+                    res.cancelled -> appCtx.getString(R.string.pc_transfer_cancelled)
+                    else -> appCtx.getString(R.string.pc_transfer_failed, res.error ?: "Error")
+                }
+                if (res.ok) {
+                    ArchiveForegroundService.notifyComplete(appCtx, notifTitle, toastMsg)
+                } else {
+                    ArchiveForegroundService.stop(appCtx)
+                }
+                withContext(Dispatchers.Main) {
+                    activePcTransfer = null
+                    pcTransferHistoryVersion++
+                    Toast.makeText(appCtx, toastMsg, Toast.LENGTH_LONG).show()
+                }
             }
         }
 

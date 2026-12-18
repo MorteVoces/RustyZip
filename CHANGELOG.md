@@ -2,6 +2,20 @@
 
 All notable changes to **RustyZip** are documented in this file.
 
+## [2.2.0] - 2026-12-18
+
+### Fixed
+- **Ultra-Fast Android In-App Gallery Scan & Multi-Select:** Removed per-file FUSE `File.exists()`/`isFile()` syscalls from `queryGalleryMediaFast`, switched to direct `MediaStore.Images` + `MediaStore.Video` queries (`SIZE > 0`, `IS_PENDING = 0`), added an in-memory cache so switching tabs is instant, and throttled thumbnail decoding (`limitedParallelism(4)`). Added an always-reachable 1-tap corner checkbox, an explicit **Select** top-bar button, **drag-to-select** (long-press & sweep like Google Photos), long-press range selection, and haptic feedback.
+- **Phone Link `os error 10054` Drops on Android (Xiaomi/HyperOS):** Wrapped outgoing PC transfers in an application-level `CoroutineScope` + `ArchiveForegroundService` (`PARTIAL_WAKE_LOCK` + `WifiLock` + live progress notification with working Cancel) so turning off the screen or switching apps no longer kills the socket mid-transfer.
+
+### Added
+- **Resumable Phone Link Transfers & Remote Pull (`*.rprpart`):** Added backwards-compatible byte-level resume (`allow_resume` / `ReadyAt { resume_offset }`) for `SendFile` and `offset` resume for `PullRemoteEntry`, with up to 6 automatic retries & exponential backoff on disconnect, persistent `*.rprpart` files on network failure, and deterministic `autoPackRzx` staging cache reuse so retries skip re-compression.
+- **Verified `.rzx` Extract Resume & Persistent Batch Queue:** `extract_rzx_all` now keeps already-extracted BLAKE3-verified files on interruption and skips identical existing files (exact size + BLAKE3) when re-run instead of starting over. Windows Desktop also persists multi-archive batch extract queues in `localStorage` and prompts to resume unfinished archives on restart.
+
+### Improved
+- **Faster & More Resilient Phone Link Protocol (`link.rs`):** Moved BLAKE3 pre-hashing before `EncryptedChannel::connect` (preventing idle timeouts on large mobile files), enabled `SO_KEEPALIVE` on both Unix/Android and Windows sockets, increased `STREAM_CHUNK_SIZE` from `64 KB` to `512 KB`, and raised `IO_TIMEOUT` from `30s` to `90s`.
+- **Windows Desktop Transfer Resilience & Cache Controls:** Added automatic Windows sleep prevention (`SetThreadExecutionState`) while archive jobs or Phone Link transfers are active, live **Resuming % / active progress %** badges in **Phone Link**, and an **Incomplete Transfer & Update Cache** **Clear Cache** button in **Settings**.
+
 ## [2.1.0] - 2026-12-18
 
 ### Added

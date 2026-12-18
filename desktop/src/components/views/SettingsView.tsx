@@ -9,6 +9,7 @@ import {
   Palette,
   RefreshCw,
   Sliders,
+  Trash2,
   Wifi,
 } from "lucide-react";
 import {
@@ -62,9 +63,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [showChangelog, setShowChangelog] = useState(false);
   const [changelogText, setChangelogText] = useState<string>("");
+  const [cacheInfo, setCacheInfo] = useState<{ fileCount: number; totalBytes: number }>({
+    fileCount: 0,
+    totalBytes: 0,
+  });
+  const [clearingCache, setClearingCache] = useState(false);
 
   useEffect(() => {
     void api.getAppVersion().then(setAppVersion).catch(() => {});
+    void api.getIncompleteCacheInfo().then(setCacheInfo).catch(() => {});
   }, []);
 
   const handleCheckUpdate = async () => {
@@ -294,6 +301,36 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           </div>
         )}
+
+        <div className="pt-3 border-t border-[#2A2D36] flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-0.5">
+            <div className="text-[13px] font-medium text-[#F1F3F5]">
+              Incomplete Transfer &amp; Update Cache
+            </div>
+            <p className="text-[11px] text-[#8B93A4] tabular-nums">
+              {cacheInfo.fileCount === 0
+                ? "No leftover partial files."
+                : `${cacheInfo.fileCount} partial file(s) · ${formatBytes(cacheInfo.totalBytes)} (kept for resume)`}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={clearingCache || cacheInfo.fileCount === 0}
+            onClick={async () => {
+              setClearingCache(true);
+              try {
+                const updated = await api.clearIncompleteCache();
+                setCacheInfo(updated);
+              } finally {
+                setClearingCache(false);
+              }
+            }}
+            className="px-3 py-1.5 rounded-xl bg-[#151619] hover:bg-[#252831] disabled:opacity-45 border border-[#2A2D36] text-[12px] text-[#E5E7EB] flex items-center gap-1.5 cursor-pointer"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            {clearingCache ? "Clearing..." : "Clear Cache"}
+          </button>
+        </div>
       </div>
 
       {/* Updates & Changelog (GitHub Releases) */}

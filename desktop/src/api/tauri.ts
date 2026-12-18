@@ -603,6 +603,15 @@ export const api = {
       onProgress: channel,
     });
   },
+
+  setPreventSleep: (prevent: boolean) =>
+    invoke<void>("set_prevent_sleep_cmd", { prevent }),
+
+  getIncompleteCacheInfo: () =>
+    invoke<{ fileCount: number; totalBytes: number }>("get_incomplete_cache_info_cmd"),
+
+  clearIncompleteCache: () =>
+    invoke<{ fileCount: number; totalBytes: number }>("clear_incomplete_cache_cmd"),
 };
 
 export interface GitHubUpdateInfo {

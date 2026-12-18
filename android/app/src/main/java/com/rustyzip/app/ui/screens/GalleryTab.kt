@@ -10,11 +10,11 @@ import android.provider.MediaStore
 import android.util.LruCache
 import android.util.Size
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -57,6 +58,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -68,10 +70,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,11 +88,15 @@ import com.rustyzip.app.core.Formatters
 import com.rustyzip.app.core.GalleryMediaItem
 import com.rustyzip.app.core.StorageModule
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
 private enum class GalleryMediaFilter { ALL, PHOTOS, VIDEOS }
+
+@OptIn(ExperimentalCoroutinesApi::class)
+private val GalleryThumbDispatcher = Dispatchers.IO.limitedParallelism(4)
 
 private object GalleryThumbCache {
     private val cache: LruCache<String, Bitmap> by lazy {
@@ -107,7 +117,7 @@ private suspend fun loadGalleryThumbnail(context: Context, item: GalleryMediaIte
     val key = "${item.file.absolutePath}:${item.lastModified}"
     GalleryThumbCache.get(key)?.let { return it }
 
-    return withContext(Dispatchers.IO) {
+    return withContext(GalleryThumbDispatcher) {
         val bmp = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && item.id > 0L) {
                 val baseUri = if (item.isVideo) {
@@ -154,6 +164,17 @@ private fun formatDuration(durationMs: Long): String {
     }
 }
 
+private fun LazyGridState.itemIndexAtOffset(offset: Offset): Int? {
+    val x = offset.x.toInt()
+    val y = offset.y.toInt()
+    return layoutInfo.visibleItemsInfo.firstOrNull { info ->
+        x >= info.offset.x &&
+            x <= info.offset.x + info.size.width &&
+            y >= info.offset.y &&
+            y <= info.offset.y + info.size.height
+    }?.index
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GalleryTab(
@@ -164,24 +185,29 @@ fun GalleryTab(
     onOpenRegularFile: (File) -> Unit
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val gridState = rememberLazyGridState()
 
-    var allItems by remember { mutableStateOf<List<GalleryMediaItem>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(true) }
+    var allItems by remember { mutableStateOf(StorageModule.getCachedGalleryMedia() ?: emptyList()) }
+    var isLoading by remember { mutableStateOf(allItems.isEmpty()) }
     var reloadNonce by remember { mutableIntStateOf(0) }
 
     var mediaFilter by remember { mutableStateOf(GalleryMediaFilter.ALL) }
     var selectedAlbum by remember { mutableStateOf<String?>(null) }
 
+    var isSelectingExplicit by remember { mutableStateOf(false) }
     var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
     var lastSelectedPath by remember { mutableStateOf<String?>(null) }
     var previewImagesState by remember { mutableStateOf<Pair<List<File>, Int>?>(null) }
 
-    val isSelectionMode = selectedPaths.isNotEmpty()
+    val isSelectionMode = isSelectingExplicit || selectedPaths.isNotEmpty()
 
     LaunchedEffect(reloadNonce) {
-        isLoading = true
-        allItems = StorageModule.queryGalleryMediaFast(context)
+        val force = reloadNonce > 0
+        if (allItems.isEmpty() || force) {
+            isLoading = true
+        }
+        allItems = StorageModule.queryGalleryMediaFast(context, forceRefresh = force)
         isLoading = false
     }
 
@@ -207,7 +233,6 @@ fun GalleryTab(
         counts.entries.sortedByDescending { it.value }.map { it.key to it.value }
     }
 
-    // Reset album filter if the previously selected album has no items under the new type filter
     LaunchedEffect(albums, selectedAlbum) {
         if (selectedAlbum != null && albums.none { it.first == selectedAlbum }) {
             selectedAlbum = null
@@ -219,6 +244,10 @@ fun GalleryTab(
         if (album == null) typeFiltered else typeFiltered.filter { it.bucketName == album }
     }
 
+    val visibleImageFiles = remember(visibleItems) {
+        visibleItems.asSequence().filter { !it.isVideo }.map { it.file }.toList()
+    }
+
     val selectedTotalBytes = remember(allItems, selectedPaths) {
         if (selectedPaths.isEmpty()) 0L
         else allItems.asSequence().filter { it.file.absolutePath in selectedPaths }.sumOf { it.size }
@@ -228,27 +257,34 @@ fun GalleryTab(
         visibleItems.isNotEmpty() && visibleItems.all { it.file.absolutePath in selectedPaths }
     }
 
-    BackHandler(enabled = isSelectionMode) {
+    fun exitSelectionMode() {
+        isSelectingExplicit = false
         selectedPaths = emptySet()
         lastSelectedPath = null
     }
 
-    fun selectRangeTo(targetIndex: Int) {
-        val anchor = lastSelectedPath
-        val anchorIndex = if (anchor != null) {
-            visibleItems.indexOfFirst { it.file.absolutePath == anchor }
-        } else -1
-        if (anchorIndex < 0) {
-            val path = visibleItems[targetIndex].file.absolutePath
+    fun togglePath(path: String) {
+        if (path in selectedPaths) {
+            selectedPaths = selectedPaths - path
+            if (lastSelectedPath == path) lastSelectedPath = null
+        } else {
             selectedPaths = selectedPaths + path
             lastSelectedPath = path
-            return
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
-        val start = minOf(anchorIndex, targetIndex)
-        val end = maxOf(anchorIndex, targetIndex)
-        val rangePaths = (start..end).map { visibleItems[it].file.absolutePath }
-        selectedPaths = selectedPaths + rangePaths
-        lastSelectedPath = visibleItems[targetIndex].file.absolutePath
+    }
+
+    fun applyRange(startIdx: Int, endIdx: Int, select: Boolean) {
+        val lo = minOf(startIdx, endIdx).coerceAtLeast(0)
+        val hi = maxOf(startIdx, endIdx).coerceAtMost(visibleItems.lastIndex)
+        if (lo > hi) return
+        val rangePaths = (lo..hi).map { visibleItems[it].file.absolutePath }
+        selectedPaths = if (select) selectedPaths + rangePaths else selectedPaths - rangePaths.toSet()
+        lastSelectedPath = visibleItems[endIdx.coerceIn(0, visibleItems.lastIndex)].file.absolutePath
+    }
+
+    BackHandler(enabled = isSelectionMode) {
+        exitSelectionMode()
     }
 
     Scaffold(
@@ -256,10 +292,7 @@ fun GalleryTab(
             if (isSelectionMode) {
                 TopAppBar(
                     navigationIcon = {
-                        IconButton(onClick = {
-                            selectedPaths = emptySet()
-                            lastSelectedPath = null
-                        }) {
+                        IconButton(onClick = ::exitSelectionMode) {
                             Icon(Icons.Default.Close, contentDescription = null)
                         }
                     },
@@ -289,6 +322,7 @@ fun GalleryTab(
                             } else {
                                 selectedPaths = selectedPaths + visibleItems.map { it.file.absolutePath }
                                 lastSelectedPath = visibleItems.lastOrNull()?.file?.absolutePath
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             }
                         }) {
                             Icon(
@@ -309,20 +343,16 @@ fun GalleryTab(
                             Text(
                                 text = stringResource(R.string.gallery_subtitle, visibleItems.size),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     },
                     actions = {
                         if (visibleItems.isNotEmpty()) {
-                            IconButton(onClick = {
-                                selectedPaths = visibleItems.map { it.file.absolutePath }.toSet()
-                                lastSelectedPath = visibleItems.lastOrNull()?.file?.absolutePath
-                            }) {
-                                Icon(
-                                    Icons.Default.SelectAll,
-                                    contentDescription = stringResource(R.string.gallery_select_all)
-                                )
+                            TextButton(onClick = { isSelectingExplicit = true }) {
+                                Text(stringResource(R.string.gallery_select), fontWeight = FontWeight.SemiBold)
                             }
                         }
                         IconButton(onClick = { reloadNonce++ }) {
@@ -413,12 +443,68 @@ fun GalleryTab(
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(4),
                         state = gridState,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(visibleItems) {
+                                var dragStartIdx = -1
+                                var dragLastIdx = -1
+                                var dragSelectValue = true
+                                var dragMoved = false
+                                var dragPointerPos = Offset.Zero
+
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { startOffset ->
+                                        dragPointerPos = startOffset
+                                        dragMoved = false
+                                        val idx = gridState.itemIndexAtOffset(startOffset) ?: return@detectDragGesturesAfterLongPress
+                                        if (idx !in visibleItems.indices) return@detectDragGesturesAfterLongPress
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        val path = visibleItems[idx].file.absolutePath
+                                        dragStartIdx = idx
+                                        dragLastIdx = idx
+                                        isSelectingExplicit = true
+                                        val prevAnchor = lastSelectedPath
+                                        val prevAnchorIdx = if (prevAnchor != null && selectedPaths.isNotEmpty()) {
+                                            visibleItems.indexOfFirst { it.file.absolutePath == prevAnchor }
+                                        } else -1
+                                        if (prevAnchorIdx >= 0 && path !in selectedPaths) {
+                                            dragSelectValue = true
+                                            applyRange(prevAnchorIdx, idx, select = true)
+                                        } else {
+                                            dragSelectValue = path !in selectedPaths
+                                            selectedPaths = if (dragSelectValue) selectedPaths + path else selectedPaths - path
+                                            lastSelectedPath = path
+                                        }
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        if (dragStartIdx < 0) return@detectDragGesturesAfterLongPress
+                                        change.consume()
+                                        dragMoved = true
+                                        dragPointerPos += dragAmount
+                                        val idx = gridState.itemIndexAtOffset(dragPointerPos) ?: return@detectDragGesturesAfterLongPress
+                                        if (idx != dragLastIdx && idx in visibleItems.indices) {
+                                            dragLastIdx = idx
+                                            applyRange(dragStartIdx, idx, select = dragSelectValue)
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        dragStartIdx = -1
+                                        dragLastIdx = -1
+                                        dragMoved = false
+                                    },
+                                    onDragCancel = {
+                                        dragStartIdx = -1
+                                        dragLastIdx = -1
+                                        dragMoved = false
+                                    }
+                                )
+                            },
                         contentPadding = PaddingValues(
                             start = 2.dp,
                             end = 2.dp,
                             top = 2.dp,
-                            bottom = if (isSelectionMode) 88.dp else 12.dp
+                            bottom = if (selectedPaths.isNotEmpty()) 88.dp else 12.dp
                         ),
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -426,39 +512,26 @@ fun GalleryTab(
                         itemsIndexed(
                             items = visibleItems,
                             key = { _, item -> item.file.absolutePath }
-                        ) { index, item ->
+                        ) { _, item ->
                             val isSelected = item.file.absolutePath in selectedPaths
                             GalleryMediaTile(
                                 item = item,
                                 isSelectionMode = isSelectionMode,
                                 isSelected = isSelected,
+                                onToggleSelect = {
+                                    isSelectingExplicit = true
+                                    togglePath(item.file.absolutePath)
+                                },
                                 onClick = {
                                     if (isSelectionMode) {
-                                        val p = item.file.absolutePath
-                                        if (isSelected) {
-                                            selectedPaths = selectedPaths - p
-                                            if (lastSelectedPath == p) lastSelectedPath = null
-                                        } else {
-                                            selectedPaths = selectedPaths + p
-                                            lastSelectedPath = p
-                                        }
+                                        togglePath(item.file.absolutePath)
                                     } else if (!item.isVideo) {
-                                        val imgs = visibleItems.filter { !it.isVideo }.map { it.file }
-                                        val idx = imgs.indexOfFirst { it.absolutePath == item.file.absolutePath }
-                                            .coerceAtLeast(0)
-                                        previewImagesState = imgs to idx
+                                        val idx = visibleImageFiles.indexOfFirst {
+                                            it.absolutePath == item.file.absolutePath
+                                        }.coerceAtLeast(0)
+                                        previewImagesState = visibleImageFiles to idx
                                     } else {
                                         onOpenRegularFile(item.file)
-                                    }
-                                },
-                                onLongClick = {
-                                    if (!isSelectionMode) {
-                                        val p = item.file.absolutePath
-                                        selectedPaths = setOf(p)
-                                        lastSelectedPath = p
-                                    } else {
-                                        // Long-press a second item to select the entire range between them
-                                        selectRangeTo(index)
                                     }
                                 }
                             )
@@ -468,7 +541,7 @@ fun GalleryTab(
             }
 
             // Floating Bottom Action Bar when items are selected
-            if (isSelectionMode) {
+            if (selectedPaths.isNotEmpty()) {
                 Surface(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -489,12 +562,13 @@ fun GalleryTab(
                             modifier = Modifier.weight(1f),
                             onClick = {
                                 val chosen = allItems
-                                    .filter { it.file.absolutePath in selectedPaths }
+                                    .asSequence()
+                                    .filter { it.file.absolutePath in selectedPaths && it.file.exists() }
                                     .map { it.file }
+                                    .toList()
                                 if (chosen.isNotEmpty()) {
                                     onCompressSelected(chosen, defaultDestDir)
-                                    selectedPaths = emptySet()
-                                    lastSelectedPath = null
+                                    exitSelectionMode()
                                 }
                             }
                         ) {
@@ -509,12 +583,13 @@ fun GalleryTab(
                         OutlinedButton(
                             onClick = {
                                 val chosen = allItems
-                                    .filter { it.file.absolutePath in selectedPaths }
+                                    .asSequence()
+                                    .filter { it.file.absolutePath in selectedPaths && it.file.exists() }
                                     .map { it.file }
+                                    .toList()
                                 if (chosen.isNotEmpty()) {
                                     onSendToPc(chosen)
-                                    selectedPaths = emptySet()
-                                    lastSelectedPath = null
+                                    exitSelectionMode()
                                 }
                             }
                         ) {
@@ -537,14 +612,13 @@ fun GalleryTab(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun GalleryMediaTile(
     item: GalleryMediaItem,
     isSelectionMode: Boolean,
     isSelected: Boolean,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onToggleSelect: () -> Unit,
+    onClick: () -> Unit
 ) {
     val context = LocalContext.current
     var bitmap by remember(item.file.absolutePath) {
@@ -562,10 +636,7 @@ private fun GalleryMediaTile(
         modifier = Modifier
             .aspectRatio(1f)
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick
-            )
+            .clickable(onClick = onClick)
     ) {
         val bmp = bitmap
         if (bmp != null) {
@@ -620,17 +691,31 @@ private fun GalleryMediaTile(
             }
         }
 
-        if (isSelectionMode) {
+        // Always-reachable corner checkbox (1-tap toggles selection without opening preview)
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .size(34.dp)
+                .clickable(onClick = onToggleSelect)
+                .padding(6.dp),
+            contentAlignment = Alignment.Center
+        ) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(6.dp)
                     .size(22.dp)
                     .clip(CircleShape)
                     .background(
-                        if (isSelected) primaryColor else Color.Black.copy(alpha = 0.45f)
+                        when {
+                            isSelected -> primaryColor
+                            isSelectionMode -> Color.Black.copy(alpha = 0.45f)
+                            else -> Color.Black.copy(alpha = 0.25f)
+                        }
                     )
-                    .border(1.5.dp, Color.White, CircleShape),
+                    .border(
+                        width = 1.5.dp,
+                        color = if (isSelected || isSelectionMode) Color.White else Color.White.copy(alpha = 0.7f),
+                        shape = CircleShape
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 if (isSelected) {

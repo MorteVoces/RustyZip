@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -30,11 +30,12 @@ const SESSION_KEY_CONTEXT: &str = "RustyZip-Link-v1-Session";
 const PIN_BOOTSTRAP_CONTEXT: &str = "RustyZip-Link-v1-PinBootstrap";
 const DEVICE_ID_CONTEXT: &str = "RustyZip-Link-v1-DeviceId";
 const NONCE_LEN: usize = 24;
-const STREAM_CHUNK_SIZE: usize = 64 * 1024;
+const STREAM_CHUNK_SIZE: usize = 512 * 1024;
 const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
 const MAX_TRANSFER_HISTORY: usize = 200;
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
-const IO_TIMEOUT: Duration = Duration::from_secs(30);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const IO_TIMEOUT: Duration = Duration::from_secs(90);
+const MAX_TRANSFER_RETRIES: u32 = 6;
 const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(75);
 const DISCOVERY_READ_TIMEOUT: Duration = Duration::from_millis(150);
 
@@ -173,6 +174,8 @@ enum RpcRequest {
         peer_name: String,
         #[serde(default)]
         route: Option<String>,
+        #[serde(default)]
+        allow_resume: bool,
     },
     ListSharedArchives,
     PeekArchive {
@@ -185,6 +188,8 @@ enum RpcRequest {
         entry_path: String,
         #[serde(default)]
         password: Option<String>,
+        #[serde(default)]
+        offset: u64,
     },
 }
 
@@ -203,6 +208,9 @@ enum RpcResponse {
         shared_archive_count: usize,
     },
     Ready,
+    ReadyAt {
+        resume_offset: u64,
+    },
     SendFileOk {
         saved_path: String,
         bytes_received: u64,
@@ -249,6 +257,7 @@ impl EncryptedChannel {
         let mut stream = connect_with_timeout(addr, HANDSHAKE_TIMEOUT)?;
         let _ = stream.set_nonblocking(false);
         let _ = stream.set_nodelay(true);
+        enable_tcp_keepalive(&stream);
         let _ = stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT));
         let _ = stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT));
 
@@ -281,6 +290,7 @@ impl EncryptedChannel {
     fn accept_handshake(mut stream: TcpStream) -> Result<(TcpStream, [u8; NONCE_LEN], [u8; NONCE_LEN])> {
         let _ = stream.set_nonblocking(false);
         let _ = stream.set_nodelay(true);
+        enable_tcp_keepalive(&stream);
         let _ = stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT));
         let _ = stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT));
 
@@ -515,6 +525,63 @@ fn parse_socket_addrs(addr: &str) -> Result<Vec<SocketAddr>> {
         anyhow::bail!("Tidak ada alamat IP yang valid untuk '{}'", trimmed);
     }
     Ok(addrs)
+}
+
+#[cfg(unix)]
+fn enable_tcp_keepalive(stream: &TcpStream) {
+    use std::os::unix::io::AsRawFd;
+    let fd = stream.as_raw_fd();
+    let one: libc::c_int = 1;
+    unsafe {
+        let _ = libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_KEEPALIVE,
+            &one as *const libc::c_int as *const libc::c_void,
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+    }
+}
+
+#[cfg(windows)]
+fn enable_tcp_keepalive(stream: &TcpStream) {
+    use std::os::windows::io::AsRawSocket;
+    #[link(name = "ws2_32")]
+    extern "system" {
+        fn setsockopt(
+            s: usize,
+            level: i32,
+            optname: i32,
+            optval: *const i8,
+            optlen: i32,
+        ) -> i32;
+    }
+    const SOL_SOCKET: i32 = 0xffff;
+    const SO_KEEPALIVE: i32 = 0x0008;
+    let sock = stream.as_raw_socket() as usize;
+    let one: u32 = 1;
+    unsafe {
+        let _ = setsockopt(
+            sock,
+            SOL_SOCKET,
+            SO_KEEPALIVE,
+            &one as *const u32 as *const i8,
+            std::mem::size_of::<u32>() as i32,
+        );
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn enable_tcp_keepalive(_stream: &TcpStream) {}
+
+fn resume_part_path(save_dir: &Path, clean_name: &str, key_hex: &str) -> PathBuf {
+    let tag: String = key_hex
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .take(16)
+        .collect();
+    let safe_tag = if tag.is_empty() { "any" } else { tag.as_str() };
+    save_dir.join(format!(".rustyzip-part-{}-{}.rprpart", safe_tag, clean_name))
 }
 
 fn connect_with_timeout(addr: &str, timeout: Duration) -> Result<TcpStream> {
@@ -1047,6 +1114,7 @@ fn process_rpc_request(
             blake3_hex,
             peer_name,
             route,
+            allow_resume,
         } => handle_rpc_send_file(
             channel,
             peer_addr,
@@ -1056,6 +1124,7 @@ fn process_rpc_request(
             blake3_hex,
             peer_name,
             route,
+            allow_resume,
         ),
         RpcRequest::ListSharedArchives => handle_rpc_list_archives(channel, state),
         RpcRequest::PeekArchive {
@@ -1066,6 +1135,7 @@ fn process_rpc_request(
             archive_path,
             entry_path,
             password,
+            offset,
         } => handle_rpc_pull_entry(
             channel,
             peer_addr,
@@ -1073,6 +1143,7 @@ fn process_rpc_request(
             &archive_path,
             &entry_path,
             password.as_deref(),
+            offset,
         ),
     }
 }
@@ -1163,6 +1234,7 @@ fn handle_rpc_send_file(
     blake3_hex: String,
     peer_name: String,
     route: Option<String>,
+    allow_resume: bool,
 ) -> bool {
     let cfg = state.config.read().unwrap().clone();
     let resolved_route = route.unwrap_or_else(|| {
@@ -1190,24 +1262,58 @@ fn handle_rpc_send_file(
         return true;
     }
 
-    let (final_path, tmp_path, mut writer_file) = {
+    let can_resume = allow_resume && !blake3_hex.trim().is_empty();
+    let (final_path, tmp_path, mut writer_file, resume_offset) = {
         let _guard = state.save_lock.lock().unwrap();
         let dest = unique_dest_path(&save_dir, &clean_name);
-        let tmp = temp_path_for(&dest);
-        match OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&tmp)
-        {
-            Ok(f) => {
-                advise_sequential(&f);
-                (dest, tmp, f)
+        if can_resume {
+            let part = resume_part_path(&save_dir, &clean_name, &blake3_hex);
+            let existing_len = part.metadata().map(|m| m.len()).unwrap_or(0);
+            if existing_len > 0 && existing_len <= total_bytes {
+                match OpenOptions::new().read(true).write(true).open(&part) {
+                    Ok(f) => {
+                        advise_sequential(&f);
+                        (dest, part, f, existing_len)
+                    }
+                    Err(e) => {
+                        let _ = channel.write_json(&RpcResponse::Error {
+                            message: format!("Gagal membuka file resume: {}", e),
+                        });
+                        return true;
+                    }
+                }
+            } else {
+                match OpenOptions::new()
+                    .create(true)
+                    .truncate(true)
+                    .write(true)
+                    .open(&part)
+                {
+                    Ok(f) => {
+                        advise_sequential(&f);
+                        (dest, part, f, 0u64)
+                    }
+                    Err(e) => {
+                        let _ = channel.write_json(&RpcResponse::Error {
+                            message: format!("Gagal membuat file sementara: {}", e),
+                        });
+                        return true;
+                    }
+                }
             }
-            Err(e) => {
-                let _ = channel.write_json(&RpcResponse::Error {
-                    message: format!("Gagal membuat file sementara: {}", e),
-                });
-                return true;
+        } else {
+            let tmp = temp_path_for(&dest);
+            match OpenOptions::new().create_new(true).write(true).open(&tmp) {
+                Ok(f) => {
+                    advise_sequential(&f);
+                    (dest, tmp, f, 0u64)
+                }
+                Err(e) => {
+                    let _ = channel.write_json(&RpcResponse::Error {
+                        message: format!("Gagal membuat file sementara: {}", e),
+                    });
+                    return true;
+                }
             }
         }
     };
@@ -1239,17 +1345,61 @@ fn handle_rpc_send_file(
     };
     state.record_transfer_start(rec.clone());
 
-    if channel.write_json(&RpcResponse::Ready).is_err() {
+    let mut hasher = blake3::Hasher::new();
+    let mut effective_resume = resume_offset;
+    if effective_resume > 0 {
+        let hash_existing: io::Result<()> = (|| {
+            writer_file.seek(SeekFrom::Start(0))?;
+            let mut hbuf = vec![0u8; 256 * 1024];
+            let mut rem = effective_resume;
+            while rem > 0 {
+                let to_read = (rem as usize).min(hbuf.len());
+                let n = writer_file.read(&mut hbuf[..to_read])?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&hbuf[..n]);
+                rem -= n as u64;
+            }
+            if rem > 0 {
+                effective_resume = effective_resume.saturating_sub(rem);
+            }
+            writer_file.seek(SeekFrom::Start(effective_resume))?;
+            Ok(())
+        })();
+        if hash_existing.is_err() {
+            hasher = blake3::Hasher::new();
+            effective_resume = 0;
+            let _ = writer_file.set_len(0);
+            let _ = writer_file.seek(SeekFrom::Start(0));
+        }
+    }
+
+    rec.transferred_bytes = effective_resume;
+    if can_resume && effective_resume > 0 {
+        rec.status = "resuming".to_string();
+        state.update_transfer(&rec, true);
+    }
+    let ready_resp = if can_resume && effective_resume > 0 {
+        RpcResponse::ReadyAt {
+            resume_offset: effective_resume,
+        }
+    } else {
+        RpcResponse::Ready
+    };
+    if channel.write_json(&ready_resp).is_err() {
         rec.status = "failed".to_string();
         rec.error = Some("Gagal mengirim sinyal Ready ke pengirim".to_string());
         state.update_transfer(&rec, false);
+        if can_resume && effective_resume > 0 {
+            tmp_guard.disarm();
+        }
         return false;
     }
 
+    let mut received: u64 = effective_resume;
     let recv_res: Result<()> = (|| {
-        let mut buf_writer = BufWriter::with_capacity(256 * 1024, &mut writer_file);
-        let mut hasher = blake3::Hasher::new();
-        let mut received: u64 = 0;
+        let mut buf_writer = BufWriter::with_capacity(512 * 1024, &mut writer_file);
         let t_start = Instant::now();
         let mut last_progress_emit = Instant::now();
 
@@ -1278,8 +1428,9 @@ fn handle_rpc_send_file(
                     if last_progress_emit.elapsed() >= Duration::from_millis(200) {
                         last_progress_emit = Instant::now();
                         let elapsed = t_start.elapsed().as_secs_f64().max(0.001);
+                        rec.status = "in_progress".to_string();
                         rec.transferred_bytes = received;
-                        rec.speed_bytes_per_sec = (received as f64 / elapsed) as u64;
+                        rec.speed_bytes_per_sec = (received.saturating_sub(effective_resume) as f64 / elapsed) as u64;
                         state.update_transfer(&rec, true);
                     }
                 }
@@ -1339,7 +1490,12 @@ fn handle_rpc_send_file(
         }
         Err(e) => {
             let msg = e.to_string();
+            // Keep partial file on network/disconnect errors so the next retry resumes seamlessly
+            if can_resume && received > 0 && !msg.contains("BLAKE3") {
+                tmp_guard.disarm();
+            }
             rec.status = "failed".to_string();
+            rec.transferred_bytes = received;
             rec.error = Some(msg.clone());
             state.update_transfer(&rec, false);
             let _ = channel.write_json(&RpcResponse::Error { message: msg });
@@ -1393,6 +1549,7 @@ fn handle_rpc_pull_entry(
     archive_path: &str,
     entry_path: &str,
     password: Option<&str>,
+    offset: u64,
 ) -> bool {
     let cfg = state.config.read().unwrap().clone();
     let canon = match validate_shared_archive_path(archive_path, &cfg.shared_archive_dirs) {
@@ -1455,7 +1612,10 @@ fn handle_rpc_pull_entry(
     let t_start = Instant::now();
     let stream_res: Result<()> = (|| {
         let f = open_sequential(&extracted)?;
-        let mut reader = BufReader::with_capacity(256 * 1024, f);
+        let mut reader = BufReader::with_capacity(512 * 1024, f);
+        if offset > 0 && offset <= total_bytes {
+            reader.seek(SeekFrom::Start(offset))?;
+        }
         let mut buf = vec![0u8; STREAM_CHUNK_SIZE];
         loop {
             if state.stop_flag.load(Ordering::SeqCst) {
@@ -1892,6 +2052,20 @@ pub fn send_files_to_peer(
 
     let mut packed_temp_guard = TempFileGuard(None);
     let files_to_send: Vec<(PathBuf, String)> = if should_pack {
+        let mut key_hasher = blake3::Hasher::new();
+        for pb in &path_bufs {
+            key_hasher.update(pb.to_string_lossy().as_bytes());
+            if let Ok(m) = fs::metadata(pb) {
+                key_hasher.update(&m.len().to_le_bytes());
+                if let Ok(mod_t) = m.modified() {
+                    if let Ok(d) = mod_t.duration_since(UNIX_EPOCH) {
+                        key_hasher.update(&d.as_secs().to_le_bytes());
+                    }
+                }
+            }
+        }
+        let pack_key: String = key_hasher.finalize().to_hex().chars().take(16).collect();
+        let temp_rzx = std::env::temp_dir().join(format!("rpr_pack_{}.rzx", pack_key));
         let bundle_name = if path_bufs.len() == 1 {
             let base = path_bufs[0]
                 .file_name()
@@ -1900,9 +2074,8 @@ pub fn send_files_to_peer(
                 .unwrap_or_else(|| "folder".to_string());
             format!("{}.rzx", base)
         } else {
-            format!("RustyZip_Bundle_{}.rzx", now_ms())
+            format!("RustyZip_Bundle_{}.rzx", pack_key)
         };
-        let temp_rzx = std::env::temp_dir().join(format!("{}.rzx", next_unique_id("rpr_pack")));
         packed_temp_guard = TempFileGuard(Some(temp_rzx.clone()));
 
         if let Some(cb) = progress {
@@ -1910,15 +2083,19 @@ pub fn send_files_to_peer(
         }
         check_cancelled(cancel)?;
 
-        rzx::create_rzx(
-            &path_bufs,
-            &temp_rzx,
-            CompressionMode::FastSmart,
-            None,
-            0,
-            None,
-            cancel,
-        )?;
+        let reuse_pack = temp_rzx.metadata().map(|m| m.len() > 0).unwrap_or(false)
+            && rzx::verify_rzx_structure(&temp_rzx, None).is_ok();
+        if !reuse_pack {
+            rzx::create_rzx(
+                &path_bufs,
+                &temp_rzx,
+                CompressionMode::FastSmart,
+                None,
+                0,
+                None,
+                cancel,
+            )?;
+        }
         vec![(temp_rzx, bundle_name)]
     } else {
         let mut collected = Vec::new();
@@ -1960,9 +2137,22 @@ pub fn send_files_to_peer(
         .map(|(p, _)| fs::metadata(p).map(|m| m.len()).unwrap_or(0))
         .sum();
 
-    let mut channel = EncryptedChannel::connect(addr, &secret_bytes)?;
+    // Pre-hash all files BEFORE opening TCP so slow mobile storage never triggers server IO_TIMEOUT
+    let mut prepared_files = Vec::with_capacity(files_to_send.len());
+    for (file_path, wire_name) in files_to_send {
+        check_cancelled(cancel)?;
+        let (blake3_hex, file_size) = archive::hash_file_fast(&file_path)?;
+        prepared_files.push((file_path, wire_name, blake3_hex, file_size));
+    }
+
+    let mut channel_opt: Option<EncryptedChannel> = Some(EncryptedChannel::connect(addr, &secret_bytes)?);
     let effective_route = if route.trim().is_empty() {
-        infer_route(addr, channel.stream.peer_addr().ok().map(|s| s.ip()))
+        infer_route(
+            addr,
+            channel_opt
+                .as_ref()
+                .and_then(|c| c.stream.peer_addr().ok().map(|s| s.ip())),
+        )
     } else {
         route.to_string()
     };
@@ -1972,79 +2162,155 @@ pub fn send_files_to_peer(
         my_device_name.to_string()
     };
 
-    let mut sent_overall: u64 = 0;
-    let mut records = Vec::with_capacity(files_to_send.len());
+    let mut completed_before: u64 = 0;
+    let mut records = Vec::with_capacity(prepared_files.len());
 
-    for (file_path, wire_name) in files_to_send {
-        check_cancelled(cancel)?;
-        let (blake3_hex, file_size) = archive::hash_file_fast(&file_path)?;
-
-        let t_file = Instant::now();
-        channel.write_json(&RpcRequest::SendFile {
-            file_name: wire_name.clone(),
-            total_bytes: file_size,
-            blake3_hex,
-            peer_name: sender_name.clone(),
-            route: Some(effective_route.clone()),
-        })?;
-
-        match channel.read_json::<RpcResponse>()? {
-            Some(RpcResponse::Ready) => {}
-            Some(RpcResponse::Error { message }) => anyhow::bail!("{}", message),
-            Some(_) => anyhow::bail!("Respon server tidak terduga sebelum stream file"),
-            None => anyhow::bail!("Server menutup koneksi sebelum stream file"),
-        }
-
-        let f = open_sequential(&file_path)?;
-        let mut reader = BufReader::with_capacity(256 * 1024, f);
-        let mut buf = vec![0u8; STREAM_CHUNK_SIZE];
-        let mut file_sent: u64 = 0;
-
-        loop {
+    let send_all_res: Result<()> = (|| {
+        for (file_path, wire_name, blake3_hex, file_size) in prepared_files {
             check_cancelled(cancel)?;
-            let n = reader.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            channel.write_frame(&buf[..n])?;
-            file_sent += n as u64;
-            sent_overall += n as u64;
-            if let Some(cb) = progress {
-                cb(sent_overall, total_overall_bytes.max(1), &wire_name);
+            let mut last_err: Option<anyhow::Error> = None;
+
+            for attempt in 0..=MAX_TRANSFER_RETRIES {
                 check_cancelled(cancel)?;
+                if channel_opt.is_none() {
+                    match EncryptedChannel::connect(addr, &secret_bytes) {
+                        Ok(ch) => channel_opt = Some(ch),
+                        Err(e) => {
+                            last_err = Some(e);
+                            if attempt < MAX_TRANSFER_RETRIES {
+                                let secs = (1u64 << attempt.min(3)).min(8);
+                                thread::sleep(Duration::from_secs(secs));
+                                continue;
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let channel = channel_opt.as_mut().unwrap();
+                let t_file = Instant::now();
+
+                let attempt_res: Result<TransferRecord> = (|| {
+                    channel.write_json(&RpcRequest::SendFile {
+                        file_name: wire_name.clone(),
+                        total_bytes: file_size,
+                        blake3_hex: blake3_hex.clone(),
+                        peer_name: sender_name.clone(),
+                        route: Some(effective_route.clone()),
+                        allow_resume: true,
+                    })?;
+
+                    let resume_offset = match channel.read_json::<RpcResponse>()? {
+                        Some(RpcResponse::Ready) => 0u64,
+                        Some(RpcResponse::ReadyAt { resume_offset }) => resume_offset.min(file_size),
+                        Some(RpcResponse::Error { message }) => anyhow::bail!("{}", message),
+                        Some(_) => anyhow::bail!("Respon server tidak terduga sebelum stream file"),
+                        None => anyhow::bail!("Server menutup koneksi sebelum stream file"),
+                    };
+
+                    let f = open_sequential(&file_path)?;
+                    let mut reader = BufReader::with_capacity(512 * 1024, f);
+                    if resume_offset > 0 {
+                        reader.seek(SeekFrom::Start(resume_offset))?;
+                    }
+                    let mut buf = vec![0u8; STREAM_CHUNK_SIZE];
+                    let mut file_sent: u64 = resume_offset;
+
+                    if let Some(cb) = progress {
+                        cb(
+                            completed_before + file_sent,
+                            total_overall_bytes.max(1),
+                            &wire_name,
+                        );
+                    }
+
+                    loop {
+                        check_cancelled(cancel)?;
+                        let n = reader.read(&mut buf)?;
+                        if n == 0 {
+                            break;
+                        }
+                        channel.write_frame(&buf[..n])?;
+                        file_sent += n as u64;
+                        if let Some(cb) = progress {
+                            cb(
+                                completed_before + file_sent,
+                                total_overall_bytes.max(1),
+                                &wire_name,
+                            );
+                            check_cancelled(cancel)?;
+                        }
+                    }
+
+                    // Send EOF sentinel frame
+                    channel.write_frame(&[])?;
+                    channel.flush()?;
+
+                    match channel.read_json::<RpcResponse>()? {
+                        Some(RpcResponse::SendFileOk {
+                            saved_path,
+                            bytes_received,
+                            peer_name,
+                        }) => {
+                            let elapsed = t_file.elapsed().as_secs_f64().max(0.001);
+                            let delta = file_sent.saturating_sub(resume_offset);
+                            Ok(TransferRecord {
+                                id: next_unique_id("tx"),
+                                direction: "outgoing".to_string(),
+                                peer_name,
+                                file_name: wire_name.clone(),
+                                saved_path: Some(saved_path),
+                                total_bytes: file_size,
+                                transferred_bytes: bytes_received,
+                                speed_bytes_per_sec: (delta as f64 / elapsed)
+                                    .max(file_sent as f64 / elapsed)
+                                    as u64,
+                                status: "completed".to_string(),
+                                route: effective_route.clone(),
+                                timestamp_ms: now_ms(),
+                                error: None,
+                            })
+                        }
+                        Some(RpcResponse::Error { message }) => anyhow::bail!("{}", message),
+                        Some(_) => anyhow::bail!("Respon server tidak terduga setelah stream file"),
+                        None => anyhow::bail!("Server menutup koneksi sebelum konfirmasi file"),
+                    }
+                })();
+
+                match attempt_res {
+                    Ok(rec) => {
+                        records.push(rec);
+                        completed_before += file_size;
+                        last_err = None;
+                        break;
+                    }
+                    Err(e) => {
+                        if e.to_string().contains(CANCELLED_ERR_MARKER) {
+                            return Err(e);
+                        }
+                        channel_opt = None;
+                        last_err = Some(e);
+                        if attempt < MAX_TRANSFER_RETRIES {
+                            let secs = (1u64 << attempt.min(3)).min(8);
+                            thread::sleep(Duration::from_secs(secs));
+                        }
+                    }
+                }
+            }
+
+            if let Some(e) = last_err {
+                return Err(e);
             }
         }
+        Ok(())
+    })();
 
-        // Send EOF sentinel frame
-        channel.write_frame(&[])?;
-        channel.flush()?;
-
-        match channel.read_json::<RpcResponse>()? {
-            Some(RpcResponse::SendFileOk {
-                saved_path,
-                bytes_received,
-                peer_name,
-            }) => {
-                let elapsed = t_file.elapsed().as_secs_f64().max(0.001);
-                records.push(TransferRecord {
-                    id: next_unique_id("tx"),
-                    direction: "outgoing".to_string(),
-                    peer_name,
-                    file_name: wire_name,
-                    saved_path: Some(saved_path),
-                    total_bytes: file_size,
-                    transferred_bytes: bytes_received,
-                    speed_bytes_per_sec: (file_sent as f64 / elapsed) as u64,
-                    status: "completed".to_string(),
-                    route: effective_route.clone(),
-                    timestamp_ms: now_ms(),
-                    error: None,
-                });
-            }
-            Some(RpcResponse::Error { message }) => anyhow::bail!("{}", message),
-            Some(_) => anyhow::bail!("Respon server tidak terduga setelah stream file"),
-            None => anyhow::bail!("Server menutup koneksi sebelum konfirmasi file"),
+    if let Err(e) = send_all_res {
+        // Keep auto-packed .rzx cache on network failures so retrying skips re-compression
+        if should_pack && !e.to_string().contains(CANCELLED_ERR_MARKER) {
+            packed_temp_guard.disarm();
         }
+        return Err(e);
     }
 
     if let Some(cb) = progress {
@@ -2110,82 +2376,128 @@ pub fn pull_remote_entry(
     fs::create_dir_all(dest_root)?;
 
     let secret_bytes = decode_hex(secret_hex)?;
-    let mut channel = EncryptedChannel::connect(addr, &secret_bytes)?;
-    channel.write_json(&RpcRequest::PullRemoteEntry {
-        archive_path: archive_path.to_string(),
-        entry_path: entry_path.to_string(),
-        password: password.filter(|p| !p.is_empty()).map(|s| s.to_string()),
-    })?;
+    let mut key_h = blake3::Hasher::new();
+    key_h.update(archive_path.as_bytes());
+    key_h.update(b"::");
+    key_h.update(entry_path.as_bytes());
+    let entry_key = key_h.finalize().to_hex().to_string();
+    let fallback_name = Path::new(entry_path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(sanitize_received_filename)
+        .unwrap_or_else(|| "extracted_file".to_string());
+    let part_path = resume_part_path(dest_root, &fallback_name, &entry_key);
 
-    let (file_name, total_bytes, blake3_hex) = match channel.read_json::<RpcResponse>()? {
-        Some(RpcResponse::PullEntryHeader {
-            file_name,
-            total_bytes,
-            blake3_hex,
-        }) => (file_name, total_bytes, blake3_hex),
-        Some(RpcResponse::Error { message }) => anyhow::bail!("{}", message),
-        Some(_) => anyhow::bail!("Respon server tidak terduga saat pull entri"),
-        None => anyhow::bail!("Server menutup koneksi saat pull entri"),
-    };
+    let mut final_file_name = fallback_name;
+    let mut last_err: Option<anyhow::Error> = None;
 
-    let final_path = unique_dest_path(dest_root, &file_name);
-    let tmp_path = temp_path_for(&final_path);
-    let mut tmp_guard = TempFileGuard(Some(tmp_path.clone()));
+    for attempt in 0..=MAX_TRANSFER_RETRIES {
+        let existing_len = part_path.metadata().map(|m| m.len()).unwrap_or(0);
+        let attempt_res: Result<()> = (|| {
+            let mut channel = EncryptedChannel::connect(addr, &secret_bytes)?;
+            channel.write_json(&RpcRequest::PullRemoteEntry {
+                archive_path: archive_path.to_string(),
+                entry_path: entry_path.to_string(),
+                password: password.filter(|p| !p.is_empty()).map(|s| s.to_string()),
+                offset: existing_len,
+            })?;
 
-    let write_res: Result<()> = (|| {
-        let mut f = File::create(&tmp_path)?;
-        advise_sequential(&f);
-        let mut writer = BufWriter::with_capacity(256 * 1024, &mut f);
-        let mut hasher = blake3::Hasher::new();
-        let mut received: u64 = 0;
+            let (file_name, total_bytes, blake3_hex) = match channel.read_json::<RpcResponse>()? {
+                Some(RpcResponse::PullEntryHeader {
+                    file_name,
+                    total_bytes,
+                    blake3_hex,
+                }) => (file_name, total_bytes, blake3_hex),
+                Some(RpcResponse::Error { message }) => anyhow::bail!("{}", message),
+                Some(_) => anyhow::bail!("Respon server tidak terduga saat pull entri"),
+                None => anyhow::bail!("Server menutup koneksi saat pull entri"),
+            };
+            final_file_name = file_name;
 
-        loop {
-            match channel.read_frame()? {
-                FrameRead::Eof => {
-                    anyhow::bail!("Koneksi terputus sebelum entri selesai diterima");
+            let mut resume_from = if existing_len > 0 && existing_len <= total_bytes {
+                existing_len
+            } else {
+                0u64
+            };
+            let mut f = if resume_from > 0 {
+                let mut file = OpenOptions::new().read(true).write(true).open(&part_path)?;
+                file.seek(SeekFrom::Start(resume_from))?;
+                file
+            } else {
+                let file = File::create(&part_path)?;
+                resume_from = 0;
+                file
+            };
+            advise_sequential(&f);
+            let mut writer = BufWriter::with_capacity(512 * 1024, &mut f);
+            let mut received: u64 = resume_from;
+
+            loop {
+                match channel.read_frame()? {
+                    FrameRead::Eof => {
+                        anyhow::bail!("Koneksi terputus sebelum entri selesai diterima");
+                    }
+                    FrameRead::Data(chunk) => {
+                        if chunk.is_empty() {
+                            break;
+                        }
+                        let next = received
+                            .checked_add(chunk.len() as u64)
+                            .ok_or_else(|| anyhow!("Ukuran entri overflow"))?;
+                        if next > total_bytes {
+                            anyhow::bail!("Data entri melebihi ukuran yang dijanjikan");
+                        }
+                        writer.write_all(&chunk)?;
+                        received = next;
+                    }
                 }
-                FrameRead::Data(chunk) => {
-                    if chunk.is_empty() {
-                        break;
-                    }
-                    let next = received
-                        .checked_add(chunk.len() as u64)
-                        .ok_or_else(|| anyhow!("Ukuran entri overflow"))?;
-                    if next > total_bytes {
-                        anyhow::bail!("Data entri melebihi ukuran yang dijanjikan");
-                    }
-                    writer.write_all(&chunk)?;
-                    hasher.update(&chunk);
-                    received = next;
+            }
+
+            writer.flush()?;
+            drop(writer);
+            f.sync_all()?;
+            drop(f);
+
+            if received != total_bytes {
+                anyhow::bail!(
+                    "Ukuran entri tidak lengkap: diterima {} dari {} byte",
+                    received,
+                    total_bytes
+                );
+            }
+
+            let (actual_hex, _) = archive::hash_file_fast(&part_path)?;
+            if actual_hex != blake3_hex.trim().to_ascii_lowercase() {
+                let _ = fs::remove_file(&part_path);
+                anyhow::bail!("Verifikasi hash BLAKE3 entri gagal");
+            }
+            Ok(())
+        })();
+
+        match attempt_res {
+            Ok(()) => {
+                last_err = None;
+                break;
+            }
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < MAX_TRANSFER_RETRIES {
+                    let secs = (1u64 << attempt.min(3)).min(8);
+                    thread::sleep(Duration::from_secs(secs));
                 }
             }
         }
+    }
 
-        writer.flush()?;
-        drop(writer);
-        f.sync_all()?;
+    if let Some(e) = last_err {
+        return Err(e);
+    }
 
-        if received != total_bytes {
-            anyhow::bail!(
-                "Ukuran entri tidak lengkap: diterima {} dari {} byte",
-                received,
-                total_bytes
-            );
-        }
-
-        let actual_hex = hasher.finalize().to_hex().to_string();
-        if actual_hex != blake3_hex.trim().to_ascii_lowercase() {
-            anyhow::bail!("Verifikasi hash BLAKE3 entri gagal");
-        }
-        Ok(())
-    })();
-
-    write_res?;
+    let final_path = unique_dest_path(dest_root, &final_file_name);
     if final_path.exists() {
         let _ = fs::remove_file(&final_path);
     }
-    fs::rename(&tmp_path, &final_path)?;
-    tmp_guard.disarm();
+    fs::rename(&part_path, &final_path)?;
 
     Ok(strip_windows_verbatim(&final_path))
 }

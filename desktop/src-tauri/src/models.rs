@@ -227,3 +227,10 @@ pub struct DefaultPathsInfo {
     pub desktop_dir: String,
     pub default_save_dir: String,
 }
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IncompleteCacheInfo {
+    pub file_count: usize,
+    pub total_bytes: u64,
+}

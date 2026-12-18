@@ -8,12 +8,14 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.rustyzip.app.MainActivity
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Android Foreground Service (`dataSync`) that keeps long-running archive compression/extraction
@@ -23,6 +25,7 @@ import com.rustyzip.app.MainActivity
 class ArchiveForegroundService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -37,15 +40,32 @@ class ArchiveForegroundService : Service() {
     }
 
     private fun acquireWakeLock() {
-        if (wakeLock?.isHeld == true) return
-        runCatching {
-            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-            wakeLock = pm.newWakeLock(
-                PowerManager.PARTIAL_WAKE_LOCK,
-                "RustyZip::ArchiveJobWakeLock"
-            ).apply {
-                setReferenceCounted(false)
-                acquire(30L * 60L * 1000L) // 30-minute safety timeout
+        if (wakeLock?.isHeld != true) {
+            runCatching {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return@runCatching
+                wakeLock = pm.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "RustyZip::ArchiveJobWakeLock"
+                ).apply {
+                    setReferenceCounted(false)
+                    acquire(60L * 60L * 1000L) // 60-minute safety timeout
+                }
+            }
+        }
+        if (wifiLock?.isHeld != true) {
+            runCatching {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                    ?: return@runCatching
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wm.createWifiLock(mode, "RustyZip::TransferWifiLock").apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
             }
         }
     }
@@ -57,12 +77,19 @@ class ArchiveForegroundService : Service() {
             }
             wakeLock = null
         }
+        runCatching {
+            if (wifiLock?.isHeld == true) {
+                wifiLock?.release()
+            }
+            wifiLock = null
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_CANCEL_JOB -> {
                 AppArchiveJobRunner.cancelCurrentJob()
+                activeTransferCancelFlag?.set(true)
                 releaseWakeLock()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -226,6 +253,9 @@ class ArchiveForegroundService : Service() {
         private const val EXTRA_FILE = "extra_file"
         private const val EXTRA_MESSAGE = "extra_message"
         private const val EXTRA_OPEN_PATH = "extra_open_path"
+
+        @Volatile
+        var activeTransferCancelFlag: AtomicBoolean? = null
 
         fun startOrUpdate(
             context: Context,

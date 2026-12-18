@@ -429,7 +429,8 @@
     <string name="pc_incoming_file_toast">Received %1$s from Windows</string>
 
     <!-- In-App Gallery -->
-    <string name="gallery_subtitle">%1$d items • Long-press two items to select range</string>
+    <string name="gallery_subtitle">%1$d items • Tap checkmark or drag to select</string>
+    <string name="gallery_select">Select</string>
     <string name="gallery_selected_count">%1$d selected</string>
     <string name="gallery_select_all">Select All</string>
     <string name="gallery_filter_all">All</string>

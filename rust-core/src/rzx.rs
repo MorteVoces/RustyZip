@@ -1431,6 +1431,31 @@ fn extract_rzx_all_inner(
                 continue;
             }
 
+            // Verified resume: if an identical file (exact size + BLAKE3) is already on disk,
+            // skip extracting it instead of restarting from scratch after an interruption.
+            if overwrite && out_path.is_file() {
+                let already_valid = fs::metadata(&out_path)
+                    .map(|m| m.len() == entry.size)
+                    .unwrap_or(false)
+                    && crate::archive::hash_file_fast(&out_path)
+                        .map(|(hex, _)| {
+                            hex.as_bytes() == blake3::Hash::from(entry.blake3.0).to_hex().as_bytes()
+                        })
+                        .unwrap_or(false);
+                if already_valid {
+                    extracted += 1;
+                    done_files += 1;
+                    check_cancel_and_progress(
+                        &mut progress,
+                        cancel_flag,
+                        done_files,
+                        total_files.max(1),
+                        &norm,
+                    )?;
+                    continue;
+                }
+            }
+
             write_entry_from_cache(&mut opened, &mut cache, entry, &out_path, cancel_flag)?;
             written_paths.push(out_path);
             extracted += 1;
@@ -1447,9 +1472,10 @@ fn extract_rzx_all_inner(
     })();
 
     if let Err(e) = res {
-        for p in written_paths {
-            let _ = fs::remove_file(p);
-        }
+        // Keep already-verified extracted files on cancel or I/O interruption so a subsequent
+        // extract resumes seamlessly instead of restarting from 0. Each entry is written
+        // atomically via `.tmp` and BLAKE3-verified before rename inside write_entry_from_cache.
+        let _ = written_paths;
         return Err(e);
     }
 

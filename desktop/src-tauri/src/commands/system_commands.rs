@@ -5,7 +5,9 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 
 use crate::context_menu;
-use crate::models::{DefaultPathsInfo, DesktopSettings, ProgressPayload, StartupAction};
+use crate::models::{
+    DefaultPathsInfo, DesktopSettings, IncompleteCacheInfo, ProgressPayload, StartupAction,
+};
 use crate::state::{default_save_dir, AppState};
 
 #[tauri::command]
@@ -314,4 +316,104 @@ pub async fn download_and_run_installer_cmd(
     });
 
     Ok(dest_str)
+}
+
+#[cfg(target_os = "windows")]
+fn set_windows_keep_awake(prevent: bool) {
+    use std::sync::{mpsc, OnceLock};
+    static TX: OnceLock<mpsc::Sender<bool>> = OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (sender, receiver) = mpsc::channel::<bool>();
+        let _ = std::thread::Builder::new()
+            .name("rzy-keep-awake".to_string())
+            .spawn(move || {
+                #[link(name = "kernel32")]
+                extern "system" {
+                    fn SetThreadExecutionState(es_flags: u32) -> u32;
+                }
+                const ES_CONTINUOUS: u32 = 0x8000_0000;
+                const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
+                while let Ok(active) = receiver.recv() {
+                    let flags = if active {
+                        ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+                    } else {
+                        ES_CONTINUOUS
+                    };
+                    unsafe {
+                        SetThreadExecutionState(flags);
+                    }
+                }
+                unsafe {
+                    SetThreadExecutionState(ES_CONTINUOUS);
+                }
+            });
+        sender
+    });
+    let _ = tx.send(prevent);
+}
+
+#[tauri::command]
+pub fn set_prevent_sleep_cmd(prevent: bool) {
+    #[cfg(target_os = "windows")]
+    set_windows_keep_awake(prevent);
+    #[cfg(not(target_os = "windows"))]
+    let _ = prevent;
+}
+
+fn collect_incomplete_cache_files(save_dir: &str) -> Vec<(PathBuf, u64)> {
+    let mut out = Vec::new();
+    let mut scan = |dir: PathBuf, matcher: &dyn Fn(&str) -> bool| {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
+                    let lower = name.to_ascii_lowercase();
+                    if matcher(&lower) {
+                        if let Ok(meta) = entry.metadata() {
+                            if meta.is_file() {
+                                out.push((path, meta.len()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    if !save_dir.trim().is_empty() {
+        scan(PathBuf::from(save_dir), &|n| {
+            n.ends_with(".rprpart") || n.ends_with(".rprtmp")
+        });
+    }
+    let tmp = std::env::temp_dir();
+    scan(tmp.clone(), &|n| n.starts_with("rpr_pack_") && n.ends_with(".rzx"));
+    scan(tmp.join("RustyZip-Update"), &|n| n.ends_with(".part"));
+    out
+}
+
+#[tauri::command]
+pub fn get_incomplete_cache_info_cmd(state: State<'_, AppState>) -> IncompleteCacheInfo {
+    let save_dir = state.link_config.lock().unwrap().save_dir.clone();
+    let files = collect_incomplete_cache_files(&save_dir);
+    let total_bytes = files.iter().map(|(_, sz)| *sz).sum();
+    IncompleteCacheInfo {
+        file_count: files.len(),
+        total_bytes,
+    }
+}
+
+#[tauri::command]
+pub fn clear_incomplete_cache_cmd(state: State<'_, AppState>) -> IncompleteCacheInfo {
+    let save_dir = state.link_config.lock().unwrap().save_dir.clone();
+    let files = collect_incomplete_cache_files(&save_dir);
+    for (path, _) in files {
+        let _ = std::fs::remove_file(path);
+    }
+    // Re-scan in case an active transfer currently holds a lock on a file
+    let remaining = collect_incomplete_cache_files(&save_dir);
+    let total_bytes = remaining.iter().map(|(_, sz)| *sz).sum();
+    IncompleteCacheInfo {
+        file_count: remaining.len(),
+        total_bytes,
+    }
 }

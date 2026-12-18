@@ -713,8 +713,11 @@ export const PhoneLinkView: React.FC<PhoneLinkViewProps> = ({
                         </span>
                       </div>
                       <div className="text-[11px] text-[#8B93A4] tabular-nums">
-                        {tx.peerName} · {formatBytes(tx.totalBytes)} ·{" "}
-                        {formatSpeed(tx.speedBytesPerSec)} · {formatTimeAgo(tx.timestampMs)}
+                        {tx.peerName} ·{" "}
+                        {tx.status === "in_progress" || tx.status === "resuming"
+                          ? `${formatBytes(tx.transferredBytes)} / ${formatBytes(tx.totalBytes)}`
+                          : formatBytes(tx.totalBytes)}{" "}
+                        · {formatSpeed(tx.speedBytesPerSec)} · {formatTimeAgo(tx.timestampMs)}
                       </div>
                       {tx.error && (
                         <div className="text-[11px] text-red-400 mt-0.5">{tx.error}</div>
@@ -724,15 +727,21 @@ export const PhoneLinkView: React.FC<PhoneLinkViewProps> = ({
 
                   <div className="flex items-center gap-2 shrink-0">
                     <span
-                      className={`text-[11px] font-medium px-2 py-0.5 rounded-md ${
+                      className={`text-[11px] font-medium px-2 py-0.5 rounded-md tabular-nums ${
                         tx.status === "completed"
                           ? "bg-emerald-500/15 text-emerald-400"
                           : tx.status === "failed"
                           ? "bg-red-500/15 text-red-400"
+                          : tx.status === "resuming"
+                          ? "bg-sky-500/15 text-sky-400"
                           : "bg-amber-500/15 text-amber-400"
                       }`}
                     >
-                      {tx.status}
+                      {tx.status === "resuming"
+                        ? `Resuming${tx.totalBytes > 0 ? ` ${Math.min(100, Math.round((tx.transferredBytes / tx.totalBytes) * 100))}%` : "..."}`
+                        : tx.status === "in_progress" && tx.totalBytes > 0
+                        ? `${Math.min(100, Math.round((tx.transferredBytes / tx.totalBytes) * 100))}%`
+                        : tx.status}
                     </span>
                     {tx.savedPath && (
                       <button

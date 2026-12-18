@@ -429,7 +429,8 @@
     <string name="pc_incoming_file_toast">Menerima %1$s dari Windows</string>
 
     <!-- In-App Gallery -->
-    <string name="gallery_subtitle">%1$d item • Tekan lama 2 item untuk pilih rentang</string>
+    <string name="gallery_subtitle">%1$d item • Ketuk centang atau geser untuk memilih</string>
+    <string name="gallery_select">Pilih</string>
     <string name="gallery_selected_count">%1$d dipilih</string>
     <string name="gallery_select_all">Pilih Semua</string>
     <string name="gallery_filter_all">Semua</string>
