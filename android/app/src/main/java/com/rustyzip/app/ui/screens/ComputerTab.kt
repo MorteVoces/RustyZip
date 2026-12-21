@@ -122,6 +122,7 @@ import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.rustyzip.app.R
+import com.rustyzip.app.core.AppUpdater
 import com.rustyzip.app.core.ArchiveFormat
 import com.rustyzip.app.core.DiscoveredPc
 import com.rustyzip.app.core.Formatters
@@ -779,8 +780,15 @@ fun ComputerTab(
                 }
             }
 
-            // 4. Compact 1-Tap Quick Row: Tailscale / Moonlight / RustDesk / Phone Mode Pill
+            // 4. Compact 1-Tap Quick Row: Tailscale / Artemis (or legacy Moonlight) / RustDesk / Phone Mode Pill
             item(key = "pc_control_center_row") {
+                val hasArtemis = remember(resumeRefreshTick) {
+                    isPackageInstalled(context, AppUpdater.PKG_ARTEMIS)
+                }
+                val hasLegacyMoonlight = remember(resumeRefreshTick) {
+                    isPackageInstalled(context, AppUpdater.PKG_MOONLIGHT_LEGACY)
+                }
+                val showLegacyMoonlight = !hasArtemis && hasLegacyMoonlight
                 val displayModeEnabled = activePc != null &&
                     settings.receiveServerEnabled &&
                     onlineStatus == true &&
@@ -790,10 +798,20 @@ fun ComputerTab(
                     phoneModeActive = phoneModeActive,
                     displayModeEnabled = displayModeEnabled,
                     isSwitchingDisplayMode = isSwitchingDisplayMode,
+                    streamLabelRes = if (showLegacyMoonlight) R.string.pc_shortcut_moonlight else R.string.pc_shortcut_artemis,
                     onToggleDisplayMode = { activePc?.let(::togglePhoneDisplayMode) },
                     onOpenTailscale = { launchAppOrPlayStore(context, PKG_TAILSCALE) },
-                    onOpenMoonlight = { launchAppOrPlayStore(context, PKG_MOONLIGHT) },
-                    onOpenRustDesk = { launchAppOrPlayStore(context, PKG_RUSTDESK) },
+                    onOpenStreamClient = {
+                        when {
+                            isPackageInstalled(context, AppUpdater.PKG_ARTEMIS) ->
+                                launchPackageOrUrl(context, AppUpdater.PKG_ARTEMIS, AppUpdater.URL_ARTEMIS_RELEASES)
+                            isPackageInstalled(context, AppUpdater.PKG_MOONLIGHT_LEGACY) ->
+                                launchPackageOrUrl(context, AppUpdater.PKG_MOONLIGHT_LEGACY, AppUpdater.URL_ARTEMIS_RELEASES)
+                            else ->
+                                launchPackageOrUrl(context, AppUpdater.PKG_ARTEMIS, AppUpdater.URL_ARTEMIS_RELEASES)
+                        }
+                    },
+                    onOpenRustDesk = { launchAppOrPlayStore(context, AppUpdater.PKG_RUSTDESK) },
                     onCopyTailscaleIp = { tsIp ->
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                         cm?.setPrimaryClip(ClipData.newPlainText("Tailscale IP", tsIp))
@@ -1010,8 +1028,6 @@ fun ComputerTab(
 }
 
 private const val PKG_TAILSCALE = "com.tailscale.ipn"
-private const val PKG_MOONLIGHT = "com.limelight"
-private const val PKG_RUSTDESK = "com.carriez.flutter_hbb"
 
 private fun formatLatency(ms: Long): String = if (ms <= 0L) "<1 ms" else "$ms ms"
 
@@ -1052,6 +1068,22 @@ internal fun formatRemoteActionError(
             rawError?.takeIf { it.isNotBlank() } ?: context.getString(R.string.pc_status_offline)
         )
     }
+}
+
+private fun isPackageInstalled(context: Context, packageName: String): Boolean =
+    runCatching { context.packageManager.getLaunchIntentForPackage(packageName) != null }.getOrDefault(false)
+
+private fun launchPackageOrUrl(context: Context, packageName: String, fallbackUrl: String) {
+    val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName)
+    if (launchIntent != null) {
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(launchIntent) }
+        return
+    }
+    val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl)).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(webIntent) }
 }
 
 private fun launchAppOrPlayStore(context: Context, packageName: String) {
@@ -1452,9 +1484,10 @@ private fun ControlCenterQuickRow(
     phoneModeActive: Boolean,
     displayModeEnabled: Boolean,
     isSwitchingDisplayMode: Boolean,
+    streamLabelRes: Int,
     onToggleDisplayMode: () -> Unit,
     onOpenTailscale: () -> Unit,
-    onOpenMoonlight: () -> Unit,
+    onOpenStreamClient: () -> Unit,
     onOpenRustDesk: () -> Unit,
     onCopyTailscaleIp: (String) -> Unit
 ) {
@@ -1475,11 +1508,11 @@ private fun ControlCenterQuickRow(
             label = { Text(stringResource(R.string.pc_shortcut_tailscale)) }
         )
         AssistChip(
-            onClick = onOpenMoonlight,
+            onClick = onOpenStreamClient,
             leadingIcon = {
                 Icon(Icons.Default.SportsEsports, contentDescription = null, modifier = Modifier.size(16.dp))
             },
-            label = { Text(stringResource(R.string.pc_shortcut_moonlight)) }
+            label = { Text(stringResource(streamLabelRes)) }
         )
         AssistChip(
             onClick = onOpenRustDesk,

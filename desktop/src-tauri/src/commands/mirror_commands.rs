@@ -304,6 +304,7 @@ pub async fn download_scrcpy_cmd(
 
         let json: serde_json::Value = serde_json::from_slice(&meta_out.stdout)
             .map_err(|e| format!("Invalid GitHub JSON: {e}"))?;
+        let tag_name = json["tag_name"].as_str().unwrap_or("").trim().to_string();
         let assets = json["assets"]
             .as_array()
             .ok_or_else(|| "No release assets found for scrcpy".to_string())?;
@@ -339,6 +340,9 @@ pub async fn download_scrcpy_cmd(
         let extract_res = archive::extract_all_pro(&temp_zip, &base, None, false, true, None);
         let _ = fs::remove_file(&temp_zip);
         extract_res.map_err(|e| format!("Failed to extract scrcpy: {e}"))?;
+
+        super::addons_commands::save_addon_version(&app_clone, "scrcpy", &tag_name);
+        super::addons_commands::invalidate_update_cache();
 
         Ok(())
     })

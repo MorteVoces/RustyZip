@@ -1,14 +1,20 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use rpr_core::archive;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager};
 
 use crate::models::ProgressPayload;
+
+const UPDATE_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
+static UPDATE_CACHE: OnceLock<Mutex<Option<(Instant, Vec<AddonUpdateInfo>)>>> = OnceLock::new();
+static VERSIONS_FILE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -27,6 +33,18 @@ pub struct AddonInfo {
     pub install_kind: String, // "portable" | "installer"
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddonUpdateInfo {
+    pub id: String,
+    pub name: String,
+    pub installed_version: Option<String>,
+    pub latest_version: Option<String>,
+    pub has_update: bool,
+    pub release_url: String,
+    pub error: Option<String>,
 }
 
 pub(crate) fn silent_cmd(program: &str) -> Command {
@@ -152,6 +170,338 @@ fn app_data_root(app: &AppHandle) -> PathBuf {
     app.path()
         .app_data_dir()
         .unwrap_or_else(|_| std::env::temp_dir().join("rustyzip-desktop"))
+}
+
+fn default_versions_file_path() -> PathBuf {
+    std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("com.rustyzip.desktop")
+        .join("addons")
+        .join("versions.json")
+}
+
+fn versions_file_path(app: &AppHandle) -> PathBuf {
+    app_data_root(app).join("addons").join("versions.json")
+}
+
+fn read_versions_map(path: &Path) -> HashMap<String, String> {
+    let _guard = VERSIONS_FILE_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<HashMap<String, String>>(&s).ok())
+        .unwrap_or_default()
+}
+
+pub(crate) fn save_addon_version(app: &AppHandle, id: &str, tag: &str) {
+    let tag = tag.trim();
+    if tag.is_empty() {
+        return;
+    }
+    let path = versions_file_path(app);
+    let _guard = VERSIONS_FILE_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut map: HashMap<String, String> = fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<HashMap<String, String>>(&s).ok())
+        .unwrap_or_default();
+    map.insert(id.to_string(), tag.to_string());
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(&map) {
+        let _ = fs::write(&path, json);
+    }
+}
+
+fn remove_addon_version(app: &AppHandle, id: &str) {
+    let path = versions_file_path(app);
+    let _guard = VERSIONS_FILE_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return;
+    };
+    let Ok(mut map) = serde_json::from_str::<HashMap<String, String>>(&raw) else {
+        return;
+    };
+    if map.remove(id).is_some() {
+        if let Ok(json) = serde_json::to_string_pretty(&map) {
+            let _ = fs::write(&path, json);
+        }
+    }
+}
+
+pub(crate) fn invalidate_update_cache() {
+    if let Some(cache) = UPDATE_CACHE.get() {
+        if let Ok(mut guard) = cache.lock() {
+            *guard = None;
+        }
+    }
+}
+
+fn parse_first_version_token(line: &str) -> Option<String> {
+    line.split_whitespace()
+        .find(|tok| {
+            let s = tok.trim_start_matches(['v', 'V']);
+            s.chars().next().is_some_and(|c| c.is_ascii_digit())
+        })
+        .map(|s| s.to_string())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedVersion {
+    nums: Vec<u64>,
+    prerelease: Vec<String>,
+}
+
+fn parse_version(raw: &str) -> Option<ParsedVersion> {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_build = trimmed.split('+').next().unwrap_or(trimmed);
+    let (core, pre) = match without_build.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (without_build, None),
+    };
+    let mut nums = Vec::new();
+    for part in core.split('.') {
+        let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.is_empty() {
+            if nums.is_empty() {
+                return None;
+            }
+            break;
+        }
+        nums.push(digits.parse::<u64>().ok()?);
+    }
+    if nums.is_empty() {
+        return None;
+    }
+    let prerelease = match pre {
+        Some(p) if !p.trim().is_empty() => p
+            .trim()
+            .split('.')
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase())
+            .collect(),
+        _ => Vec::new(),
+    };
+    Some(ParsedVersion { nums, prerelease })
+}
+
+pub fn is_newer_version(installed: &str, latest: &str) -> bool {
+    let (Some(inst), Some(lat)) = (parse_version(installed), parse_version(latest)) else {
+        return false;
+    };
+    let max_len = inst.nums.len().max(lat.nums.len());
+    for i in 0..max_len {
+        let a = *inst.nums.get(i).unwrap_or(&0);
+        let b = *lat.nums.get(i).unwrap_or(&0);
+        if a != b {
+            return b > a;
+        }
+    }
+    match (inst.prerelease.is_empty(), lat.prerelease.is_empty()) {
+        (true, true) => false,
+        (false, true) => true,
+        (true, false) => false,
+        (false, false) => {
+            let common = inst.prerelease.len().min(lat.prerelease.len());
+            for i in 0..common {
+                let a = &inst.prerelease[i];
+                let b = &lat.prerelease[i];
+                if a == b {
+                    continue;
+                }
+                return match (a.parse::<u64>(), b.parse::<u64>()) {
+                    (Ok(an), Ok(bn)) => bn > an,
+                    (Ok(_), Err(_)) => true,
+                    (Err(_), Ok(_)) => false,
+                    (Err(_), Err(_)) => b > a,
+                };
+            }
+            lat.prerelease.len() > inst.prerelease.len()
+        }
+    }
+}
+
+fn detect_scrcpy_version(exe_path: Option<&Path>) -> Option<String> {
+    let exe = exe_path?;
+    let out = silent_cmd(exe.to_string_lossy().as_ref())
+        .arg("--version")
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let first = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()?
+        .trim()
+        .to_string();
+    let parts: Vec<&str> = first.split_whitespace().collect();
+    if parts.len() >= 2 && parts[0].eq_ignore_ascii_case("scrcpy") {
+        Some(parts[1].to_string())
+    } else {
+        parse_first_version_token(&first)
+    }
+}
+
+fn detect_tailscale_version(exe_path: Option<&Path>) -> Option<String> {
+    let cli_exe = exe_path
+        .and_then(|p| {
+            let name = p.file_name()?.to_string_lossy().to_ascii_lowercase();
+            if name == "tailscale.exe" {
+                Some(p.to_path_buf())
+            } else {
+                p.parent()
+                    .map(|d| d.join("tailscale.exe"))
+                    .filter(|c| c.is_file())
+            }
+        })
+        .or_else(|| {
+            let candidates = [
+                std::env::var_os("ProgramFiles")
+                    .map(|pf| PathBuf::from(pf).join("Tailscale").join("tailscale.exe")),
+                std::env::var_os("ProgramFiles(x86)")
+                    .map(|pf| PathBuf::from(pf).join("Tailscale").join("tailscale.exe")),
+                Some(PathBuf::from("tailscale.exe")),
+            ];
+            candidates
+                .into_iter()
+                .flatten()
+                .find(|p| p.is_file() || p == Path::new("tailscale.exe"))
+        })?;
+    let out = silent_cmd(cli_exe.to_string_lossy().as_ref())
+        .arg("version")
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let first = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()?
+        .trim()
+        .to_string();
+    parse_first_version_token(&first)
+}
+
+#[cfg(target_os = "windows")]
+fn detect_windows_uninstall_version(targets: &[&str]) -> Option<String> {
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ};
+    use winreg::RegKey;
+
+    let roots = [
+        (
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
+        (
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
+        (
+            HKEY_CURRENT_USER,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
+    ];
+
+    for (hive, subkey_path) in roots {
+        let root = RegKey::predef(hive);
+        let Ok(uninstall_key) = root.open_subkey_with_flags(subkey_path, KEY_READ) else {
+            continue;
+        };
+        for key_name in uninstall_key.enum_keys().flatten() {
+            let Ok(entry) = uninstall_key.open_subkey_with_flags(&key_name, KEY_READ) else {
+                continue;
+            };
+            let Ok(display_name) = entry.get_value::<String, _>("DisplayName") else {
+                continue;
+            };
+            let name_lower = display_name.trim().to_ascii_lowercase();
+            let matched = targets.iter().any(|target| {
+                let t = target.to_ascii_lowercase();
+                if name_lower == t {
+                    return true;
+                }
+                let Some(rest) = name_lower.strip_prefix(&t) else {
+                    return false;
+                };
+                if !rest.starts_with([' ', '-', '_', '/', '(']) {
+                    return false;
+                }
+                if t == "apollo" {
+                    let after = rest.trim_start_matches([' ', '-', '_', '/']);
+                    let looks_versioned = after
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_digit() || c == 'v');
+                    let publisher_ok = entry
+                        .get_value::<String, _>("Publisher")
+                        .is_ok_and(|p| p.to_ascii_lowercase().contains("classicoldsong"));
+                    let loc_ok = entry
+                        .get_value::<String, _>("InstallLocation")
+                        .is_ok_and(|l| l.to_ascii_lowercase().contains("\\apollo"));
+                    looks_versioned || publisher_ok || loc_ok
+                } else {
+                    true
+                }
+            });
+            if !matched {
+                continue;
+            }
+            if let Ok(version) = entry.get_value::<String, _>("DisplayVersion") {
+                let trimmed = version.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "windows"))]
+fn detect_windows_uninstall_version(_targets: &[&str]) -> Option<String> {
+    None
+}
+
+fn detect_installed_addon_version_with_map(
+    id: &str,
+    exe_path: Option<&Path>,
+    versions: &HashMap<String, String>,
+) -> Option<String> {
+    if let Some(v) = versions
+        .get(id)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        return Some(v.to_string());
+    }
+    match id {
+        "scrcpy" => detect_scrcpy_version(exe_path),
+        "tailscale" => detect_tailscale_version(exe_path)
+            .or_else(|| detect_windows_uninstall_version(&["Tailscale"])),
+        "apollo" => detect_windows_uninstall_version(&["Apollo"]),
+        "sunshine" => detect_windows_uninstall_version(&["Sunshine"]),
+        "rustdesk" => detect_windows_uninstall_version(&["RustDesk"]),
+        "deskflow" => detect_windows_uninstall_version(&["Deskflow"]),
+        _ => None,
+    }
+}
+
+pub fn detect_installed_addon_version(id: &str, exe_path: Option<&Path>) -> Option<String> {
+    let versions = read_versions_map(&default_versions_file_path());
+    detect_installed_addon_version_with_map(id, exe_path, &versions)
 }
 
 fn addon_dir(app: &AppHandle, id: &str) -> PathBuf {
@@ -430,14 +780,20 @@ pub fn list_addons_cmd(app: AppHandle) -> Vec<AddonInfo> {
         .collect()
 }
 
-fn fetch_latest_github_asset(
+fn fetch_latest_github_release(
     repo: &str,
-    predicate: &dyn Fn(&str) -> bool,
-) -> Result<(String, String, u64), String> {
+    timeout_secs: u32,
+) -> Result<serde_json::Value, String> {
     let api_url = format!("https://api.github.com/repos/{repo}/releases/latest");
+    let max_time = timeout_secs.to_string();
+    let connect_timeout = timeout_secs.min(5).to_string();
     let out = silent_cmd("curl.exe")
         .args([
             "-fsSL",
+            "--connect-timeout",
+            &connect_timeout,
+            "--max-time",
+            &max_time,
             "-H",
             "Accept: application/vnd.github+json",
             "-H",
@@ -447,13 +803,25 @@ fn fetch_latest_github_asset(
         .output()
         .map_err(|e| format!("Failed to query GitHub for {repo}: {e}"))?;
     if !out.status.success() {
-        return Err(format!(
-            "GitHub release lookup failed for {repo}: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            format!(
+                "GitHub release lookup failed for {repo} (exit {:?})",
+                out.status.code()
+            )
+        } else {
+            format!("GitHub release lookup failed for {repo}: {err}")
+        });
     }
-    let json: serde_json::Value =
-        serde_json::from_slice(&out.stdout).map_err(|e| format!("Invalid GitHub JSON: {e}"))?;
+    serde_json::from_slice(&out.stdout).map_err(|e| format!("Invalid GitHub JSON for {repo}: {e}"))
+}
+
+fn fetch_latest_github_asset(
+    repo: &str,
+    predicate: &dyn Fn(&str) -> bool,
+) -> Result<(String, String, String, u64), String> {
+    let json = fetch_latest_github_release(repo, 15)?;
+    let tag_name = json["tag_name"].as_str().unwrap_or("").trim().to_string();
     let assets = json["assets"]
         .as_array()
         .ok_or_else(|| format!("No release assets found for {repo}"))?;
@@ -470,7 +838,179 @@ fn fetch_latest_github_asset(
         .ok_or_else(|| "Missing download URL".to_string())?
         .to_string();
     let size = asset["size"].as_u64().unwrap_or(0);
-    Ok((name, url, size))
+    Ok((tag_name, name, url, size))
+}
+
+struct UpdateCheckTarget {
+    id: &'static str,
+    version_key: &'static str,
+    name: &'static str,
+    repo: &'static str,
+    fallback_url: &'static str,
+    exe_path: Option<PathBuf>,
+}
+
+#[tauri::command]
+pub async fn check_addon_updates_cmd(
+    app: AppHandle,
+    force: Option<bool>,
+) -> Vec<AddonUpdateInfo> {
+    let force_refresh = force.unwrap_or(false);
+    if !force_refresh {
+        let cache = UPDATE_CACHE.get_or_init(|| Mutex::new(None));
+        if let Ok(guard) = cache.lock() {
+            if let Some((checked_at, ref cached)) = *guard {
+                if checked_at.elapsed() < UPDATE_CACHE_TTL {
+                    return cached.clone();
+                }
+            }
+        }
+    }
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut targets: Vec<UpdateCheckTarget> = Vec::new();
+
+        if let Some(exe) = resolve_addon_exe(&app, "scrcpy") {
+            targets.push(UpdateCheckTarget {
+                id: "scrcpy",
+                version_key: "scrcpy",
+                name: "scrcpy",
+                repo: "Genymobile/scrcpy",
+                fallback_url: "https://github.com/Genymobile/scrcpy/releases",
+                exe_path: Some(exe),
+            });
+        }
+
+        if let Some(exe) = resolve_addon_exe(&app, "deskflow") {
+            targets.push(UpdateCheckTarget {
+                id: "deskflow",
+                version_key: "deskflow",
+                name: "Deskflow",
+                repo: "deskflow/deskflow",
+                fallback_url: "https://github.com/deskflow/deskflow/releases",
+                exe_path: Some(exe),
+            });
+        }
+
+        let apollo_exe = resolve_apollo_exe(&app);
+        let sunshine_exe = resolve_legacy_sunshine_exe(&app);
+        let (apollo_svc, _) =
+            crate::commands::hub_commands::query_windows_service("ApolloService");
+        let (sunshine_svc, _) =
+            crate::commands::hub_commands::query_windows_service("SunshineService");
+        if apollo_svc || apollo_exe.is_some() {
+            targets.push(UpdateCheckTarget {
+                id: "sunshine",
+                version_key: "apollo",
+                name: "Apollo",
+                repo: "ClassicOldSong/Apollo",
+                fallback_url: "https://github.com/ClassicOldSong/Apollo/releases",
+                exe_path: apollo_exe,
+            });
+        } else if sunshine_svc || sunshine_exe.is_some() {
+            targets.push(UpdateCheckTarget {
+                id: "sunshine",
+                version_key: "sunshine",
+                name: "Sunshine",
+                repo: "SunshineStream/Sunshine",
+                fallback_url: "https://github.com/SunshineStream/Sunshine/releases",
+                exe_path: sunshine_exe,
+            });
+        }
+
+        if let Some(exe) = resolve_addon_exe(&app, "rustdesk") {
+            targets.push(UpdateCheckTarget {
+                id: "rustdesk",
+                version_key: "rustdesk",
+                name: "RustDesk",
+                repo: "rustdesk/rustdesk",
+                fallback_url: "https://github.com/rustdesk/rustdesk/releases",
+                exe_path: Some(exe),
+            });
+        }
+
+        if let Some(exe) = resolve_addon_exe(&app, "tailscale") {
+            targets.push(UpdateCheckTarget {
+                id: "tailscale",
+                version_key: "tailscale",
+                name: "Tailscale",
+                repo: "tailscale/tailscale",
+                fallback_url: "https://tailscale.com/download/windows",
+                exe_path: Some(exe),
+            });
+        }
+
+        let versions = read_versions_map(&versions_file_path(&app));
+
+        let results: Vec<AddonUpdateInfo> = std::thread::scope(|s| {
+            let handles: Vec<_> = targets
+                .iter()
+                .map(|target| {
+                    let versions_ref = &versions;
+                    s.spawn(move || {
+                        let installed_version = detect_installed_addon_version_with_map(
+                            target.version_key,
+                            target.exe_path.as_deref(),
+                            versions_ref,
+                        );
+                        match fetch_latest_github_release(target.repo, 8) {
+                            Ok(json) => {
+                                let latest_version = json["tag_name"]
+                                    .as_str()
+                                    .map(str::trim)
+                                    .filter(|v| !v.is_empty())
+                                    .map(str::to_string);
+                                let release_url = json["html_url"]
+                                    .as_str()
+                                    .map(str::trim)
+                                    .filter(|u| !u.is_empty())
+                                    .unwrap_or(target.fallback_url)
+                                    .to_string();
+                                let has_update = match (
+                                    installed_version.as_deref(),
+                                    latest_version.as_deref(),
+                                ) {
+                                    (Some(inst), Some(lat)) => is_newer_version(inst, lat),
+                                    _ => false,
+                                };
+                                AddonUpdateInfo {
+                                    id: target.id.to_string(),
+                                    name: target.name.to_string(),
+                                    installed_version,
+                                    latest_version,
+                                    has_update,
+                                    release_url,
+                                    error: None,
+                                }
+                            }
+                            Err(err) => AddonUpdateInfo {
+                                id: target.id.to_string(),
+                                name: target.name.to_string(),
+                                installed_version,
+                                latest_version: None,
+                                has_update: false,
+                                release_url: target.fallback_url.to_string(),
+                                error: Some(err),
+                            },
+                        }
+                    })
+                })
+                .collect();
+
+            handles
+                .into_iter()
+                .filter_map(|h| h.join().ok())
+                .collect()
+        });
+
+        let cache = UPDATE_CACHE.get_or_init(|| Mutex::new(None));
+        if let Ok(mut guard) = cache.lock() {
+            *guard = Some((Instant::now(), results.clone()));
+        }
+        results
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -507,6 +1047,7 @@ pub async fn install_addon_cmd(
                 .arg(&dest_file)
                 .spawn()
                 .map_err(|e| format!("Failed to launch Tailscale MSI installer: {e}"))?;
+            invalidate_update_cache();
             return Ok(());
         }
 
@@ -574,7 +1115,7 @@ pub async fn install_addon_cmd(
                 _ => return Err(format!("Unknown add-on: {id_clone}")),
             };
 
-        let (asset_name, download_url, expected_size) =
+        let (tag_name, asset_name, download_url, expected_size) =
             fetch_latest_github_asset(repo, asset_pred.as_ref())?;
         let safe_name: String = asset_name
             .chars()
@@ -634,6 +1175,14 @@ pub async fn install_addon_cmd(
                 .spawn()
                 .map_err(|e| format!("Failed to launch installer: {e}"))?;
         }
+
+        let version_key = if id_clone == "sunshine" || id_clone == "apollo" {
+            "apollo"
+        } else {
+            id_clone.as_str()
+        };
+        save_addon_version(&app_clone, version_key, &tag_name);
+        invalidate_update_cache();
 
         Ok(())
     })
@@ -698,10 +1247,14 @@ pub fn uninstall_addon_cmd(app: AppHandle, id: String) -> Result<AddonInfo, Stri
         if managed_apollo.exists() {
             fs::remove_dir_all(&managed_apollo)
                 .map_err(|e| format!("Failed to remove Apollo (close it first if running): {e}"))?;
+            remove_addon_version(&app, "apollo");
+            invalidate_update_cache();
         } else if managed_sunshine.exists() {
             fs::remove_dir_all(&managed_sunshine).map_err(|e| {
                 format!("Failed to remove Sunshine (close it first if running): {e}")
             })?;
+            remove_addon_version(&app, "sunshine");
+            invalidate_update_cache();
         } else {
             let (apollo_svc, _) =
                 crate::commands::hub_commands::query_windows_service("ApolloService");
@@ -733,6 +1286,8 @@ pub fn uninstall_addon_cmd(app: AppHandle, id: String) -> Result<AddonInfo, Stri
     if managed.exists() {
         fs::remove_dir_all(&managed)
             .map_err(|e| format!("Failed to remove {id} (close it first if running): {e}"))?;
+        remove_addon_version(&app, &id);
+        invalidate_update_cache();
     } else if resolve_addon_exe(&app, &id).is_some() {
         #[cfg(target_os = "windows")]
         let _ = silent_cmd("cmd")
@@ -743,4 +1298,46 @@ pub fn uninstall_addon_cmd(app: AppHandle, id: String) -> Result<AddonInfo, Stri
         ));
     }
     build_addon_info(&app, &id).ok_or_else(|| format!("Unknown add-on: {id}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semver_comparison_handles_tags_segments_and_prereleases() {
+        assert!(is_newer_version("v0.3.5", "v0.4.0"));
+        assert!(is_newer_version("0.3.5", "v0.3.6"));
+        assert!(is_newer_version("3.1", "v3.1.1"));
+        assert!(is_newer_version("1.80.0", "v1.82.0"));
+        assert!(is_newer_version("1.2.3.4", "1.2.3.5"));
+        assert!(is_newer_version("2025.122.141614", "v2025.628.100000"));
+        assert!(is_newer_version("v1.0.0-alpha.1", "v1.0.0-beta.1"));
+        assert!(is_newer_version("v1.0.0-rc.1", "v1.0.0-rc.2"));
+        assert!(is_newer_version("v1.0.0-rc.2", "v1.0.0-rc.10"));
+        assert!(is_newer_version("v1.0.0-rc.1", "v1.0.0"));
+
+        assert!(!is_newer_version("3.1", "v3.1.0"));
+        assert!(!is_newer_version("v3.2.0", "3.2.0"));
+        assert!(!is_newer_version("1.2.3.4", "1.2.3"));
+        assert!(!is_newer_version("v1.0.0", "v1.0.0-rc.1"));
+        assert!(!is_newer_version("1.82.0", "1.80.0"));
+        assert!(!is_newer_version("v1.0.0+build.1", "v1.0.0+build.2"));
+        assert!(!is_newer_version("unknown", "v1.0.0"));
+        assert!(!is_newer_version("v1.0.0", "invalid"));
+        assert!(!is_newer_version("", "v1.0.0"));
+    }
+
+    #[test]
+    fn parses_first_version_token() {
+        assert_eq!(
+            parse_first_version_token("scrcpy 3.1 <https://github.com/Genymobile/scrcpy>"),
+            Some("3.1".to_string())
+        );
+        assert_eq!(
+            parse_first_version_token("1.80.0"),
+            Some("1.80.0".to_string())
+        );
+        assert_eq!(parse_first_version_token("no version here"), None);
+    }
 }

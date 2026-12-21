@@ -656,4 +656,22 @@
     <string name="pc_power_restart_scheduled">Restart PC dijadwalkan dalam 5 detik</string>
     <string name="pc_power_shutdown_scheduled">Shutdown PC dijadwalkan dalam 5 detik</string>
     <string name="pc_power_action_failed">Perintah daya gagal: %1$s</string>
+
+    <!-- v3.2.0 Artemis Default Utama & Pembaruan Terpadu -->
+    <string name="pc_shortcut_artemis">Artemis</string>
+    <string name="remote_pc_artemis_desc">60–120 FPS, latensi super rendah fork Moonlight (pasangan Apollo/Sunshine di PC). Terbaik untuk gaming &amp; Wi-Fi rumah.</string>
+    <string name="remote_pc_moonlight_legacy_badge">Lama</string>
+    <string name="remote_pc_get_artemis">Pasang Artemis</string>
+    <string name="remote_pc_fetching_release">Mengambil rilis terbaru…</string>
+    <string name="update_unified_title">Pembaruan Aplikasi</string>
+    <string name="update_addons_header">Add-on Terpasang</string>
+    <string name="update_addon_up_to_date">Versi terbaru (v%1$s)</string>
+    <string name="update_addon_available">v%1$s → v%2$s</string>
+    <string name="update_addon_action">Perbarui</string>
+    <string name="update_addon_error">Gagal periksa: %1$s</string>
+    <string name="update_app_up_to_date_short">Versi terbaru (v%1$s)</string>
+    <string name="update_summary_all_current">Semua aplikasi terbaru (v%1$s)</string>
+    <string name="update_summary_available_count">%1$d pembaruan tersedia</string>
+    <string name="update_summary_rustyzip_label">RustyZip Android</string>
+    <string name="update_no_addons_installed">Belum ada add-on pendamping terpasang (Artemis / RustDesk).</string>
 </resources>

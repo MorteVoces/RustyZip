@@ -9,6 +9,7 @@ import com.rustyzip.app.core.ArchiveFormat
 import com.rustyzip.app.core.ArchiveJobState
 import com.rustyzip.app.core.BatchCompressPack
 import com.rustyzip.app.core.CacheManager
+import com.rustyzip.app.core.CompanionApkAsset
 import com.rustyzip.app.core.CompressResult
 import com.rustyzip.app.core.CompressionMode
 import com.rustyzip.app.core.DefaultArchiveJobRunner
@@ -1907,5 +1908,92 @@ class CoreModulesTest {
         val badJson = NativeEngine.parsePowerActionResultJson("{invalid")
         assertFalse(badJson.ok)
         assertTrue(badJson.error!!.isNotBlank())
+    }
+
+    @Test
+    fun appUpdater_isNewerAddonVersion_handlesPrefixesAndArtemisTags() {
+        assertTrue(AppUpdater.isNewerAddonVersion("1.3.9", "1.3.10"))
+        assertTrue(AppUpdater.isNewerAddonVersion("1.2.3", "v1.2.4-artemis"))
+        assertTrue(AppUpdater.isNewerAddonVersion("v1.2.3-artemis", "v1.3.0-artemis"))
+        assertTrue(AppUpdater.isNewerAddonVersion("1.2.3-artemis", "V1.2.4"))
+        assertTrue(AppUpdater.isNewerAddonVersion("1.3", "1.3.1"))
+        assertTrue(AppUpdater.isNewerAddonVersion("12.0", "artemis-v12.1.0"))
+
+        assertFalse(AppUpdater.isNewerAddonVersion("1.3.9", "1.3.9"))
+        assertFalse(AppUpdater.isNewerAddonVersion("1.2.3", "v1.2.3-artemis"))
+        assertFalse(AppUpdater.isNewerAddonVersion("v1.2.3-artemis", "1.2.3"))
+        assertFalse(AppUpdater.isNewerAddonVersion("1.3.10", "1.3.9"))
+        assertFalse(AppUpdater.isNewerAddonVersion("1.3.0", "1.3"))
+        assertFalse(AppUpdater.isNewerAddonVersion("v2.0.0-artemis", "v1.9.9-artemis"))
+        assertFalse(AppUpdater.isNewerAddonVersion("", "1.0.0"))
+        assertFalse(AppUpdater.isNewerAddonVersion("1.0.0", ""))
+        assertFalse(AppUpdater.isNewerAddonVersion("dev", "1.0.0"))
+    }
+
+    @Test
+    fun appUpdater_selectArtemisApk_prefersNonRootReleaseUniversalOrArm64() {
+        val base = "https://github.com/ClassicOldSong/moonlight-android/releases/download/v1.0"
+        fun asset(name: String) = CompanionApkAsset(name, "$base/$name", 10_000_000L)
+
+        // Excludes root-only and debug builds
+        val mixed = listOf(
+            asset("app-root-release.apk"),
+            asset("artemis-nonRoot-debug.apk"),
+            asset("artemis-nonRoot-release.apk")
+        )
+        assertEquals("artemis-nonRoot-release.apk", AppUpdater.selectArtemisApk(mixed)?.fileName)
+
+        // Prefers matching device ABI (arm64-v8a) over wrong ABIs
+        val perAbi = listOf(
+            asset("app-root-release.apk"),
+            asset("app-nonRoot-armeabi-v7a-release.apk"),
+            asset("app-nonRoot-arm64-v8a-release.apk"),
+            asset("app-nonRoot-x86_64-release.apk")
+        )
+        assertEquals(
+            "app-nonRoot-arm64-v8a-release.apk",
+            AppUpdater.selectArtemisApk(perAbi, listOf("arm64-v8a"))?.fileName
+        )
+
+        // Picks universal cleanly when device ABI doesn't have an exact match
+        val universalVsWrongAbi = listOf(
+            asset("app-nonRoot-x86_64-release.apk"),
+            asset("artemis-nonRoot-universal-release.apk")
+        )
+        assertEquals(
+            "artemis-nonRoot-universal-release.apk",
+            AppUpdater.selectArtemisApk(universalVsWrongAbi, listOf("arm64-v8a"))?.fileName
+        )
+
+        // Falls back to arm64-v8a when supportedAbis is empty
+        val arm64VsArmv7 = listOf(
+            asset("artemis-armeabi-v7a-release.apk"),
+            asset("artemis-arm64-v8a-release.apk")
+        )
+        assertEquals("artemis-arm64-v8a-release.apk", AppUpdater.selectArtemisApk(arm64VsArmv7)?.fileName)
+
+        // Handles Artemis game flavor naming and ignores root_game
+        val gameFlavor = listOf(
+            asset("app-root_game-release.apk"),
+            asset("app-nonRoot_game-release.apk")
+        )
+        assertEquals("app-nonRoot_game-release.apk", AppUpdater.selectArtemisApk(gameFlavor)?.fileName)
+
+        // Ignores non-APK files and returns null when none exist
+        assertNull(AppUpdater.selectArtemisApk(listOf(asset("checksums.txt"))))
+        assertNull(AppUpdater.selectArtemisApk(emptyList()))
+    }
+
+    @Test
+    fun appUpdater_isTrustedDownloadUrl_enforcesStrictAllowlist() {
+        assertTrue(AppUpdater.isTrustedDownloadUrl("https://github.com/ClassicOldSong/moonlight-android/releases/download/v1/artemis.apk"))
+        assertTrue(AppUpdater.isTrustedDownloadUrl("https://objects.githubusercontent.com/github-production-release-asset/123.apk"))
+        assertTrue(AppUpdater.isTrustedDownloadUrl("https://release-assets.githubusercontent.com/asset.apk"))
+
+        assertFalse(AppUpdater.isTrustedDownloadUrl("http://github.com/org/repo/releases/download/v1/app.apk"))
+        assertFalse(AppUpdater.isTrustedDownloadUrl("https://github.com.evil.com/app.apk"))
+        assertFalse(AppUpdater.isTrustedDownloadUrl("https://evil.example.com/app.apk"))
+        assertFalse(AppUpdater.isTrustedDownloadUrl("https://github.com@evil.com/app.apk"))
+        assertFalse(AppUpdater.isTrustedDownloadUrl(""))
     }
 }

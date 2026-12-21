@@ -31,6 +31,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -41,7 +42,6 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Monitor
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -104,11 +104,6 @@ import java.io.File
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
-private const val PKG_MOONLIGHT = "com.limelight"
-private const val PKG_RUSTDESK = "com.carriez.flutter_hbb"
-private const val URL_MOONLIGHT_RELEASES = "https://github.com/moonlight-stream/moonlight-android/releases/latest"
-private const val URL_RUSTDESK_RELEASES = "https://github.com/rustdesk/rustdesk/releases/latest"
-
 @OptIn(ExperimentalCoroutinesApi::class)
 private val RemoteInputDispatcher = Dispatchers.IO.limitedParallelism(1)
 
@@ -131,9 +126,6 @@ private fun openUrl(context: Context, url: String) {
         context.startActivity(intent)
     }
 }
-
-private const val REPO_MOONLIGHT = "moonlight-stream/moonlight-android"
-private const val REPO_RUSTDESK = "rustdesk/rustdesk"
 
 private data class CompanionDownloadState(
     val appId: String,
@@ -290,12 +282,18 @@ fun RemotePcScreen(
                 actions = {
                     FilledTonalButton(
                         onClick = {
-                            val hasMoonlight = isPackageInstalled(context, PKG_MOONLIGHT)
-                            val hasRustDesk = isPackageInstalled(context, PKG_RUSTDESK)
-                            if (hasMoonlight && !hasRustDesk) {
-                                launchPackage(context, PKG_MOONLIGHT)
-                            } else if (hasRustDesk && !hasMoonlight) {
-                                launchPackage(context, PKG_RUSTDESK)
+                            val hasArtemis = isPackageInstalled(context, AppUpdater.PKG_ARTEMIS)
+                            val hasLegacyMoonlight = isPackageInstalled(context, AppUpdater.PKG_MOONLIGHT_LEGACY)
+                            val streamPkg = when {
+                                hasArtemis -> AppUpdater.PKG_ARTEMIS
+                                hasLegacyMoonlight -> AppUpdater.PKG_MOONLIGHT_LEGACY
+                                else -> null
+                            }
+                            val hasRustDesk = isPackageInstalled(context, AppUpdater.PKG_RUSTDESK)
+                            if (streamPkg != null && !hasRustDesk) {
+                                launchPackage(context, streamPkg)
+                            } else if (hasRustDesk && streamPkg == null) {
+                                launchPackage(context, AppUpdater.PKG_RUSTDESK)
                             } else {
                                 showLiveScreenSheet = true
                             }
@@ -603,8 +601,10 @@ fun RemotePcScreen(
     }
 
     if (showLiveScreenSheet) {
-        val hasMoonlight = isPackageInstalled(context, PKG_MOONLIGHT)
-        val hasRustDesk = isPackageInstalled(context, PKG_RUSTDESK)
+        val hasArtemis = isPackageInstalled(context, AppUpdater.PKG_ARTEMIS)
+        val hasLegacyMoonlight = isPackageInstalled(context, AppUpdater.PKG_MOONLIGHT_LEGACY)
+        val showLegacyFallback = !hasArtemis && hasLegacyMoonlight
+        val hasRustDesk = isPackageInstalled(context, AppUpdater.PKG_RUSTDESK)
         ModalBottomSheet(
             onDismissRequest = { showLiveScreenSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -627,8 +627,8 @@ fun RemotePcScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                // Moonlight (+ Sunshine on PC)
-                val mlDl = companionDl?.takeIf { it.appId == "moonlight" }
+                // Artemis (primary GPU streaming client) with legacy Moonlight fallback
+                val artemisDl = companionDl?.takeIf { it.appId == "artemis" }
                 OutlinedCard(shape = RoundedCornerShape(16.dp)) {
                     Column(
                         modifier = Modifier
@@ -648,28 +648,53 @@ fun RemotePcScreen(
                                 modifier = Modifier.size(28.dp)
                             )
                             Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text("Moonlight", fontWeight = FontWeight.SemiBold)
-                                    if (hasMoonlight) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = if (showLegacyFallback) "Moonlight" else "Artemis",
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    if (showLegacyFallback) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.secondaryContainer,
+                                            shape = RoundedCornerShape(6.dp)
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.remote_pc_moonlight_legacy_badge),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    if (hasArtemis || showLegacyFallback) {
                                         Icon(Icons.Default.CheckCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
                                     }
                                 }
                                 Text(
-                                    text = stringResource(R.string.remote_pc_moonlight_desc),
+                                    text = stringResource(
+                                        if (showLegacyFallback) R.string.remote_pc_moonlight_desc
+                                        else R.string.remote_pc_artemis_desc
+                                    ),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            if (hasMoonlight) {
+                            if (hasArtemis || showLegacyFallback) {
                                 Button(onClick = {
                                     showLiveScreenSheet = false
-                                    launchPackage(context, PKG_MOONLIGHT)
+                                    launchPackage(
+                                        context,
+                                        if (hasArtemis) AppUpdater.PKG_ARTEMIS else AppUpdater.PKG_MOONLIGHT_LEGACY
+                                    )
                                 }) {
-                                    Icon(Icons.Default.OpenInNew, null, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.AutoMirrored.Filled.OpenInNew, null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text(stringResource(R.string.remote_pc_open))
                                 }
-                            } else if (mlDl != null && mlDl.error == null) {
+                            } else if (artemisDl != null && artemisDl.error == null) {
                                 IconButton(onClick = { cancelCompanionDownload() }) {
                                     Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_cancel))
                                 }
@@ -677,8 +702,8 @@ fun RemotePcScreen(
                                 OutlinedButton(
                                     enabled = companionDl == null || companionDl?.error != null,
                                     onClick = {
-                                        startCompanionDownload("moonlight", REPO_MOONLIGHT) { assets ->
-                                            AppUpdater.selectMoonlightApk(assets)
+                                        startCompanionDownload("artemis", AppUpdater.REPO_ARTEMIS) { assets ->
+                                            AppUpdater.selectArtemisApk(assets, Build.SUPPORTED_ABIS.toList())
                                         }
                                     }
                                 ) {
@@ -688,34 +713,53 @@ fun RemotePcScreen(
                                 }
                             }
                         }
-                        if (mlDl != null && mlDl.error == null) {
-                            if (mlDl.fetching || mlDl.totalBytes <= 0L) {
+                        if (showLegacyFallback && (artemisDl == null || artemisDl.error != null)) {
+                            TextButton(
+                                enabled = companionDl == null || companionDl?.error != null,
+                                onClick = {
+                                    startCompanionDownload("artemis", AppUpdater.REPO_ARTEMIS) { assets ->
+                                        AppUpdater.selectArtemisApk(assets, Build.SUPPORTED_ABIS.toList())
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Icon(Icons.Default.Download, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.remote_pc_get_artemis))
+                            }
+                        }
+                        if (artemisDl != null && artemisDl.error == null) {
+                            if (artemisDl.fetching || artemisDl.totalBytes <= 0L) {
                                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                             } else {
                                 LinearProgressIndicator(
-                                    progress = { (mlDl.downloadedBytes.toFloat() / mlDl.totalBytes.toFloat()).coerceIn(0f, 1f) },
+                                    progress = { (artemisDl.downloadedBytes.toFloat() / artemisDl.totalBytes.toFloat()).coerceIn(0f, 1f) },
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }
-                            val pct = if (mlDl.totalBytes > 0L) ((mlDl.downloadedBytes * 100) / mlDl.totalBytes).toInt() else 0
+                            val pct = if (artemisDl.totalBytes > 0L) ((artemisDl.downloadedBytes * 100) / artemisDl.totalBytes).toInt() else 0
                             Text(
-                                text = if (mlDl.fetching) "Fetching latest release..." else "${Formatters.formatSize(mlDl.downloadedBytes)} / ${Formatters.formatSize(mlDl.totalBytes)} ($pct%)",
+                                text = if (artemisDl.fetching) {
+                                    stringResource(R.string.remote_pc_fetching_release)
+                                } else {
+                                    "${Formatters.formatSize(artemisDl.downloadedBytes)} / ${Formatters.formatSize(artemisDl.totalBytes)} ($pct%)"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                        } else if (mlDl?.error != null) {
+                        } else if (artemisDl?.error != null) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = mlDl.error,
+                                    text = artemisDl.error,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.error,
                                     modifier = Modifier.weight(1f)
                                 )
-                                TextButton(onClick = { openUrl(context, URL_MOONLIGHT_RELEASES) }) {
+                                TextButton(onClick = { openUrl(context, AppUpdater.URL_ARTEMIS_RELEASES) }) {
                                     Text("GitHub")
                                 }
                             }
@@ -759,9 +803,9 @@ fun RemotePcScreen(
                             if (hasRustDesk) {
                                 Button(onClick = {
                                     showLiveScreenSheet = false
-                                    launchPackage(context, PKG_RUSTDESK)
+                                    launchPackage(context, AppUpdater.PKG_RUSTDESK)
                                 }) {
-                                    Icon(Icons.Default.OpenInNew, null, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.AutoMirrored.Filled.OpenInNew, null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text(stringResource(R.string.remote_pc_open))
                                 }
@@ -773,7 +817,7 @@ fun RemotePcScreen(
                                 OutlinedButton(
                                     enabled = companionDl == null || companionDl?.error != null,
                                     onClick = {
-                                        startCompanionDownload("rustdesk", REPO_RUSTDESK) { assets ->
+                                        startCompanionDownload("rustdesk", AppUpdater.REPO_RUSTDESK) { assets ->
                                             AppUpdater.selectRustDeskApk(assets, Build.SUPPORTED_ABIS.toList())
                                         }
                                     }
@@ -795,7 +839,11 @@ fun RemotePcScreen(
                             }
                             val pct = if (rdDl.totalBytes > 0L) ((rdDl.downloadedBytes * 100) / rdDl.totalBytes).toInt() else 0
                             Text(
-                                text = if (rdDl.fetching) "Fetching latest release..." else "${Formatters.formatSize(rdDl.downloadedBytes)} / ${Formatters.formatSize(rdDl.totalBytes)} ($pct%)",
+                                text = if (rdDl.fetching) {
+                                    stringResource(R.string.remote_pc_fetching_release)
+                                } else {
+                                    "${Formatters.formatSize(rdDl.downloadedBytes)} / ${Formatters.formatSize(rdDl.totalBytes)} ($pct%)"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -811,7 +859,7 @@ fun RemotePcScreen(
                                     color = MaterialTheme.colorScheme.error,
                                     modifier = Modifier.weight(1f)
                                 )
-                                TextButton(onClick = { openUrl(context, URL_RUSTDESK_RELEASES) }) {
+                                TextButton(onClick = { openUrl(context, AppUpdater.URL_RUSTDESK_RELEASES) }) {
                                     Text("GitHub")
                                 }
                             }

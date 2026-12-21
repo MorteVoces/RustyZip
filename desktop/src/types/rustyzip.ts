@@ -416,3 +416,13 @@ export type DocumentViewerTarget =
       name: string;
       password?: string | null;
     };
+
+export interface AddonUpdateInfo {
+  id: string;
+  name: string;
+  installedVersion: string | null;
+  latestVersion: string | null;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  error: string | null;
+}

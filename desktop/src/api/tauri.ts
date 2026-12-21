@@ -1,6 +1,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
+  AddonUpdateInfo,
   ArchiveEntry,
   CompressProRequest,
   CompressProResult,
@@ -728,6 +729,9 @@ export const api = {
   launchAddon: (id: string) => invoke<void>("launch_addon_cmd", { id }),
 
   uninstallAddon: (id: string) => invoke<AddonInfo>("uninstall_addon_cmd", { id }),
+
+  checkAddonUpdates: (force?: boolean) =>
+    invoke<AddonUpdateInfo[]>("check_addon_updates_cmd", { force: force ?? false }),
 
   getMirrorStatus: () => invoke<MirrorStatus>("get_mirror_status_cmd"),
 

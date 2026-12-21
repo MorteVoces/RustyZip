@@ -1,12 +1,15 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
+  AlertCircle,
   Check,
+  CheckCircle2,
   ChevronDown,
   Download,
   ExternalLink,
   FileText,
   HardDriveDownload,
   Laptop,
+  Loader2,
   Moon,
   MousePointerClick,
   Palette,
@@ -21,7 +24,6 @@ import {
 } from "lucide-react";
 import {
   api,
-  checkGitHubUpdates,
   formatBytes,
   GITHUB_RELEASES_URL,
   type GitHubUpdateInfo,
@@ -29,6 +31,7 @@ import {
 import { AddonsSection } from "../AddonsSection";
 import type {
   AccentPalette,
+  AddonUpdateInfo,
   DesktopSettings,
   LinkConfig,
   SurfaceMode,
@@ -39,11 +42,28 @@ interface SettingsViewProps {
   linkConfig: LinkConfig | null;
   contextMenuEnabled: boolean;
   appVersion: string;
+  updateInfo: GitHubUpdateInfo | null;
+  updateError: string | null;
+  addonUpdates: AddonUpdateInfo[] | null;
+  checkingUpdates: boolean;
+  updatingAddonIds: string[];
+  addonUpdateProgress: Record<string, { current: number; total: number; message: string }>;
+  onCheckAllUpdates: () => Promise<void>;
+  onUpdateAddon: (addon: AddonUpdateInfo) => Promise<void>;
+  onUpdateAllAddons: (addons: AddonUpdateInfo[]) => Promise<void>;
+  onClearUpdateError: () => void;
   onSaveSettings: (next: DesktopSettings) => Promise<void>;
   onSelectSurface: (surface: SurfaceMode) => Promise<void>;
   onUpdateLinkConfig: (next: LinkConfig) => Promise<void>;
   onToggleContextMenu: (enabled: boolean) => Promise<void>;
   onNotify?: (msg: string, isError?: boolean) => void;
+}
+
+function formatVersionTag(version: string | null | undefined): string {
+  if (!version) return "Unknown";
+  const trimmed = version.trim();
+  if (!trimmed) return "Unknown";
+  return /^v/i.test(trimmed) ? trimmed : `v${trimmed}`;
 }
 
 const SURFACES: Array<{
@@ -158,6 +178,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   linkConfig,
   contextMenuEnabled,
   appVersion,
+  updateInfo,
+  updateError,
+  addonUpdates,
+  checkingUpdates,
+  updatingAddonIds,
+  addonUpdateProgress,
+  onCheckAllUpdates,
+  onUpdateAddon,
+  onUpdateAllAddons,
+  onClearUpdateError,
   onSaveSettings,
   onSelectSurface,
   onUpdateLinkConfig,
@@ -170,15 +200,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [busyMenu, setBusyMenu] = useState(false);
   const [startWithWindows, setStartWithWindows] = useState(settings.startWithWindows);
   const [busyStartup, setBusyStartup] = useState(false);
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState<{
     current: number;
     total: number;
     message: string;
   } | null>(null);
-  const [updateInfo, setUpdateInfo] = useState<GitHubUpdateInfo | null>(null);
-  const [updateError, setUpdateError] = useState<string | null>(null);
   const [showChangelog, setShowChangelog] = useState(false);
   const [changelogText, setChangelogText] = useState<string>("");
   const [cacheInfo, setCacheInfo] = useState<{ fileCount: number; totalBytes: number }>({
@@ -207,19 +234,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setAddonsSummary(total > 0 ? `${installed}/${total} installed` : "Optional extensions");
   }, []);
 
-  const handleCheckUpdate = async () => {
-    setCheckingUpdate(true);
-    setUpdateError(null);
-    try {
-      const info = await checkGitHubUpdates(appVersion);
-      setUpdateInfo(info);
-    } catch (e) {
-      setUpdateError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setCheckingUpdate(false);
-    }
-  };
-
   const handleDownloadAndInstall = async () => {
     if (!updateInfo?.installerUrl || !updateInfo.installerName) {
       await api.openExternalUrl(updateInfo?.releaseUrl ?? GITHUB_RELEASES_URL);
@@ -231,7 +245,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       total: updateInfo.installerSize || 0,
       message: "Downloading update...",
     });
-    setUpdateError(null);
+    onClearUpdateError();
     try {
       await api.downloadAndRunInstaller(
         updateInfo.installerUrl,
@@ -240,7 +254,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         (p) => setDownloadProgress({ current: p.current, total: p.total, message: p.message })
       );
     } catch (e) {
-      setUpdateError(e instanceof Error ? e.message : String(e));
+      onNotify?.(e instanceof Error ? e.message : String(e), true);
     } finally {
       setDownloadingUpdate(false);
     }
@@ -285,9 +299,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       ? "Clean"
       : `${cacheInfo.fileCount} file(s) · ${formatBytes(cacheInfo.totalBytes)}`;
 
-  const updateSummary = updateInfo?.hasUpdate
-    ? `Update v${updateInfo.latestVersion}`
-    : `v${appVersion}`;
+  const addonUpdateCount = addonUpdates?.filter((a) => a.hasUpdate).length ?? 0;
+  const directUpdatableAddons =
+    addonUpdates?.filter(
+      (a) => a.hasUpdate && !(a.id === "sunshine" && a.name === "Sunshine")
+    ) ?? [];
+  const totalUpdateCount = (updateInfo?.hasUpdate ? 1 : 0) + addonUpdateCount;
+  const hasCheckedUpdates = updateInfo !== null || addonUpdates !== null;
+
+  const updateSummary =
+    totalUpdateCount > 0
+      ? updateInfo?.hasUpdate && addonUpdateCount === 0
+        ? `Update v${updateInfo.latestVersion}`
+        : `${totalUpdateCount} update${totalUpdateCount === 1 ? "" : "s"}`
+      : hasCheckedUpdates
+      ? `Up to date · v${appVersion}`
+      : `v${appVersion}`;
 
   return (
     <div className="max-w-3xl space-y-2.5">
@@ -642,18 +669,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-[12px] text-[#8B93A4]">
-            Check GitHub Releases directly for new RustyZip Desktop &amp; Android versions.
+            Check GitHub Releases for RustyZip Desktop and all installed add-ons in one pass.
           </p>
 
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={checkingUpdate}
-              onClick={() => void handleCheckUpdate()}
+              disabled={checkingUpdates}
+              onClick={() => void onCheckAllUpdates()}
               className="px-3.5 py-2 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-60 text-[#151619] text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors duration-150"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? "animate-spin" : ""}`} />
-              {checkingUpdate ? "Checking..." : "Check for Updates"}
+              <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdates ? "animate-spin" : ""}`} />
+              {checkingUpdates ? "Checking..." : "Check for Updates"}
             </button>
             <button
               type="button"
@@ -674,59 +701,242 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
-        {updateError && (
-          <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3 py-2 text-[12px] text-red-300">
-            Update check failed: {updateError}
+        {checkingUpdates && !hasCheckedUpdates && (
+          <div className="rounded-xl bg-[#151619] border border-[#2A2D36] px-3.5 py-3 flex items-center gap-2.5 text-[12px] text-[#9CA3AF]">
+            <Loader2 className="w-4 h-4 text-[var(--accent)] animate-spin shrink-0" />
+            Checking RustyZip Desktop and installed add-ons...
           </div>
         )}
 
-        {updateInfo && (
-          <div
-            className={`rounded-xl border p-3 space-y-2 ${
-              updateInfo.hasUpdate
-                ? "bg-[var(--accent-soft)] border-[var(--accent)]"
-                : "bg-[#151619] border-[#2A2D36]"
-            }`}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-[13px] font-semibold text-[#F1F3F5] tabular-nums">
-                {updateInfo.hasUpdate
-                  ? `New version available: v${updateInfo.latestVersion}`
-                  : `You are up to date (v${updateInfo.latestVersion})`}
-              </div>
-              <div className="flex items-center gap-2">
-                {updateInfo.hasUpdate && updateInfo.installerUrl && (
-                  <button
-                    type="button"
-                    disabled={downloadingUpdate}
-                    onClick={() => void handleDownloadAndInstall()}
-                    className="px-3 py-1.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-60 text-[#151619] text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer tabular-nums transition-colors duration-150"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    {downloadingUpdate
-                      ? downloadProgress && downloadProgress.total > 0
-                        ? `${Math.min(
-                            100,
-                            Math.round((downloadProgress.current / downloadProgress.total) * 100)
-                          )}% (${formatBytes(downloadProgress.current)})`
-                        : downloadProgress?.message || "Downloading..."
-                      : `Download & Install (${formatBytes(updateInfo.installerSize)})`}
-                  </button>
+        {updateError && (
+          <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3 py-2 text-[12px] text-red-300 flex items-center gap-2">
+            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+            <span>RustyZip Desktop check failed: {updateError}</span>
+          </div>
+        )}
+
+        {hasCheckedUpdates && (
+          <div className="rounded-xl bg-[#151619] border border-[#2A2D36] overflow-hidden divide-y divide-[#2A2D36]">
+            {/* Unified panel header */}
+            <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-[#1A1C22]">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
+                Updates Summary
+                {totalUpdateCount > 0 && (
+                  <span className="ml-2 px-1.5 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent)] normal-case tracking-normal tabular-nums">
+                    {totalUpdateCount} available
+                  </span>
                 )}
+              </div>
+              {directUpdatableAddons.length >= 2 && (
                 <button
                   type="button"
-                  onClick={() => void api.openExternalUrl(updateInfo.releaseUrl)}
-                  className="px-2.5 py-1.5 rounded-lg bg-[#1E2026] hover:bg-[#252831] border border-[#2A2D36] text-[11px] text-[#D1D5DB] flex items-center gap-1 cursor-pointer transition-colors duration-150"
+                  disabled={updatingAddonIds.length > 0 || checkingUpdates}
+                  onClick={() => void onUpdateAllAddons(addonUpdates ?? [])}
+                  className="px-2.5 py-1 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-55 text-[#151619] text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors duration-150"
                 >
-                  <ExternalLink className="w-3 h-3" />
-                  Open on GitHub
+                  {updatingAddonIds.length > 0 ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Download className="w-3 h-3" />
+                  )}
+                  Update All Add-ons ({directUpdatableAddons.length})
                 </button>
-              </div>
+              )}
             </div>
-            {updateInfo.releaseNotes && (
-              <pre className="text-[11px] text-[#B5BCCB] whitespace-pre-wrap font-sans max-h-40 overflow-y-auto bg-[#151619]/70 rounded-lg p-2.5 border border-[#2A2D36]">
-                {updateInfo.releaseNotes}
-              </pre>
+
+            {/* RustyZip Desktop Row */}
+            <div
+              className={`px-3.5 py-3 space-y-2 ${
+                updateInfo?.hasUpdate ? "bg-[var(--accent-soft)]/50" : ""
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0 flex items-center gap-2.5">
+                  <span className="text-[13px] font-semibold text-[#F1F3F5]">
+                    RustyZip Desktop
+                  </span>
+                  {updateInfo ? (
+                    updateInfo.hasUpdate ? (
+                      <span className="text-[11px] font-medium tabular-nums px-2 py-0.5 rounded-full bg-[var(--accent-soft)] border border-[var(--accent)]/40 text-[var(--accent)]">
+                        {formatVersionTag(updateInfo.currentVersion)} →{" "}
+                        {formatVersionTag(updateInfo.latestVersion)}
+                      </span>
+                    ) : (
+                      <span className="text-[11px] font-medium tabular-nums text-emerald-400 flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Up to date {formatVersionTag(updateInfo.currentVersion)}
+                      </span>
+                    )
+                  ) : (
+                    <span className="text-[11px] text-[#8B93A4] tabular-nums">
+                      {formatVersionTag(appVersion)}
+                    </span>
+                  )}
+                </div>
+
+                {updateInfo && (
+                  <div className="flex items-center gap-2 shrink-0">
+                    {updateInfo.hasUpdate && updateInfo.installerUrl && (
+                      <button
+                        type="button"
+                        disabled={downloadingUpdate}
+                        onClick={() => void handleDownloadAndInstall()}
+                        className="px-3 py-1.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-60 text-[#151619] text-[11.5px] font-semibold flex items-center gap-1.5 cursor-pointer tabular-nums transition-colors duration-150"
+                      >
+                        {downloadingUpdate ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Download className="w-3.5 h-3.5" />
+                        )}
+                        {downloadingUpdate
+                          ? downloadProgress && downloadProgress.total > 0
+                            ? `${Math.min(
+                                100,
+                                Math.round(
+                                  (downloadProgress.current / downloadProgress.total) * 100
+                                )
+                              )}% (${formatBytes(downloadProgress.current)})`
+                            : downloadProgress?.message || "Downloading..."
+                          : `Download & Install (${formatBytes(updateInfo.installerSize)})`}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void api.openExternalUrl(updateInfo.releaseUrl)}
+                      className="px-2.5 py-1.5 rounded-lg bg-[#1E2026] hover:bg-[#252831] border border-[#2A2D36] text-[11px] text-[#D1D5DB] flex items-center gap-1 cursor-pointer transition-colors duration-150"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      Release
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {updateInfo?.releaseNotes && (
+                <pre className="text-[11px] text-[#B5BCCB] whitespace-pre-wrap font-sans max-h-40 overflow-y-auto bg-[#121316] rounded-lg p-2.5 border border-[#2A2D36]">
+                  {updateInfo.releaseNotes}
+                </pre>
+              )}
+            </div>
+
+            {/* Installed Add-ons Rows */}
+            {addonUpdates !== null && (
+              <div className="divide-y divide-[#2A2D36]/70">
+                <div className="px-3.5 py-1.5 bg-[#17191E] flex items-center justify-between">
+                  <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#7C8494]">
+                    Installed Add-ons
+                  </span>
+                  <span className="text-[10.5px] text-[#7C8494] tabular-nums">
+                    {addonUpdates.length} checked
+                  </span>
+                </div>
+
+                {addonUpdates.length === 0 ? (
+                  <div className="px-3.5 py-3 text-[12px] text-[#8B93A4]">
+                    No add-ons installed.
+                  </div>
+                ) : (
+                  addonUpdates.map((addon) => {
+                    const isUpdating = updatingAddonIds.includes(addon.id);
+                    const prog = addonUpdateProgress[addon.id];
+                    const pct =
+                      prog && prog.total > 0
+                        ? Math.min(100, Math.round((prog.current / prog.total) * 100))
+                        : null;
+                    const isLegacySunshine =
+                      addon.id === "sunshine" && addon.name === "Sunshine";
+
+                    return (
+                      <div key={addon.id} className="px-3.5 py-2.5 space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0 flex items-center gap-2.5">
+                            <span className="text-[12.5px] font-medium text-[#E5E7EB]">
+                              {addon.name}
+                            </span>
+
+                            {addon.error ? (
+                              <span
+                                title={addon.error}
+                                className="text-[11px] text-amber-300 flex items-center gap-1 truncate max-w-[300px]"
+                              >
+                                <AlertCircle className="w-3 h-3 shrink-0" />
+                                Check failed
+                              </span>
+                            ) : addon.hasUpdate ? (
+                              <span className="text-[11px] font-medium tabular-nums px-2 py-0.5 rounded-full bg-[var(--accent-soft)] border border-[var(--accent)]/40 text-[var(--accent)]">
+                                {formatVersionTag(addon.installedVersion)} →{" "}
+                                {formatVersionTag(addon.latestVersion)}
+                              </span>
+                            ) : addon.installedVersion ? (
+                              <span className="text-[11px] font-medium tabular-nums text-emerald-400 flex items-center gap-1">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                Up to date {formatVersionTag(addon.installedVersion)}
+                              </span>
+                            ) : (
+                              <span className="text-[11px] text-[#9CA3AF] tabular-nums">
+                                Installed
+                                {addon.latestVersion
+                                  ? ` · Latest ${formatVersionTag(addon.latestVersion)}`
+                                  : ""}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {addon.hasUpdate && (
+                              <button
+                                type="button"
+                                disabled={isUpdating}
+                                onClick={() => void onUpdateAddon(addon)}
+                                className="px-2.5 py-1 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-60 text-[#151619] text-[11px] font-semibold flex items-center gap-1 cursor-pointer tabular-nums transition-colors duration-150"
+                              >
+                                {isUpdating ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : isLegacySunshine ? (
+                                  <ExternalLink className="w-3 h-3" />
+                                ) : (
+                                  <Download className="w-3 h-3" />
+                                )}
+                                {isUpdating
+                                  ? pct !== null
+                                    ? `Updating ${pct}%`
+                                    : "Updating..."
+                                  : isLegacySunshine
+                                  ? "View Release"
+                                  : "Update"}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void api.openExternalUrl(addon.releaseUrl)}
+                              title={`Open ${addon.name} releases`}
+                              className="p-1.5 rounded-lg bg-[#1E2026] hover:bg-[#252831] border border-[#2A2D36] text-[#9CA3AF] hover:text-[#F1F3F5] cursor-pointer transition-colors duration-150"
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {isUpdating && prog && (
+                          <div className="space-y-1">
+                            <div className="w-full h-1.5 rounded-full bg-[#2A2D36] overflow-hidden">
+                              <div
+                                className="h-full bg-[var(--accent)] transition-all duration-150"
+                                style={{ width: pct !== null ? `${pct}%` : "35%" }}
+                              />
+                            </div>
+                            <div className="text-[10.5px] text-[#9CA3AF] tabular-nums">
+                              {pct !== null
+                                ? `${prog.message} ${pct}% (${formatBytes(prog.current)})`
+                                : prog.message}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
             )}
           </div>
         )}

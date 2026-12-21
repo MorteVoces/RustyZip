@@ -267,6 +267,7 @@ pub fn run() {
             addons_commands::install_addon_cmd,
             addons_commands::launch_addon_cmd,
             addons_commands::uninstall_addon_cmd,
+            addons_commands::check_addon_updates_cmd,
             system_commands::get_context_menu_status_cmd,
             system_commands::set_context_menu_enabled_cmd,
             system_commands::get_startup_action_cmd,

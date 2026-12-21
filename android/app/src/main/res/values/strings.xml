@@ -656,4 +656,22 @@
     <string name="pc_power_restart_scheduled">PC restart scheduled in 5 seconds</string>
     <string name="pc_power_shutdown_scheduled">PC shutdown scheduled in 5 seconds</string>
     <string name="pc_power_action_failed">Power action failed: %1$s</string>
+
+    <!-- v3.2.0 Artemis First-Class Default & Unified Updater -->
+    <string name="pc_shortcut_artemis">Artemis</string>
+    <string name="remote_pc_artemis_desc">60–120 FPS, ultra-low latency Moonlight fork (pairs with Apollo/Sunshine on PC). Best for gaming &amp; home Wi-Fi.</string>
+    <string name="remote_pc_moonlight_legacy_badge">Legacy</string>
+    <string name="remote_pc_get_artemis">Get Artemis</string>
+    <string name="remote_pc_fetching_release">Fetching latest release…</string>
+    <string name="update_unified_title">Software Updates</string>
+    <string name="update_addons_header">Installed Add-ons</string>
+    <string name="update_addon_up_to_date">Up to date (v%1$s)</string>
+    <string name="update_addon_available">v%1$s → v%2$s</string>
+    <string name="update_addon_action">Update</string>
+    <string name="update_addon_error">Check failed: %1$s</string>
+    <string name="update_app_up_to_date_short">Up to date (v%1$s)</string>
+    <string name="update_summary_all_current">All apps up to date (v%1$s)</string>
+    <string name="update_summary_available_count">%1$d update(s) available</string>
+    <string name="update_summary_rustyzip_label">RustyZip Android</string>
+    <string name="update_no_addons_installed">No companion add-ons installed (Artemis / RustDesk).</string>
 </resources>

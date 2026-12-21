@@ -2,6 +2,19 @@
 
 All notable changes to **RustyZip** are documented in this file.
 
+## [3.2.0] - 2026-12-21
+
+### Added
+- **Unified Check for Updates (App + All Installed Add-ons):**
+  - **Windows Desktop:** Clicking **Check for Updates** checks **RustyZip Desktop** and all installed add-ons (**Apollo / Sunshine**, **scrcpy**, **Deskflow**, **RustDesk**, **Tailscale**) in parallel with a 10-minute anti-rate-limit cache, accurate version detection (`versions.json` + Windows Uninstall Registry + CLI fallback), 1-click **Update** per add-on, and **Update All Add-ons**.
+  - **Android:** Clicking **Check for Updates** checks **RustyZip Android** + installed companion apps (**Artemis** & **RustDesk**) in parallel via `PackageManager.versionName` with a clean **UnifiedUpdateDialog** and 1-tap in-app APK updater (strict HTTPS host allowlist).
+- **Artemis First-Class Streaming Default on Android (`Apollo + Artemis`):**
+  - Android now defaults to **Artemis** (`com.limelight.noir`, `ClassicOldSong/moonlight-android` — Virtual Display 20:9 + Clipboard Sync + ultra-low-latency frame pacing), seamlessly falling back to legacy Moonlight (`com.limelight`) only if Artemis is not installed.
+
+### Fixed
+- **CI Build Reliability:** Added Google Maven Central mirror (`maven-central.storage-download.googleapis.com`) ahead of Maven Central in `android/settings.gradle.kts` to eliminate `HTTP 429 Too Many Requests` failures in GitHub Actions.
+- **Zero Compiler Warnings:** Replaced legacy `Icons.Filled.OpenInNew` with `Icons.AutoMirrored.Filled.OpenInNew` in `RemotePcScreen.kt` for a 100% warning-free Android build.
+
 ## [3.1.0] - 2026-12-21
 
 ### Added

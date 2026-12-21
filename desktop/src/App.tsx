@@ -13,6 +13,7 @@ import {
 import {
   api,
   buildConvertedOutputPath,
+  checkGitHubUpdates,
   formatBytes,
   formatFriendlyError,
   getBaseName,
@@ -23,9 +24,11 @@ import {
   pickArchiveFiles,
   pickFiles,
   stripArchiveExtension,
+  type GitHubUpdateInfo,
 } from "./api/tauri";
 import type {
   ActiveJobState,
+  AddonUpdateInfo,
   CompressProRequest,
   ConvertArchiveRequest,
   DefaultPathsInfo,
@@ -93,7 +96,15 @@ export function App() {
   const [drives, setDrives] = useState<DriveInfo[]>([]);
   const [defaultPaths, setDefaultPaths] = useState<DefaultPathsInfo | null>(null);
   const [settings, setSettings] = useState<DesktopSettings>(DEFAULT_SETTINGS);
-  const [appVersion, setAppVersion] = useState<string>("3.1.0");
+  const [appVersion, setAppVersion] = useState<string>("3.2.0");
+  const [updateInfo, setUpdateInfo] = useState<GitHubUpdateInfo | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [addonUpdates, setAddonUpdates] = useState<AddonUpdateInfo[] | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updatingAddonIds, setUpdatingAddonIds] = useState<string[]>([]);
+  const [addonUpdateProgress, setAddonUpdateProgress] = useState<
+    Record<string, { current: number; total: number; message: string }>
+  >({});
   const [remoteHubActive, setRemoteHubActive] = useState<boolean>(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState<boolean>(false);
   const [contextMenuEnabled, setContextMenuEnabled] = useState(false);
@@ -270,6 +281,105 @@ export function App() {
       // ignore initial probe error
     }
   }, []);
+
+  const handleCheckAllUpdates = useCallback(async () => {
+    setCheckingUpdates(true);
+    setUpdateError(null);
+    try {
+      const [appRes, addonsRes] = await Promise.allSettled([
+        checkGitHubUpdates(appVersion),
+        api.checkAddonUpdates(true),
+      ]);
+      if (appRes.status === "fulfilled") {
+        setUpdateInfo(appRes.value);
+      } else {
+        setUpdateError(
+          appRes.reason instanceof Error ? appRes.reason.message : String(appRes.reason)
+        );
+      }
+      if (addonsRes.status === "fulfilled") {
+        setAddonUpdates(addonsRes.value);
+      } else {
+        notify(
+          `Add-on update check failed: ${
+            addonsRes.reason instanceof Error
+              ? addonsRes.reason.message
+              : String(addonsRes.reason)
+          }`,
+          true
+        );
+      }
+    } finally {
+      setCheckingUpdates(false);
+    }
+  }, [appVersion, notify]);
+
+  const handleUpdateAddon = useCallback(
+    async (addon: AddonUpdateInfo) => {
+      // Preserve the Apollo conflict guard for legacy Sunshine installations
+      if (addon.id === "sunshine" && addon.name === "Sunshine") {
+        await api.openExternalUrl(addon.releaseUrl);
+        return;
+      }
+      setUpdatingAddonIds((prev) => (prev.includes(addon.id) ? prev : [...prev, addon.id]));
+      setAddonUpdateProgress((prev) => ({
+        ...prev,
+        [addon.id]: { current: 0, total: 0, message: "Fetching latest release..." },
+      }));
+      try {
+        await api.installAddon(addon.id, (p) => {
+          setAddonUpdateProgress((prev) => ({
+            ...prev,
+            [addon.id]: { current: p.current, total: p.total, message: p.message },
+          }));
+        });
+        const isPortable = addon.id === "scrcpy" || addon.id === "rustdesk";
+        if (addon.id !== "tailscale") {
+          setAddonUpdates((prev) =>
+            prev
+              ? prev.map((item) =>
+                  item.id === addon.id
+                    ? {
+                        ...item,
+                        installedVersion: item.latestVersion ?? item.installedVersion,
+                        hasUpdate: false,
+                        error: null,
+                      }
+                    : item
+                )
+              : prev
+          );
+        }
+        notify(
+          isPortable
+            ? `${addon.name} updated to ${addon.latestVersion ?? "latest"}.`
+            : `${addon.name} installer launched — follow setup to finish updating.`
+        );
+      } catch (err) {
+        notify(`${addon.name}: ${err instanceof Error ? err.message : String(err)}`, true);
+      } finally {
+        setUpdatingAddonIds((prev) => prev.filter((id) => id !== addon.id));
+        setAddonUpdateProgress((prev) => {
+          const next = { ...prev };
+          delete next[addon.id];
+          return next;
+        });
+      }
+    },
+    [notify]
+  );
+
+  const handleUpdateAllAddons = useCallback(
+    async (addons: AddonUpdateInfo[]) => {
+      const queue = addons.filter(
+        (a) => a.hasUpdate && !(a.id === "sunshine" && a.name === "Sunshine")
+      );
+      for (const addon of queue) {
+        await handleUpdateAddon(addon);
+      }
+    },
+    [handleUpdateAddon]
+  );
 
   const handleToggleRemoteHubFromPalette = useCallback(async () => {
     const target = !remoteHubActive;
@@ -542,7 +652,7 @@ export function App() {
         api.getDesktopSettings(),
         api.getContextMenuStatus(),
         api.getLinkStatus(),
-        api.getAppVersion().catch(() => "3.1.0"),
+        api.getAppVersion().catch(() => "3.2.0"),
       ]);
       setDrives(drv);
       setDefaultPaths(paths);
@@ -1657,6 +1767,16 @@ export function App() {
               linkConfig={linkStatus?.config ?? null}
               contextMenuEnabled={contextMenuEnabled}
               appVersion={appVersion}
+              updateInfo={updateInfo}
+              updateError={updateError}
+              addonUpdates={addonUpdates}
+              checkingUpdates={checkingUpdates}
+              updatingAddonIds={updatingAddonIds}
+              addonUpdateProgress={addonUpdateProgress}
+              onCheckAllUpdates={handleCheckAllUpdates}
+              onUpdateAddon={handleUpdateAddon}
+              onUpdateAllAddons={handleUpdateAllAddons}
+              onClearUpdateError={() => setUpdateError(null)}
               onSaveSettings={async (next) => {
                 const saved = await api.saveDesktopSettings(next);
                 setSettings(saved);

@@ -2,7 +2,6 @@ package com.rustyzip.app.ui.screens
 
 import android.content.Intent
 import android.net.Uri
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -89,17 +88,28 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rustyzip.app.R
 import com.rustyzip.app.core.AppUpdater
+import com.rustyzip.app.core.CompanionAppUpdate
 import com.rustyzip.app.core.Formatters
-import com.rustyzip.app.core.ReleaseInfo
 import com.rustyzip.app.core.RprPrefs
 import com.rustyzip.app.core.StorageModule
 import com.rustyzip.app.core.UpdateCheckResult
 import com.rustyzip.app.ui.components.ChangelogDialog
-import com.rustyzip.app.ui.components.UpdateAvailableDialog
+import com.rustyzip.app.ui.components.UnifiedUpdateDialog
 import com.rustyzip.app.ui.theme.AppThemeOption
 import com.rustyzip.app.ui.theme.SurfaceMode
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import java.io.File
+
+private data class UnifiedUpdateState(
+    val appResult: Result<UpdateCheckResult>,
+    val addonUpdates: List<CompanionAppUpdate>
+) {
+    val totalUpdatesAvailable: Int
+        get() = (if (appResult.getOrNull() is UpdateCheckResult.UpdateAvailable) 1 else 0) +
+            addonUpdates.count { it.hasUpdate }
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -143,7 +153,8 @@ fun SettingsScreen(
 
     var showChangelog by remember { mutableStateOf(false) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
-    var availableRelease by remember { mutableStateOf<ReleaseInfo?>(null) }
+    var unifiedCheck by remember { mutableStateOf<UnifiedUpdateState?>(null) }
+    var showUnifiedUpdateDialog by remember { mutableStateOf(false) }
 
     BackHandler(onBack = onClose)
 
@@ -476,13 +487,17 @@ fun SettingsScreen(
                     }
                 ) {
                     Column {
+                        val lastCheck = unifiedCheck
                         SettingsActionRow(
                             icon = Icons.Default.SystemUpdate,
                             title = stringResource(R.string.settings_check_updates),
-                            subtitle = if (isCheckingUpdate) {
-                                stringResource(R.string.update_checking)
-                            } else {
-                                stringResource(R.string.settings_check_updates_sub, versionName)
+                            subtitle = when {
+                                isCheckingUpdate -> stringResource(R.string.update_checking)
+                                lastCheck != null && lastCheck.totalUpdatesAvailable > 0 ->
+                                    stringResource(R.string.update_summary_available_count, lastCheck.totalUpdatesAvailable)
+                                lastCheck != null && lastCheck.appResult.isSuccess && lastCheck.addonUpdates.none { it.error != null } ->
+                                    stringResource(R.string.update_summary_all_current, versionName)
+                                else -> stringResource(R.string.settings_check_updates_sub, versionName)
                             },
                             trailing = if (isCheckingUpdate) {
                                 {
@@ -496,28 +511,19 @@ fun SettingsScreen(
                                 if (isCheckingUpdate) return@SettingsActionRow
                                 isCheckingUpdate = true
                                 scope.launch {
-                                    val res = AppUpdater.checkLatestRelease(versionName)
-                                    isCheckingUpdate = false
-                                    res.onSuccess { checkResult ->
-                                        when (checkResult) {
-                                            is UpdateCheckResult.UpdateAvailable -> {
-                                                availableRelease = checkResult.release
-                                            }
-                                            is UpdateCheckResult.UpToDate -> {
-                                                Toast.makeText(
-                                                    context,
-                                                    context.getString(R.string.update_up_to_date, versionName),
-                                                    Toast.LENGTH_SHORT
-                                                ).show()
-                                            }
+                                    val state = coroutineScope {
+                                        val appDeferred = async { AppUpdater.checkLatestRelease(versionName) }
+                                        val addonsDeferred = async {
+                                            AppUpdater.checkInstalledAddonUpdates(context, force = true)
                                         }
-                                    }.onFailure { err ->
-                                        Toast.makeText(
-                                            context,
-                                            context.getString(R.string.update_check_failed, err.message ?: "Error"),
-                                            Toast.LENGTH_LONG
-                                        ).show()
+                                        UnifiedUpdateState(
+                                            appResult = appDeferred.await(),
+                                            addonUpdates = addonsDeferred.await()
+                                        )
                                     }
+                                    isCheckingUpdate = false
+                                    unifiedCheck = state
+                                    showUnifiedUpdateDialog = true
                                 }
                             }
                         )
@@ -613,14 +619,17 @@ fun SettingsScreen(
         ChangelogDialog(onDismiss = { showChangelog = false })
     }
 
-    availableRelease?.let { release ->
-        UpdateAvailableDialog(
-            release = release,
+    val latestUnified = unifiedCheck
+    if (showUnifiedUpdateDialog && latestUnified != null) {
+        UnifiedUpdateDialog(
+            currentVersion = versionName,
+            appCheckResult = latestUnified.appResult,
+            addonUpdates = latestUnified.addonUpdates,
             onInstallApk = { apkFile ->
-                availableRelease = null
+                showUnifiedUpdateDialog = false
                 onInstallUpdateApk(apkFile)
             },
-            onDismiss = { availableRelease = null }
+            onDismiss = { showUnifiedUpdateDialog = false }
         )
     }
 }
