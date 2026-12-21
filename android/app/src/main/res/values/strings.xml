@@ -629,4 +629,31 @@
     <string name="pc_err_p2p_needs_rescan">Re-scan QR on PC once to enable Built-in P2P over Mobile Data</string>
     <string name="pc_err_p2p_pc_offline">PC unreachable from outside — make sure PC is awake &amp; Remote Hub / P2P is ON</string>
     <string name="pc_err_lan_pc_offline">RustyZip Desktop on PC is off — open RustyZip on PC</string>
+
+    <!-- v3.1.0 Seamless Phone Mode Toggle & Open on PC -->
+    <string name="pc_display_mode_phone">Phone Mode</string>
+    <string name="pc_display_mode_desktop">Desktop Mode</string>
+    <string name="pc_display_mode_switched_phone">PC switched to Phone Mode</string>
+    <string name="pc_display_mode_switched_desktop">PC restored to Desktop Mode</string>
+    <string name="pc_display_mode_failed">Could not switch display mode: %1$s</string>
+    <string name="remote_browser_open_on_pc">Open on PC</string>
+    <string name="remote_browser_opened_on_pc">Opened %1$s on PC</string>
+    <string name="remote_browser_open_on_pc_failed">Could not open on PC: %1$s</string>
+    <string name="remote_browser_run_exec_title">Run executable/script on PC?</string>
+    <string name="remote_browser_run_exec_message">Are you sure you want to open "%1$s" on your PC? Executable and script files run immediately on Windows.</string>
+
+    <!-- v3.2.0 Remote PC Power Controls (Smart Plug Safe Shutdown & Restart) -->
+    <string name="pc_power_section_title">PC Power (Smart Plug)</string>
+    <string name="pc_power_section_subtitle">Safely shut down or restart Windows before turning off power</string>
+    <string name="pc_power_restart">Restart PC</string>
+    <string name="pc_power_shutdown">Shutdown PC</string>
+    <string name="pc_power_restart_confirm_title">Restart %1$s?</string>
+    <string name="pc_power_restart_confirm_message">Save any open work first. Windows will restart in 5 seconds and PC Link will reconnect once your PC is back online.</string>
+    <string name="pc_power_shutdown_confirm_title">Shut down %1$s?</string>
+    <string name="pc_power_shutdown_confirm_message">Save any open work first. Windows will shut down in 5 seconds.\n\nIf you use a Smart Plug, wait ~20 seconds after PC status turns Offline before turning off the plug.</string>
+    <string name="pc_power_restart_confirm_btn">Restart Now</string>
+    <string name="pc_power_shutdown_confirm_btn">Shut Down Now</string>
+    <string name="pc_power_restart_scheduled">PC restart scheduled in 5 seconds</string>
+    <string name="pc_power_shutdown_scheduled">PC shutdown scheduled in 5 seconds</string>
+    <string name="pc_power_action_failed">Power action failed: %1$s</string>
 </resources>

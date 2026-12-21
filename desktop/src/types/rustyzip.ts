@@ -273,7 +273,25 @@ export interface DesktopSettings {
   minimizeToTray: boolean;
   startWithWindows: boolean;
   p2pMigratedV3?: boolean;
+  phoneModePreset?: "1280x720" | "1600x900";
   recentArchives: string[];
+}
+
+export interface DisplayModeSpec {
+  width: number;
+  height: number;
+  refreshHz: number;
+  bitsPerPel: number;
+}
+
+export interface DisplayModeStatus {
+  supported: boolean;
+  phoneMode: boolean;
+  current: DisplayModeSpec | null;
+  original: DisplayModeSpec | null;
+  presetWidth: number;
+  presetHeight: number;
+  message: string;
 }
 
 export interface RemoteHubStatus {
@@ -284,6 +302,7 @@ export interface RemoteHubStatus {
   tailscaleIp: string | null;
   sunshineInstalled: boolean;
   sunshineRunning: boolean;
+  streamHostName?: "Apollo" | "Sunshine";
   rustdeskInstalled: boolean;
   rustdeskRunning: boolean;
   mirrorRunning: boolean;

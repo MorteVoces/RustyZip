@@ -81,6 +81,7 @@ const DEFAULT_SETTINGS: DesktopSettings = {
   autoStartLink: true,
   minimizeToTray: false,
   startWithWindows: false,
+  phoneModePreset: "1280x720",
   recentArchives: [],
 };
 
@@ -92,7 +93,7 @@ export function App() {
   const [drives, setDrives] = useState<DriveInfo[]>([]);
   const [defaultPaths, setDefaultPaths] = useState<DefaultPathsInfo | null>(null);
   const [settings, setSettings] = useState<DesktopSettings>(DEFAULT_SETTINGS);
-  const [appVersion, setAppVersion] = useState<string>("3.0.0");
+  const [appVersion, setAppVersion] = useState<string>("3.1.0");
   const [remoteHubActive, setRemoteHubActive] = useState<boolean>(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState<boolean>(false);
   const [contextMenuEnabled, setContextMenuEnabled] = useState(false);
@@ -541,7 +542,7 @@ export function App() {
         api.getDesktopSettings(),
         api.getContextMenuStatus(),
         api.getLinkStatus(),
-        api.getAppVersion().catch(() => "3.0.0"),
+        api.getAppVersion().catch(() => "3.1.0"),
       ]);
       setDrives(drv);
       setDefaultPaths(paths);
@@ -1586,6 +1587,20 @@ export function App() {
               discoveredDevices={discoveredDevices}
               discovering={discoveringPhones}
               showPairModal={showPairModal}
+              phoneModePreset={settings.phoneModePreset ?? "1280x720"}
+              onChangePhoneModePreset={async (preset) => {
+                const next: DesktopSettings = {
+                  ...settingsRef.current,
+                  phoneModePreset: preset,
+                };
+                setSettings(next);
+                try {
+                  const saved = await api.saveDesktopSettings(next);
+                  setSettings(saved);
+                } catch (err) {
+                  notify(formatFriendlyError(err), true);
+                }
+              }}
               onClosePairModal={() => setShowPairModal(false)}
               onOpenPairModal={() => setShowPairModal(true)}
               onRefreshStatus={refreshLinkStatus}

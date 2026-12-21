@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -5,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
 use iroh::address_lookup::{DnsAddressLookup, PkarrPublisher, PkarrResolver};
-use iroh::endpoint::{presets, Connection, RecvStream, SendStream};
+use iroh::endpoint::{presets, Connection, QuicTransportConfig, RecvStream, SendStream, VarInt};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, TransportAddr};
 use tokio::runtime::{Builder as TokioBuilder, Runtime};
 use tokio::sync::watch;
@@ -18,6 +19,11 @@ const CLIENT_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const CLIENT_REAP_INTERVAL: Duration = Duration::from_secs(10);
 const SERVER_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 const DEFAULT_STREAM_TIMEOUT: Duration = Duration::from_secs(90);
+const QUIC_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(12);
+const QUIC_MAX_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const QUIC_STREAM_RECEIVE_WINDOW: u32 = 8 * 1024 * 1024;
+const QUIC_RECEIVE_WINDOW: u32 = 32 * 1024 * 1024;
+const QUIC_SEND_WINDOW: u64 = 16 * 1024 * 1024;
 const RELAY_POLL_INITIAL: Duration = Duration::from_millis(250);
 const RELAY_POLL_STEADY: Duration = Duration::from_secs(5);
 
@@ -26,6 +32,7 @@ static CLIENT_STATE: OnceLock<Mutex<ClientEndpointState>> = OnceLock::new();
 
 struct ClientEndpointState {
     endpoint: Option<Endpoint>,
+    connections: HashMap<EndpointId, Connection>,
     last_used: Instant,
     generation: u64,
 }
@@ -266,8 +273,23 @@ fn build_endpoint_builder(
     publish_dns: bool,
 ) -> iroh::endpoint::Builder {
     let provider = pure_rust_crypto_provider();
+    let transport_config = QuicTransportConfig::builder()
+        .keep_alive_interval(QUIC_KEEP_ALIVE_INTERVAL)
+        .max_idle_timeout(Some(
+            QUIC_MAX_IDLE_TIMEOUT
+                .try_into()
+                .expect("QUIC_MAX_IDLE_TIMEOUT fits in IdleTimeout"),
+        ))
+        .stream_receive_window(VarInt::from_u32(QUIC_STREAM_RECEIVE_WINDOW))
+        .receive_window(VarInt::from_u32(QUIC_RECEIVE_WINDOW))
+        .send_window(QUIC_SEND_WINDOW)
+        .build();
+    // RelayMode::Default already includes NA east/west, EU, and APAC Singapore
+    // (aps1-1.relay.n0.iroh.link.) in a BTreeMap-backed RelayMap and probes all
+    // relays for lowest RTT via net_report with hysteresis.
     let mut builder = Endpoint::builder(presets::Empty)
         .crypto_provider(provider)
+        .transport_config(transport_config)
         .alpns(alpns)
         .relay_mode(RelayMode::Default)
         .address_lookup(PkarrResolver::n0_dns())
@@ -425,61 +447,69 @@ fn client_state_slot() -> &'static Mutex<ClientEndpointState> {
     CLIENT_STATE.get_or_init(|| {
         Mutex::new(ClientEndpointState {
             endpoint: None,
+            connections: HashMap::new(),
             last_used: Instant::now(),
             generation: 0,
         })
     })
 }
 
-fn get_or_create_client_endpoint(timeout: Duration) -> Result<Endpoint> {
-    {
+fn get_or_create_client_endpoint(timeout: Duration) -> Result<(Endpoint, u64)> {
+    let stale_conns = {
         let mut guard = client_state_slot().lock().unwrap();
         let existing_live = guard.endpoint.as_ref().and_then(|ep| {
             if !ep.is_closed() {
-                Some(ep.clone())
+                Some((ep.clone(), guard.generation))
             } else {
                 None
             }
         });
-        if let Some(ep) = existing_live {
+        if let Some(res) = existing_live {
             guard.last_used = Instant::now();
-            return Ok(ep);
+            return Ok(res);
         }
         guard.endpoint = None;
+        guard
+            .connections
+            .drain()
+            .map(|(_, c)| c)
+            .collect::<Vec<_>>()
+    };
+    for conn in stale_conns {
+        conn.close(0u32.into(), b"stale_ep");
     }
 
     let rt = shared_runtime();
-    let new_ep = rt
-        .block_on(async {
-            tokio::time::timeout(
-                timeout,
-                build_endpoint_builder(None, Vec::new(), false).bind(),
-            )
-            .await
-            .map_err(|_| anyhow!("Timeout saat inisialisasi endpoint P2P client"))?
-            .map_err(|e| anyhow!("Gagal bind endpoint P2P client: {}", e))
-        })?;
+    let new_ep = rt.block_on(async {
+        tokio::time::timeout(
+            timeout,
+            build_endpoint_builder(None, Vec::new(), false).bind(),
+        )
+        .await
+        .map_err(|_| anyhow!("Timeout saat inisialisasi endpoint P2P client"))?
+        .map_err(|e| anyhow!("Gagal bind endpoint P2P client: {}", e))
+    })?;
 
     let mut installed_gen = None;
     let chosen = {
         let mut guard = client_state_slot().lock().unwrap();
         let existing_live = guard.endpoint.as_ref().and_then(|existing| {
             if !existing.is_closed() {
-                Some(existing.clone())
+                Some((existing.clone(), guard.generation))
             } else {
                 None
             }
         });
-        if let Some(ep) = existing_live {
+        if let Some(res) = existing_live {
             guard.last_used = Instant::now();
-            ep
+            res
         } else {
             guard.generation = guard.generation.wrapping_add(1);
             let g = guard.generation;
             guard.endpoint = Some(new_ep.clone());
             guard.last_used = Instant::now();
             installed_gen = Some(g);
-            new_ep.clone()
+            (new_ep.clone(), g)
         }
     };
 
@@ -495,11 +525,68 @@ fn get_or_create_client_endpoint(timeout: Duration) -> Result<Endpoint> {
     Ok(chosen)
 }
 
+fn get_pooled_connection(expected_gen: u64, endpoint_id: EndpointId) -> Option<Connection> {
+    let mut guard = client_state_slot().lock().unwrap();
+    if guard.generation != expected_gen {
+        return None;
+    }
+    let ep_live = guard.endpoint.as_ref().is_some_and(|ep| !ep.is_closed());
+    if !ep_live {
+        return None;
+    }
+    if let Some(conn) = guard.connections.get(&endpoint_id).cloned() {
+        if conn.close_reason().is_none() {
+            guard.last_used = Instant::now();
+            return Some(conn);
+        }
+        guard.connections.remove(&endpoint_id);
+    }
+    None
+}
+
+fn store_pooled_connection(expected_gen: u64, endpoint_id: EndpointId, conn: Connection) {
+    let mut close_incoming = false;
+    let mut replaced = None;
+    {
+        let mut guard = client_state_slot().lock().unwrap();
+        let ep_live = guard.endpoint.as_ref().is_some_and(|ep| !ep.is_closed());
+        if guard.generation != expected_gen || !ep_live || conn.close_reason().is_some() {
+            close_incoming = true;
+        } else {
+            guard.last_used = Instant::now();
+            replaced = guard.connections.insert(endpoint_id, conn.clone());
+        }
+    }
+    if close_incoming {
+        conn.close(0u32.into(), b"reset");
+    } else if let Some(prev) = replaced {
+        if prev.stable_id() != conn.stable_id() {
+            prev.close(0u32.into(), b"replaced");
+        }
+    }
+}
+
+fn evict_pooled_connection(expected_gen: u64, endpoint_id: EndpointId, bad_conn: &Connection) {
+    {
+        let mut guard = client_state_slot().lock().unwrap();
+        if guard.generation == expected_gen {
+            let matches = guard
+                .connections
+                .get(&endpoint_id)
+                .is_some_and(|cur| cur.stable_id() == bad_conn.stable_id());
+            if matches {
+                guard.connections.remove(&endpoint_id);
+            }
+        }
+    }
+    bad_conn.close(0u32.into(), b"stale");
+}
+
 fn spawn_idle_reaper(my_gen: u64) {
     shared_runtime().spawn(async move {
         loop {
             tokio::time::sleep(CLIENT_REAP_INTERVAL).await;
-            let to_close = {
+            let (ep_to_close, conns_to_close) = {
                 let mut guard = client_state_slot().lock().unwrap();
                 if guard.generation != my_gen {
                     return;
@@ -508,19 +595,27 @@ fn spawn_idle_reaper(my_gen: u64) {
                     None => return,
                     Some(ep) if ep.is_closed() => {
                         guard.endpoint = None;
-                        return;
+                        let conns: Vec<Connection> =
+                            guard.connections.drain().map(|(_, c)| c).collect();
+                        (None, conns)
                     }
                     Some(_) if guard.last_used.elapsed() >= CLIENT_IDLE_TIMEOUT => {
                         guard.generation = guard.generation.wrapping_add(1);
-                        guard.endpoint.take()
+                        let ep = guard.endpoint.take();
+                        let conns: Vec<Connection> =
+                            guard.connections.drain().map(|(_, c)| c).collect();
+                        (ep, conns)
                     }
-                    Some(_) => None,
+                    Some(_) => continue,
                 }
             };
-            if let Some(ep) = to_close {
-                let _ = tokio::time::timeout(SERVER_CLOSE_TIMEOUT, ep.close()).await;
-                return;
+            for conn in conns_to_close {
+                conn.close(0u32.into(), b"idle");
             }
+            if let Some(ep) = ep_to_close {
+                let _ = tokio::time::timeout(SERVER_CLOSE_TIMEOUT, ep.close()).await;
+            }
+            return;
         }
     });
 }
@@ -535,15 +630,19 @@ fn touch_client_endpoint() {
     }
 }
 
-/// Immediately drops the cached P2P client endpoint so stale QUIC sockets are released
-/// on Wi-Fi ↔ cellular transitions (called from Android `NetworkCallback` or tests).
+/// Immediately drops the cached P2P client endpoint and all pooled QUIC connections so stale sockets
+/// are released on Wi-Fi ↔ cellular transitions (called from Android `NetworkCallback` or tests).
 pub fn reset_p2p_client() {
-    let old = {
+    let (old_ep, old_conns) = {
         let mut guard = client_state_slot().lock().unwrap();
         guard.generation = guard.generation.wrapping_add(1);
-        guard.endpoint.take()
+        let conns: Vec<Connection> = guard.connections.drain().map(|(_, c)| c).collect();
+        (guard.endpoint.take(), conns)
     };
-    if let Some(ep) = old {
+    for conn in old_conns {
+        conn.close(0u32.into(), b"reset");
+    }
+    if let Some(ep) = old_ep {
         shared_runtime().spawn(async move {
             let _ = tokio::time::timeout(SERVER_CLOSE_TIMEOUT, ep.close()).await;
         });
@@ -654,10 +753,34 @@ impl Drop for P2pStream {
     }
 }
 
-/// Dials a peer over `p2p://<node_id_hex>[?relay=<url_encoded>][&addr=<ip:port>]` using `P2P_ALPN`.
+/// Dials a peer over `p2p://<node_id_hex>[?relay=<url_encoded>][&addr=<ip:port>]` using `P2P_ALPN`,
+/// reusing a live pooled QUIC `Connection` for 0-RTT bidirectional stream multiplexing whenever possible.
 pub fn p2p_connect(addr: &str, timeout: Duration) -> Result<P2pStream> {
     let parsed = parse_p2p_addr(addr)?;
-    let endpoint = get_or_create_client_endpoint(timeout)?;
+    let (endpoint, endpoint_gen) = get_or_create_client_endpoint(timeout)?;
+
+    if let Some(cached_conn) = get_pooled_connection(endpoint_gen, parsed.endpoint_id) {
+        let cached_res = shared_runtime()
+            .block_on(async { tokio::time::timeout(timeout, cached_conn.open_bi()).await });
+        match cached_res {
+            Ok(Ok((send, recv))) => {
+                touch_client_endpoint();
+                return Ok(P2pStream {
+                    conn: cached_conn,
+                    send,
+                    recv,
+                    read_timeout: Some(timeout),
+                    write_timeout: Some(timeout),
+                    close_conn_on_drop: false,
+                    finished: false,
+                });
+            }
+            _ => {
+                // Stale/dropped connection (e.g. cell tower switch); evict and reconnect once below.
+                evict_pooled_connection(endpoint_gen, parsed.endpoint_id, &cached_conn);
+            }
+        }
+    }
 
     let mut transport_addrs = Vec::with_capacity(parsed.direct_addrs.len() + 1);
     for ip_addr in parsed.direct_addrs {
@@ -674,14 +797,20 @@ pub fn p2p_connect(addr: &str, timeout: Duration) -> Result<P2pStream> {
             .map_err(|_| anyhow!("Timeout saat koneksi P2P ke {}", parsed.endpoint_id))?
             .map_err(|e| anyhow!("Gagal koneksi P2P ke {}: {}", parsed.endpoint_id, e))?;
 
-        let (send, recv) = tokio::time::timeout(timeout, conn.open_bi())
-            .await
-            .map_err(|_| anyhow!("Timeout saat membuka stream bi-direksional P2P"))?
-            .map_err(|e| anyhow!("Gagal membuka stream bi-direksional P2P: {}", e))?;
-
-        Ok::<_, anyhow::Error>((conn, send, recv))
+        match tokio::time::timeout(timeout, conn.open_bi()).await {
+            Ok(Ok((send, recv))) => Ok::<_, anyhow::Error>((conn, send, recv)),
+            Ok(Err(e)) => {
+                conn.close(0u32.into(), b"open_bi_err");
+                Err(anyhow!("Gagal membuka stream bi-direksional P2P: {}", e))
+            }
+            Err(_) => {
+                conn.close(0u32.into(), b"open_bi_timeout");
+                Err(anyhow!("Timeout saat membuka stream bi-direksional P2P"))
+            }
+        }
     })?;
 
+    store_pooled_connection(endpoint_gen, parsed.endpoint_id, conn.clone());
     touch_client_endpoint();
 
     Ok(P2pStream {
@@ -690,7 +819,7 @@ pub fn p2p_connect(addr: &str, timeout: Duration) -> Result<P2pStream> {
         recv,
         read_timeout: Some(timeout),
         write_timeout: Some(timeout),
-        close_conn_on_drop: true,
+        close_conn_on_drop: false,
         finished: false,
     })
 }
@@ -785,24 +914,20 @@ impl P2pServerHandle {
                             Err(_) => return,
                         };
                         let peer_id = conn.remote_id().to_string();
-                        while let Ok((send, recv)) = conn.accept_bi().await {
-                            let conn_for_wait = conn.clone();
-                            let stream = P2pStream::from_server(conn.clone(), send, recv);
-                            let h = Arc::clone(&handler);
-                            let pid = peer_id.clone();
-                            let _ = std::thread::Builder::new()
-                                .name("rzy-p2p-conn".to_string())
-                                .spawn(move || {
-                                    h(stream, pid);
-                                    // Keep connection open briefly so final response + FIN reach the client cleanly.
-                                    shared_runtime().spawn(async move {
-                                        let _ = tokio::time::timeout(
-                                            Duration::from_secs(3),
-                                            conn_for_wait.closed(),
-                                        )
-                                        .await;
-                                    });
-                                });
+                        loop {
+                            match conn.accept_bi().await {
+                                Ok((send, recv)) => {
+                                    let stream = P2pStream::from_server(conn.clone(), send, recv);
+                                    let h = Arc::clone(&handler);
+                                    let pid = peer_id.clone();
+                                    let _ = std::thread::Builder::new()
+                                        .name("rzy-p2p-conn".to_string())
+                                        .spawn(move || {
+                                            h(stream, pid);
+                                        });
+                                }
+                                Err(_) => break,
+                            }
                         }
                     });
                 }

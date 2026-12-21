@@ -195,6 +195,10 @@ fn default_surface() -> String {
     "dark".to_string()
 }
 
+fn default_phone_mode_preset() -> String {
+    "1280x720".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DesktopSettings {
@@ -210,6 +214,8 @@ pub struct DesktopSettings {
     pub start_with_windows: bool,
     #[serde(default)]
     pub p2p_migrated_v3: bool,
+    #[serde(default = "default_phone_mode_preset")]
+    pub phone_mode_preset: String,
     pub recent_archives: Vec<String>,
 }
 
@@ -224,6 +230,7 @@ impl Default for DesktopSettings {
             minimize_to_tray: false,
             start_with_windows: false,
             p2p_migrated_v3: false,
+            phone_mode_preset: default_phone_mode_preset(),
             recent_archives: Vec::new(),
         }
     }

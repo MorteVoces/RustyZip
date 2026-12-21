@@ -629,4 +629,31 @@
     <string name="pc_err_p2p_needs_rescan">Scan ulang QR di PC sekali untuk mengaktifkan P2P Bawaan lewat Data Seluler</string>
     <string name="pc_err_p2p_pc_offline">PC tidak terjangkau dari luar — pastikan PC menyala &amp; Remote Hub / P2P aktif</string>
     <string name="pc_err_lan_pc_offline">RustyZip Desktop di PC mati — buka RustyZip di PC</string>
+
+    <!-- v3.1.0 Seamless Phone Mode Toggle & Open on PC -->
+    <string name="pc_display_mode_phone">Mode HP</string>
+    <string name="pc_display_mode_desktop">Mode Desktop</string>
+    <string name="pc_display_mode_switched_phone">PC beralih ke Mode HP</string>
+    <string name="pc_display_mode_switched_desktop">PC kembali ke Mode Desktop</string>
+    <string name="pc_display_mode_failed">Gagal mengganti mode layar: %1$s</string>
+    <string name="remote_browser_open_on_pc">Buka di PC</string>
+    <string name="remote_browser_opened_on_pc">Membuka %1$s di PC</string>
+    <string name="remote_browser_open_on_pc_failed">Gagal membuka di PC: %1$s</string>
+    <string name="remote_browser_run_exec_title">Jalankan file eksekusi/skrip di PC?</string>
+    <string name="remote_browser_run_exec_message">Yakin ingin membuka "%1$s" di PC? File eksekusi dan skrip akan langsung dijalankan di Windows.</string>
+
+    <!-- v3.2.0 Remote PC Power Controls (Smart Plug Safe Shutdown & Restart) -->
+    <string name="pc_power_section_title">Daya PC (Smart Plug)</string>
+    <string name="pc_power_section_subtitle">Matikan atau restart Windows dengan aman sebelum memutus listrik</string>
+    <string name="pc_power_restart">Restart PC</string>
+    <string name="pc_power_shutdown">Matikan PC</string>
+    <string name="pc_power_restart_confirm_title">Restart %1$s?</string>
+    <string name="pc_power_restart_confirm_message">Simpan pekerjaan yang masih terbuka terlebih dahulu. Windows akan restart dalam 5 detik dan PC Link akan tersambung kembali setelah PC menyala.</string>
+    <string name="pc_power_shutdown_confirm_title">Matikan %1$s?</string>
+    <string name="pc_power_shutdown_confirm_message">Simpan pekerjaan yang masih terbuka terlebih dahulu. Windows akan mati dalam 5 detik.\n\nJika memakai Smart Plug, tunggu ~20 detik setelah status PC menjadi Offline sebelum mematikan colokan.</string>
+    <string name="pc_power_restart_confirm_btn">Restart Sekarang</string>
+    <string name="pc_power_shutdown_confirm_btn">Matikan Sekarang</string>
+    <string name="pc_power_restart_scheduled">Restart PC dijadwalkan dalam 5 detik</string>
+    <string name="pc_power_shutdown_scheduled">Shutdown PC dijadwalkan dalam 5 detik</string>
+    <string name="pc_power_action_failed">Perintah daya gagal: %1$s</string>
 </resources>

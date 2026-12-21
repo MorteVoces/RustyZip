@@ -161,6 +161,43 @@ data class DocumentContent(
     val error: String? = null
 )
 
+data class DisplayModeSpec(
+    val width: Int,
+    val height: Int,
+    val refreshHz: Int,
+    val bitsPerPel: Int
+)
+
+data class DisplayModeStatus(
+    val supported: Boolean = false,
+    val phoneMode: Boolean = false,
+    val current: DisplayModeSpec? = null,
+    val original: DisplayModeSpec? = null,
+    val presetWidth: Int = 1280,
+    val presetHeight: Int = 720,
+    val message: String? = null
+)
+
+data class LinkDisplayModeResult(
+    val ok: Boolean,
+    val status: DisplayModeStatus? = null,
+    val error: String? = null
+)
+
+data class LinkOpenFileResult(
+    val ok: Boolean,
+    val path: String? = null,
+    val message: String? = null,
+    val error: String? = null
+)
+
+data class LinkPowerActionResult(
+    val ok: Boolean,
+    val action: String = "",
+    val message: String = "",
+    val error: String? = null
+)
+
 /**
  * Low-level JNI bridge to Rust `librpr_core.so`.
  * Prefer using the [ArchiveEngine] interface ([JniArchiveEngine]) in app code.
@@ -314,6 +351,10 @@ object NativeEngine {
     private external fun nativeLinkListRemoteDir(addr: String, secretHex: String, path: String): String
     private external fun nativeLinkDownloadRemoteFile(requestJson: String, listener: ProgressCallback?): String
     private external fun nativeLinkRemoteFsOp(requestJson: String): String
+    private external fun nativeLinkGetDisplayMode(addr: String, secretHex: String): String
+    private external fun nativeLinkSetPhoneDisplayMode(requestJson: String): String
+    private external fun nativeLinkOpenFileOnPc(requestJson: String): String
+    private external fun nativeLinkPowerAction(requestJson: String): String
     private external fun nativeParseDocument(path: String): String
     private external fun nativeParseArchiveDocument(archivePath: String, entryPath: String, password: String?): String
 
@@ -1350,6 +1391,155 @@ object NativeEngine {
             )
         }.getOrElse {
             LinkRemoteFsOpResult(ok = false, error = it.message ?: "Operasi file PC gagal")
+        }
+    }
+
+    // ---- v3.1.0 Seamless Phone Mode Toggle & Open on PC ----
+
+    private fun parseDisplayModeSpec(raw: Any?): DisplayModeSpec? {
+        val m = raw as? Map<*, *> ?: return null
+        val width = (m["width"] as? Number)?.toInt() ?: return null
+        val height = (m["height"] as? Number)?.toInt() ?: return null
+        return DisplayModeSpec(
+            width = width,
+            height = height,
+            refreshHz = (m["refreshHz"] as? Number)?.toInt() ?: 0,
+            bitsPerPel = (m["bitsPerPel"] as? Number)?.toInt() ?: 32
+        )
+    }
+
+    /**
+     * Pure-Kotlin JSON parser for `nativeLinkGetDisplayMode` / `nativeLinkSetPhoneDisplayMode`.
+     * Works identically on Android runtime and local JVM unit tests without Robolectric.
+     */
+    fun parseDisplayModeResultJson(raw: String): LinkDisplayModeResult {
+        val map = SimpleJsonParser(raw.trim()).parseObjectOrNull()
+            ?: return LinkDisplayModeResult(ok = false, error = "Invalid display mode response")
+        val ok = (map["ok"] as? Boolean) ?: false
+        val error = (map["error"] as? String)?.ifBlank { null }
+        if (!ok) {
+            return LinkDisplayModeResult(ok = false, error = error ?: "Failed to query display mode")
+        }
+        val statusMap = map["status"] as? Map<*, *>
+            ?: return LinkDisplayModeResult(ok = false, error = "Missing display mode status")
+        val status = DisplayModeStatus(
+            supported = (statusMap["supported"] as? Boolean) ?: false,
+            phoneMode = (statusMap["phoneMode"] as? Boolean) ?: false,
+            current = parseDisplayModeSpec(statusMap["current"]),
+            original = parseDisplayModeSpec(statusMap["original"]),
+            presetWidth = (statusMap["presetWidth"] as? Number)?.toInt() ?: 1280,
+            presetHeight = (statusMap["presetHeight"] as? Number)?.toInt() ?: 720,
+            message = (statusMap["message"] as? String)?.ifBlank { null }
+        )
+        return LinkDisplayModeResult(ok = true, status = status)
+    }
+
+    /**
+     * Pure-Kotlin JSON parser for `nativeLinkOpenFileOnPc`.
+     * Works identically on Android runtime and local JVM unit tests without Robolectric.
+     */
+    fun parseOpenFileResultJson(raw: String): LinkOpenFileResult {
+        val map = SimpleJsonParser(raw.trim()).parseObjectOrNull()
+            ?: return LinkOpenFileResult(ok = false, error = "Invalid open file response")
+        val ok = (map["ok"] as? Boolean) ?: false
+        val error = (map["error"] as? String)?.ifBlank { null }
+        if (!ok) {
+            return LinkOpenFileResult(ok = false, error = error ?: "Failed to open file on PC")
+        }
+        return LinkOpenFileResult(
+            ok = true,
+            path = (map["path"] as? String)?.ifBlank { null },
+            message = (map["message"] as? String)?.ifBlank { null }
+        )
+    }
+
+    suspend fun linkGetDisplayMode(
+        addr: String,
+        secretHex: String
+    ): LinkDisplayModeResult = withContext(Dispatchers.IO) {
+        runCatching {
+            parseDisplayModeResultJson(nativeLinkGetDisplayMode(addr, secretHex))
+        }.getOrElse {
+            LinkDisplayModeResult(ok = false, error = it.message ?: "Failed to get PC display mode")
+        }
+    }
+
+    suspend fun linkSetPhoneDisplayMode(
+        addr: String,
+        secretHex: String,
+        enabled: Boolean,
+        width: Int = 1280,
+        height: Int = 720
+    ): LinkDisplayModeResult = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = JSONObject().apply {
+                put("addr", addr)
+                put("secretHex", secretHex)
+                put("enabled", enabled)
+                put("width", width)
+                put("height", height)
+            }
+            parseDisplayModeResultJson(nativeLinkSetPhoneDisplayMode(req.toString()))
+        }.getOrElse {
+            LinkDisplayModeResult(ok = false, error = it.message ?: "Failed to switch PC display mode")
+        }
+    }
+
+    suspend fun linkOpenFileOnPc(
+        addr: String,
+        secretHex: String,
+        path: String
+    ): LinkOpenFileResult = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = JSONObject().apply {
+                put("addr", addr)
+                put("secretHex", secretHex)
+                put("path", path)
+            }
+            parseOpenFileResultJson(nativeLinkOpenFileOnPc(req.toString()))
+        }.getOrElse {
+            LinkOpenFileResult(ok = false, error = it.message ?: "Failed to open file on PC")
+        }
+    }
+
+    /**
+     * Pure-Kotlin JSON parser for `nativeLinkPowerAction`.
+     * Works identically on Android runtime and local JVM unit tests without Robolectric.
+     */
+    fun parsePowerActionResultJson(raw: String): LinkPowerActionResult {
+        val map = SimpleJsonParser(raw.trim()).parseObjectOrNull()
+            ?: return LinkPowerActionResult(ok = false, error = "Invalid power action response")
+        val ok = (map["ok"] as? Boolean) ?: false
+        val error = (map["error"] as? String)?.ifBlank { null }
+        if (!ok) {
+            return LinkPowerActionResult(
+                ok = false,
+                action = (map["action"] as? String).orEmpty(),
+                message = (map["message"] as? String).orEmpty(),
+                error = error ?: "Failed to execute PC power action"
+            )
+        }
+        return LinkPowerActionResult(
+            ok = true,
+            action = (map["action"] as? String).orEmpty(),
+            message = (map["message"] as? String).orEmpty()
+        )
+    }
+
+    suspend fun linkPowerAction(
+        addr: String,
+        secretHex: String,
+        action: String
+    ): LinkPowerActionResult = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = JSONObject().apply {
+                put("addr", addr)
+                put("secretHex", secretHex)
+                put("action", action)
+            }
+            parsePowerActionResultJson(nativeLinkPowerAction(req.toString()))
+        }.getOrElse {
+            LinkPowerActionResult(ok = false, error = it.message ?: "Failed to execute PC power action")
         }
     }
 

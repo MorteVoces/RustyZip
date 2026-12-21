@@ -238,6 +238,22 @@ object PcLinkManager {
     private const val TAILSCALE_PROBE_TIMEOUT_MS = 1200
     private const val LAN_REDISCOVER_TIMEOUT_MS = 600L
 
+    private val EXECUTABLE_OR_SCRIPT_EXTENSIONS = setOf(
+        "exe", "bat", "cmd", "ps1", "msi", "vbs", "scr", "com"
+    )
+
+    /**
+     * Returns true when [path] points to a Windows executable or script extension so the UI can
+     * show a quick confirmation dialog before launching it on the remote PC.
+     */
+    fun isExecutableOrScriptPath(path: String): Boolean {
+        val base = path.trim().substringAfterLast('/').substringAfterLast('\\')
+        val dot = base.lastIndexOf('.')
+        if (dot <= 0 || dot == base.lastIndex) return false
+        val ext = base.substring(dot + 1).lowercase(java.util.Locale.ROOT)
+        return ext in EXECUTABLE_OR_SCRIPT_EXTENSIONS
+    }
+
     /**
      * Formats an `iroh` P2P peer address (`p2p://<nodeId>` or `p2p://<nodeId>?relay=<urlEncoded>`).
      * Returns `""` if [nodeId] is blank.
@@ -1675,6 +1691,47 @@ object PcLinkManager {
             format = format,
             mode = mode
         )
+    }
+
+    suspend fun getRemoteDisplayMode(
+        context: Context,
+        pc: PairedPc,
+        settings: PcLinkSettings = getSettings(context)
+    ): LinkDisplayModeResult = withContext(Dispatchers.IO) {
+        val (addr, _) = resolveRouteForOperation(context, pc, settings)
+        NativeEngine.linkGetDisplayMode(addr, pc.secretHex)
+    }
+
+    suspend fun setRemotePhoneDisplayMode(
+        context: Context,
+        pc: PairedPc,
+        enabled: Boolean,
+        width: Int = 1280,
+        height: Int = 720,
+        settings: PcLinkSettings = getSettings(context)
+    ): LinkDisplayModeResult = withContext(Dispatchers.IO) {
+        val (addr, _) = resolveRouteForOperation(context, pc, settings)
+        NativeEngine.linkSetPhoneDisplayMode(addr, pc.secretHex, enabled, width, height)
+    }
+
+    suspend fun openRemoteFileOnPc(
+        context: Context,
+        pc: PairedPc,
+        remotePath: String,
+        settings: PcLinkSettings = getSettings(context)
+    ): LinkOpenFileResult = withContext(Dispatchers.IO) {
+        val (addr, _) = resolveRouteForOperation(context, pc, settings)
+        NativeEngine.linkOpenFileOnPc(addr, pc.secretHex, remotePath)
+    }
+
+    suspend fun triggerRemotePowerAction(
+        context: Context,
+        pc: PairedPc,
+        action: String,
+        settings: PcLinkSettings = getSettings(context)
+    ): LinkPowerActionResult = withContext(Dispatchers.IO) {
+        val (addr, _) = resolveRouteForOperation(context, pc, settings)
+        NativeEngine.linkPowerAction(addr, pc.secretHex, action)
     }
 }
 

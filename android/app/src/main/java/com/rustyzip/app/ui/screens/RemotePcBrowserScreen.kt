@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.CheckCircle
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
@@ -232,6 +234,8 @@ fun RemotePcBrowserScreen(
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<RemoteFsEntry?>(null) }
     var deleteTarget by remember { mutableStateOf<RemoteFsEntry?>(null) }
+    var openOnPcConfirmTarget by remember { mutableStateOf<RemoteFsEntry?>(null) }
+    var isOpeningOnPc by remember { mutableStateOf(false) }
     var showCompressDialog by remember { mutableStateOf(false) }
     var isCompressingOnPc by remember { mutableStateOf(false) }
 
@@ -283,6 +287,39 @@ fun RemotePcBrowserScreen(
         searchQuery = ""
         searchActive = false
         currentPath = path
+    }
+
+    fun executeOpenOnPc(entry: RemoteFsEntry) {
+        if (isOpeningOnPc) return
+        isOpeningOnPc = true
+        scope.launch {
+            val res = PcLinkManager.openRemoteFileOnPc(context, pc, entry.path, settings)
+            isOpeningOnPc = false
+            if (res.ok) {
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.remote_browser_opened_on_pc, entry.name),
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                val msg = formatRemoteActionError(
+                    context = context,
+                    rawError = res.error,
+                    hasTailscale = pc.tailscaleAddr.isNotBlank(),
+                    fallbackResId = R.string.remote_browser_open_on_pc_failed
+                )
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    fun requestOpenOnPc(entry: RemoteFsEntry) {
+        if (entry.isDir) return
+        if (PcLinkManager.isExecutableOrScriptPath(entry.path)) {
+            openOnPcConfirmTarget = entry
+        } else {
+            executeOpenOnPc(entry)
+        }
     }
 
     fun startDownloadFiles(targets: List<RemoteFsEntry>) {
@@ -807,6 +844,7 @@ fun RemotePcBrowserScreen(
                             RemoteFsEntryRow(
                                 entry = entry,
                                 selected = isSelected,
+                                showOverflowMenu = !isSelectionMode && !entry.isDir,
                                 onClick = {
                                     if (isSelectionMode) {
                                         selectedPaths = if (isSelected) {
@@ -827,7 +865,12 @@ fun RemotePcBrowserScreen(
                                     } else {
                                         selectedPaths + entry.path
                                     }
-                                }
+                                },
+                                onOpenOnPc = { requestOpenOnPc(entry) },
+                                onPeekArchive = { peekArchiveEntry = entry },
+                                onDownload = { startDownloadFiles(listOf(entry)) },
+                                onRename = { renameTarget = entry },
+                                onDelete = { deleteTarget = entry }
                             )
                         }
                     }
@@ -863,6 +906,20 @@ fun RemotePcBrowserScreen(
                     )
                 }
                 HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                if (!entry.isDir) {
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.remote_browser_open_on_pc)) },
+                        leadingContent = {
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        },
+                        modifier = Modifier.combinedClickable(
+                            onClick = {
+                                activeEntrySheet = null
+                                requestOpenOnPc(entry)
+                            }
+                        )
+                    )
+                }
                 if (isArch) {
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.remote_browser_peek_inside)) },
@@ -1182,6 +1239,30 @@ fun RemotePcBrowserScreen(
         )
     }
 
+    // Executable/Script Confirmation Dialog for Open on PC
+    openOnPcConfirmTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { openOnPcConfirmTarget = null },
+            title = { Text(stringResource(R.string.remote_browser_run_exec_title)) },
+            text = { Text(stringResource(R.string.remote_browser_run_exec_message, target.name)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        openOnPcConfirmTarget = null
+                        executeOpenOnPc(target)
+                    }
+                ) {
+                    Text(stringResource(R.string.remote_browser_open_on_pc))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { openOnPcConfirmTarget = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
     // Compress Selected on PC Dialog (.rzx / .zip)
     if (showCompressDialog && currentPath != null) {
         val selectedList = selectedPaths.toList()
@@ -1336,10 +1417,17 @@ private fun RemoteDriveRow(
 private fun RemoteFsEntryRow(
     entry: RemoteFsEntry,
     selected: Boolean,
+    showOverflowMenu: Boolean,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    onOpenOnPc: () -> Unit,
+    onPeekArchive: () -> Unit,
+    onDownload: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit
 ) {
     val isArch = !entry.isDir && (entry.isArchive || ArchiveFormat.isArchiveFile(entry.name))
+    var menuExpanded by remember { mutableStateOf(false) }
     Surface(
         color = if (selected) {
             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
@@ -1354,7 +1442,7 @@ private fun RemoteFsEntryRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(start = 12.dp, end = if (showOverflowMenu) 4.dp else 12.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
@@ -1410,6 +1498,81 @@ private fun RemoteFsEntryRow(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp)
                 )
+            } else if (showOverflowMenu) {
+                Box {
+                    IconButton(onClick = { menuExpanded = true }) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = stringResource(R.string.action_more),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.remote_browser_open_on_pc)) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onOpenOnPc()
+                            }
+                        )
+                        if (isArch) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.remote_browser_peek_inside)) },
+                                leadingIcon = { Icon(Icons.Default.Visibility, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onPeekArchive()
+                                }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    stringResource(
+                                        if (isArch) R.string.remote_browser_download_archive
+                                        else R.string.remote_browser_download
+                                    )
+                                )
+                            },
+                            leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onDownload()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_rename)) },
+                            leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onRename()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = stringResource(R.string.action_delete),
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onDelete()
+                            }
+                        )
+                    }
+                }
             }
         }
     }

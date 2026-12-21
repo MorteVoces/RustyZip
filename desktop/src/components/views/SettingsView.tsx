@@ -586,6 +586,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         open={Boolean(openSections.addons)}
         onToggle={() => toggleSection("addons")}
       >
+        <p className="text-[11.5px] text-[#8B93A4]">
+          Default GPU streaming host: <span className="text-[#E5E7EB] font-medium">Apollo</span> (Virtual Display 20:9 + Clipboard Sync + NVENC). If legacy Sunshine is installed, uninstall it first to avoid port 47989/47990 conflicts.
+        </p>
         <AddonsSection
           embedded
           onNotify={onNotify}

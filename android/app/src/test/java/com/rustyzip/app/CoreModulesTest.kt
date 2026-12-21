@@ -1776,4 +1776,136 @@ class CoreModulesTest {
         assertEquals("lan_pc_offline", PcLinkManager.friendlyConnectionErrorKind(lanOfflineRes.ping.error))
         assertTrue(lanOfflineRes.ping.friendlyReason!!.contains("RustyZip Desktop on PC is off", ignoreCase = true))
     }
+
+    @Test
+    fun pcLinkManager_v31IsExecutableOrScriptPath_classifiesCorrectly() {
+        // Executables & scripts (case-insensitive, Windows & Unix paths, spaces & special chars)
+        assertTrue(PcLinkManager.isExecutableOrScriptPath("C:\\Downloads\\installer.exe"))
+        assertTrue(PcLinkManager.isExecutableOrScriptPath("C:\\Tools\\My Scripts\\build script.BAT"))
+        assertTrue(PcLinkManager.isExecutableOrScriptPath("C:\\temp\\fix_it.cmd"))
+        assertTrue(PcLinkManager.isExecutableOrScriptPath("/home/user/setup (1).ps1"))
+        assertTrue(PcLinkManager.isExecutableOrScriptPath("D:\\Apps\\Setup v2.1.MSI"))
+        assertTrue(PcLinkManager.isExecutableOrScriptPath("helper.vbs"))
+        assertTrue(PcLinkManager.isExecutableOrScriptPath("screensaver.scr"))
+        assertTrue(PcLinkManager.isExecutableOrScriptPath("legacy_tool.COM"))
+
+        // Normal documents, CAD, 3D, media & archives
+        assertFalse(PcLinkManager.isExecutableOrScriptPath("D:\\CAD\\House Plan [Rev 2].dwg"))
+        assertFalse(PcLinkManager.isExecutableOrScriptPath("C:\\Docs\\Report 2026.pdf"))
+        assertFalse(PcLinkManager.isExecutableOrScriptPath("C:\\Docs\\Contract Draft.docx"))
+        assertFalse(PcLinkManager.isExecutableOrScriptPath("C:\\Sheets\\Budget.xlsx"))
+        assertFalse(PcLinkManager.isExecutableOrScriptPath("photo final.jpg"))
+        assertFalse(PcLinkManager.isExecutableOrScriptPath("C:\\Blender\\Scene v3.blend"))
+        assertFalse(PcLinkManager.isExecutableOrScriptPath("archive.rzx"))
+        assertFalse(PcLinkManager.isExecutableOrScriptPath("backup.exe.zip"))
+
+        // Edge cases
+        assertFalse(PcLinkManager.isExecutableOrScriptPath(""))
+        assertFalse(PcLinkManager.isExecutableOrScriptPath("README"))
+        assertFalse(PcLinkManager.isExecutableOrScriptPath("C:\\folder\\file."))
+        assertFalse(PcLinkManager.isExecutableOrScriptPath(".exe"))
+    }
+
+    @Test
+    fun nativeEngine_v31DisplayModeAndOpenFileJsonParsing() {
+        val desktopJson = """
+            {
+              "ok": true,
+              "status": {
+                "supported": true,
+                "phoneMode": false,
+                "current": { "width": 1920, "height": 1080, "refreshHz": 100, "bitsPerPel": 32 },
+                "original": null,
+                "presetWidth": 1280,
+                "presetHeight": 720,
+                "message": "Desktop mode active"
+              }
+            }
+        """.trimIndent()
+        val desktopRes = NativeEngine.parseDisplayModeResultJson(desktopJson)
+        assertTrue(desktopRes.ok)
+        assertNull(desktopRes.error)
+        val ds = desktopRes.status!!
+        assertTrue(ds.supported)
+        assertFalse(ds.phoneMode)
+        assertEquals(1920, ds.current!!.width)
+        assertEquals(1080, ds.current!!.height)
+        assertEquals(100, ds.current!!.refreshHz)
+        assertEquals(32, ds.current!!.bitsPerPel)
+        assertNull(ds.original)
+        assertEquals(1280, ds.presetWidth)
+        assertEquals(720, ds.presetHeight)
+        assertEquals("Desktop mode active", ds.message)
+
+        val phoneJson = """
+            {
+              "ok": true,
+              "status": {
+                "supported": true,
+                "phoneMode": true,
+                "current": { "width": 1280, "height": 720, "refreshHz": 60, "bitsPerPel": 32 },
+                "original": { "width": 2560, "height": 1440, "refreshHz": 144, "bitsPerPel": 32 },
+                "presetWidth": 1280,
+                "presetHeight": 720,
+                "message": "Phone mode enabled"
+              }
+            }
+        """.trimIndent()
+        val phoneRes = NativeEngine.parseDisplayModeResultJson(phoneJson)
+        assertTrue(phoneRes.ok)
+        assertTrue(phoneRes.status!!.phoneMode)
+        assertEquals(2560, phoneRes.status!!.original!!.width)
+        assertEquals(1440, phoneRes.status!!.original!!.height)
+        assertEquals(144, phoneRes.status!!.original!!.refreshHz)
+
+        val errJson = """{"ok":false,"error":"Display switching unsupported"}"""
+        val errRes = NativeEngine.parseDisplayModeResultJson(errJson)
+        assertFalse(errRes.ok)
+        assertNull(errRes.status)
+        assertEquals("Display switching unsupported", errRes.error)
+
+        val badJson = NativeEngine.parseDisplayModeResultJson("{not-json")
+        assertFalse(badJson.ok)
+        assertTrue(badJson.error!!.isNotBlank())
+
+        val openOk = NativeEngine.parseOpenFileResultJson(
+            """{"ok":true,"path":"D:\\CAD\\plan.dwg","message":"Opened on Windows"}"""
+        )
+        assertTrue(openOk.ok)
+        assertEquals("D:\\CAD\\plan.dwg", openOk.path)
+        assertEquals("Opened on Windows", openOk.message)
+
+        val openErr = NativeEngine.parseOpenFileResultJson("""{"ok":false,"error":"File not found"}""")
+        assertFalse(openErr.ok)
+        assertEquals("File not found", openErr.error)
+    }
+
+    @Test
+    fun nativeEngine_v32PowerActionJsonParsing() {
+        val shutdownOk = NativeEngine.parsePowerActionResultJson(
+            """{"ok":true,"action":"shutdown","message":"Shutdown PC dijadwalkan dalam 5 detik"}"""
+        )
+        assertTrue(shutdownOk.ok)
+        assertEquals("shutdown", shutdownOk.action)
+        assertEquals("Shutdown PC dijadwalkan dalam 5 detik", shutdownOk.message)
+        assertNull(shutdownOk.error)
+
+        val restartOk = NativeEngine.parsePowerActionResultJson(
+            """{"ok":true,"action":"restart","message":"Restart PC dijadwalkan dalam 5 detik"}"""
+        )
+        assertTrue(restartOk.ok)
+        assertEquals("restart", restartOk.action)
+        assertEquals("Restart PC dijadwalkan dalam 5 detik", restartOk.message)
+        assertNull(restartOk.error)
+
+        val errRes = NativeEngine.parsePowerActionResultJson(
+            """{"ok":false,"error":"Unsupported power action"}"""
+        )
+        assertFalse(errRes.ok)
+        assertEquals("Unsupported power action", errRes.error)
+
+        val badJson = NativeEngine.parsePowerActionResultJson("{invalid")
+        assertFalse(badJson.ok)
+        assertTrue(badJson.error!!.isNotBlank())
+    }
 }

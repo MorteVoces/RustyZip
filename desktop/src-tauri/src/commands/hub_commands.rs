@@ -7,7 +7,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::commands::addons_commands::{resolve_addon_exe, silent_cmd};
+use crate::commands::addons_commands::{
+    resolve_addon_exe, resolve_apollo_exe, resolve_legacy_sunshine_exe, silent_cmd,
+};
 use crate::state::AppState;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -22,9 +24,21 @@ pub struct RemoteHubStatus {
     pub tailscale_ip: Option<String>,
     pub sunshine_installed: bool,
     pub sunshine_running: bool,
+    pub stream_host_name: String,
     pub rustdesk_installed: bool,
     pub rustdesk_running: bool,
     pub mirror_running: bool,
+}
+
+#[derive(Debug, Clone)]
+struct StreamHostInfo {
+    name: &'static str,
+    service_name: &'static str,
+    installed: bool,
+    svc_installed: bool,
+    svc_running: bool,
+    proc_running: bool,
+    exe_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -119,7 +133,7 @@ fn query_tailscale_cli_ip(ts_exe: &PathBuf) -> Option<String> {
 }
 
 #[cfg(target_os = "windows")]
-fn query_windows_service(service_name: &str) -> (bool, bool) {
+pub(crate) fn query_windows_service(service_name: &str) -> (bool, bool) {
     let out = match silent_cmd("sc").args(["query", service_name]).output() {
         Ok(o) => o,
         Err(_) => return (false, false),
@@ -133,7 +147,7 @@ fn query_windows_service(service_name: &str) -> (bool, bool) {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn query_windows_service(_service_name: &str) -> (bool, bool) {
+pub(crate) fn query_windows_service(_service_name: &str) -> (bool, bool) {
     (false, false)
 }
 
@@ -156,6 +170,52 @@ fn is_process_running(_image_name: &str) -> bool {
     false
 }
 
+fn detect_stream_host(app: &AppHandle) -> StreamHostInfo {
+    let (apollo_svc_installed, apollo_svc_running) = query_windows_service("ApolloService");
+    let apollo_exe = resolve_apollo_exe(app);
+    let apollo_installed = apollo_svc_installed || apollo_exe.is_some();
+
+    if apollo_installed {
+        let proc_running = is_process_running("apollo.exe") || is_process_running("sunshine.exe");
+        return StreamHostInfo {
+            name: "Apollo",
+            service_name: "ApolloService",
+            installed: true,
+            svc_installed: apollo_svc_installed,
+            svc_running: apollo_svc_running,
+            proc_running,
+            exe_path: apollo_exe,
+        };
+    }
+
+    let (sunshine_svc_installed, sunshine_svc_running) = query_windows_service("SunshineService");
+    let sunshine_exe = resolve_legacy_sunshine_exe(app);
+    let sunshine_installed = sunshine_svc_installed || sunshine_exe.is_some();
+
+    if sunshine_installed {
+        let proc_running = is_process_running("sunshine.exe");
+        return StreamHostInfo {
+            name: "Sunshine",
+            service_name: "SunshineService",
+            installed: true,
+            svc_installed: sunshine_svc_installed,
+            svc_running: sunshine_svc_running,
+            proc_running,
+            exe_path: sunshine_exe,
+        };
+    }
+
+    StreamHostInfo {
+        name: "Apollo",
+        service_name: "ApolloService",
+        installed: false,
+        svc_installed: false,
+        svc_running: false,
+        proc_running: is_process_running("apollo.exe") || is_process_running("sunshine.exe"),
+        exe_path: None,
+    }
+}
+
 pub(crate) fn collect_hub_status(app: &AppHandle) -> RemoteHubStatus {
     let (link_server_running, mirror_running) = match app.try_state::<AppState>() {
         Some(state) => {
@@ -173,10 +233,9 @@ pub(crate) fn collect_hub_status(app: &AppHandle) -> RemoteHubStatus {
         .or_else(|| tailscale_exe.as_ref().and_then(query_tailscale_cli_ip));
     let tailscale_connected = tailscale_ip.is_some();
 
-    let (sunshine_svc_installed, sunshine_svc_running) = query_windows_service("SunshineService");
-    let sunshine_installed =
-        sunshine_svc_installed || resolve_addon_exe(app, "sunshine").is_some();
-    let sunshine_running = sunshine_svc_running || is_process_running("sunshine.exe");
+    let host = detect_stream_host(app);
+    let sunshine_installed = host.installed;
+    let sunshine_running = host.svc_running || host.proc_running;
 
     let (rustdesk_svc_installed, rustdesk_svc_running) = query_windows_service("RustDesk");
     let rustdesk_installed =
@@ -191,6 +250,7 @@ pub(crate) fn collect_hub_status(app: &AppHandle) -> RemoteHubStatus {
         tailscale_ip,
         sunshine_installed,
         sunshine_running,
+        stream_host_name: host.name.to_string(),
         rustdesk_installed,
         rustdesk_running,
         mirror_running,
@@ -316,31 +376,54 @@ pub fn set_remote_hub_enabled_internal(
         }
     }
 
-    // 3. Check installed Windows Services vs portable executables
-    let (sunshine_svc_installed, sunshine_svc_running) = query_windows_service("SunshineService");
+    // 3. Check installed Windows Services vs portable executables (Apollo preferred, Sunshine fallback)
+    let stream_host = detect_stream_host(app);
     let (rustdesk_svc_installed, rustdesk_svc_running) = query_windows_service("RustDesk");
 
     let mut svc_commands: Vec<String> = Vec::new();
 
     if include.sunshine {
-        let sunshine_proc_running = is_process_running("sunshine.exe");
-        if sunshine_svc_installed {
-            if enabled && !sunshine_svc_running {
-                svc_commands.push("Start-Service -Name 'SunshineService' -ErrorAction Continue".to_string());
-            } else if !enabled && (sunshine_svc_running || sunshine_proc_running) {
-                svc_commands.push("Stop-Service -Name 'SunshineService' -Force -ErrorAction SilentlyContinue".to_string());
-                svc_commands.push("Stop-Process -Name 'sunshine' -Force -ErrorAction SilentlyContinue".to_string());
+        if stream_host.svc_installed {
+            if enabled && !stream_host.svc_running {
+                svc_commands.push(format!(
+                    "Start-Service -Name '{}' -ErrorAction Continue",
+                    stream_host.service_name
+                ));
+            } else if !enabled && (stream_host.svc_running || stream_host.proc_running) {
+                svc_commands.push(format!(
+                    "Stop-Service -Name '{}' -Force -ErrorAction SilentlyContinue",
+                    stream_host.service_name
+                ));
+                if stream_host.name == "Apollo" {
+                    svc_commands.push(
+                        "Stop-Process -Name 'apollo','sunshine' -Force -ErrorAction SilentlyContinue"
+                            .to_string(),
+                    );
+                } else {
+                    svc_commands.push(
+                        "Stop-Process -Name 'sunshine' -Force -ErrorAction SilentlyContinue"
+                            .to_string(),
+                    );
+                }
             }
-        } else if let Some(exe) = resolve_addon_exe(app, "sunshine") {
-            if enabled && !sunshine_proc_running {
-                let _ = std::process::Command::new(&exe).spawn();
-            } else if !enabled && sunshine_proc_running {
+        } else if let Some(ref exe) = stream_host.exe_path {
+            if enabled && !stream_host.proc_running {
+                let _ = std::process::Command::new(exe).spawn();
+            } else if !enabled && stream_host.proc_running {
                 #[cfg(target_os = "windows")]
+                {
+                    if stream_host.name == "Apollo" {
+                        let _ = silent_cmd("taskkill").args(["/IM", "apollo.exe", "/F"]).output();
+                    }
+                    let _ = silent_cmd("taskkill").args(["/IM", "sunshine.exe", "/F"]).output();
+                }
+            }
+        } else if !enabled && stream_host.proc_running {
+            #[cfg(target_os = "windows")]
+            {
+                let _ = silent_cmd("taskkill").args(["/IM", "apollo.exe", "/F"]).output();
                 let _ = silent_cmd("taskkill").args(["/IM", "sunshine.exe", "/F"]).output();
             }
-        } else if !enabled && sunshine_proc_running {
-            #[cfg(target_os = "windows")]
-            let _ = silent_cmd("taskkill").args(["/IM", "sunshine.exe", "/F"]).output();
         }
     }
 
@@ -381,6 +464,13 @@ pub fn set_remote_hub_enabled_internal(
         }
     }
 
+    // Layer 1 Auto-Restore: restore desktop display mode when streaming host or Remote Hub turns OFF
+    if !enabled && include.sunshine {
+        if let Ok(disp) = rpr_core::display::restore_display_mode_if_needed() {
+            let _ = app.emit("display-mode-changed", &disp);
+        }
+    }
+
     // Allow OS process table to reflect stopped processes/services before refreshing status
     if !enabled {
         std::thread::sleep(Duration::from_millis(350));
@@ -412,8 +502,15 @@ pub async fn set_remote_hub_enabled_cmd(
     app: AppHandle,
 ) -> Result<RemoteHubStatus, String> {
     let app_clone = app.clone();
+    let restore_even_if_excluded = !enabled && !include.sunshine;
     tauri::async_runtime::spawn_blocking(move || {
-        set_remote_hub_enabled_internal(&app_clone, enabled, include)
+        let res = set_remote_hub_enabled_internal(&app_clone, enabled, include);
+        if restore_even_if_excluded {
+            if let Ok(disp) = rpr_core::display::restore_display_mode_if_needed() {
+                let _ = app_clone.emit("display-mode-changed", &disp);
+            }
+        }
+        res
     })
     .await
     .map_err(|e| format!("Remote Hub toggle task failed: {e}"))?
@@ -440,7 +537,7 @@ pub async fn toggle_single_hub_service_cmd(
             rustdesk: false,
             mirror: false,
         },
-        "sunshine" => HubServiceSelection {
+        "sunshine" | "apollo" | "stream" => HubServiceSelection {
             link_server: false,
             tailscale: false,
             sunshine: true,
@@ -487,13 +584,15 @@ fn split_curl_body_and_status(stdout: &[u8]) -> (String, u16) {
     }
 }
 
-fn format_sunshine_http_error(code: u16, body: &str, action: &str) -> String {
+fn format_sunshine_http_error(host_name: &str, code: u16, body: &str, action: &str) -> String {
     match code {
-        0 => "Could not reach Sunshine at https://localhost:47990. Start Sunshine first.".to_string(),
-        401 => "Sunshine rejected your username or password (HTTP 401).".to_string(),
-        403 => "Sunshine denied access (HTTP 403). Check credentials or CSRF policy.".to_string(),
-        _ if body.is_empty() => format!("Sunshine {action} failed (HTTP {code})."),
-        _ => format!("Sunshine {action} failed (HTTP {code}): {body}"),
+        0 => format!(
+            "Could not reach {host_name} at https://localhost:47990. Start {host_name} first."
+        ),
+        401 => format!("{host_name} rejected your username or password (HTTP 401)."),
+        403 => format!("{host_name} denied access (HTTP 403). Check credentials or CSRF policy."),
+        _ if body.is_empty() => format!("{host_name} {action} failed (HTTP {code})."),
+        _ => format!("{host_name} {action} failed (HTTP {code}): {body}"),
     }
 }
 
@@ -545,6 +644,7 @@ pub async fn sunshine_pair_pin_cmd(
     device_name: String,
     username: String,
     password: String,
+    app: AppHandle,
 ) -> Result<String, String> {
     let clean_pin = pin.trim().to_string();
     if clean_pin.len() != 4 || !clean_pin.chars().all(|c| c.is_ascii_digit()) {
@@ -566,8 +666,10 @@ pub async fn sunshine_pair_pin_cmd(
             t.to_string()
         }
     };
+    let app_clone = app.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
+        let host_name = detect_stream_host(&app_clone).name;
         let payload = serde_json::json!({
             "pin": clean_pin,
             "name": clean_name,
@@ -579,7 +681,7 @@ pub async fn sunshine_pair_pin_cmd(
             &payload,
         )?;
         if code != 200 {
-            return Err(format_sunshine_http_error(code, &body, "PIN pairing"));
+            return Err(format_sunshine_http_error(host_name, code, &body, "PIN pairing"));
         }
         if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&body) {
             if parsed.get("status").and_then(|v| v.as_bool()) == Some(false) {
@@ -590,10 +692,10 @@ pub async fn sunshine_pair_pin_cmd(
                 return Err(reason.to_string());
             }
         }
-        Ok(format!("Paired \"{clean_name}\" with Sunshine!"))
+        Ok(format!("Paired \"{clean_name}\" with {host_name}!"))
     })
     .await
-    .map_err(|e| format!("Sunshine PIN pairing task failed: {e}"))?
+    .map_err(|e| format!("Stream host PIN pairing task failed: {e}"))?
 }
 
 fn detect_gpu_vendor_label() -> String {
@@ -633,6 +735,7 @@ fn detect_gpu_vendor_label() -> String {
 pub async fn sunshine_optimize_gpu_cmd(
     username: String,
     password: String,
+    app: AppHandle,
 ) -> Result<String, String> {
     let clean_user = {
         let t = username.trim();
@@ -642,8 +745,10 @@ pub async fn sunshine_optimize_gpu_cmd(
             t.to_string()
         }
     };
+    let app_clone = app.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
+        let host_name = detect_stream_host(&app_clone).name;
         let raw_gpus = detect_gpu_vendor_label();
         let lower = raw_gpus.to_ascii_lowercase();
 
@@ -688,7 +793,7 @@ pub async fn sunshine_optimize_gpu_cmd(
             ));
         };
 
-        // Read existing config first so user settings are preserved even on older Sunshine builds
+        // Read existing config first so user settings are preserved across Apollo & Sunshine builds
         let creds = format!("{clean_user}:{password}");
         let get_out = silent_cmd("curl.exe")
             .args([
@@ -706,10 +811,10 @@ pub async fn sunshine_optimize_gpu_cmd(
                 "https://localhost:47990/api/config",
             ])
             .output()
-            .map_err(|e| format!("Failed to query Sunshine config: {e}"))?;
+            .map_err(|e| format!("Failed to query {host_name} config: {e}"))?;
         let (get_body, get_code) = split_curl_body_and_status(&get_out.stdout);
         if get_code != 200 {
-            return Err(format_sunshine_http_error(get_code, &get_body, "config read"));
+            return Err(format_sunshine_http_error(host_name, get_code, &get_body, "config read"));
         }
 
         let mut cfg_obj = serde_json::from_str::<serde_json::Value>(&get_body)
@@ -728,10 +833,15 @@ pub async fn sunshine_optimize_gpu_cmd(
             &serde_json::Value::Object(cfg_obj),
         )?;
         if post_code != 200 {
-            return Err(format_sunshine_http_error(post_code, &post_body, "config update"));
+            return Err(format_sunshine_http_error(
+                host_name,
+                post_code,
+                &post_body,
+                "config update",
+            ));
         }
 
-        // Restart Sunshine; connection drops immediately during restart so ignore network error after config save
+        // Restart host; connection drops immediately during restart so ignore network error after config save
         let _ = silent_cmd("curl.exe")
             .args([
                 "-k",
@@ -749,8 +859,53 @@ pub async fn sunshine_optimize_gpu_cmd(
             ])
             .output();
 
-        Ok(format!("Optimized Sunshine for {label} & restarting service!"))
+        Ok(format!("Optimized {host_name} for {label} & restarting service!"))
     })
     .await
-    .map_err(|e| format!("Sunshine GPU optimization task failed: {e}"))?
+    .map_err(|e| format!("Stream host GPU optimization task failed: {e}"))?
+}
+
+fn parse_phone_mode_preset(preset: &str) -> (u32, u32) {
+    match preset.trim().to_ascii_lowercase().as_str() {
+        "1600x900" => (1600, 900),
+        _ => (
+            rpr_core::display::DEFAULT_PHONE_WIDTH,
+            rpr_core::display::DEFAULT_PHONE_HEIGHT,
+        ),
+    }
+}
+
+#[tauri::command]
+pub fn get_display_mode_cmd() -> rpr_core::display::DisplayModeStatus {
+    rpr_core::display::get_display_mode_status()
+}
+
+#[tauri::command]
+pub async fn set_phone_display_mode_cmd(
+    enabled: bool,
+    width: Option<u32>,
+    height: Option<u32>,
+    app: AppHandle,
+) -> Result<rpr_core::display::DisplayModeStatus, String> {
+    let (default_w, default_h) = app
+        .try_state::<AppState>()
+        .map(|st| {
+            let preset = st.settings.lock().unwrap().phone_mode_preset.clone();
+            parse_phone_mode_preset(&preset)
+        })
+        .unwrap_or((
+            rpr_core::display::DEFAULT_PHONE_WIDTH,
+            rpr_core::display::DEFAULT_PHONE_HEIGHT,
+        ));
+    let target_w = width.unwrap_or(default_w);
+    let target_h = height.unwrap_or(default_h);
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let status = rpr_core::display::set_phone_display_mode(enabled, target_w, target_h)
+            .map_err(|e| e.to_string())?;
+        let _ = app_clone.emit("display-mode-changed", &status);
+        Ok(status)
+    })
+    .await
+    .map_err(|e| format!("Display mode change task failed: {e}"))?
 }

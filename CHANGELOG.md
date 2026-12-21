@@ -2,6 +2,24 @@
 
 All notable changes to **RustyZip** are documented in this file.
 
+## [3.1.0] - 2026-12-21
+
+### Added
+- **Seamless Phone Desktop Mode (`Phone Mode` ↔ `Desktop Mode`) — 100% Native Rust Win32:**
+  - **Zero-PowerShell Win32 Display Switcher (`rust-core/src/display.rs`):** Calls `EnumDisplaySettingsExW` & `ChangeDisplaySettingsExW` directly (`< 15 ms`), automatically selects the **highest supported refresh rate** (e.g. `1280×720 @ 100Hz`), and validates every mode via `CDS_TEST` before switching (impossible to trigger black screen / "Out of Range").
+  - **3-Layer Crash-Proof Auto-Restore:** Atomically backs up original resolution (`display_mode_backup.json`) and switches dynamically (`dwflags = 0`), automatically restoring the PC monitor on **Phone Mode OFF**, **`Remote Hub: OFF`**, **App Exit**, and **Startup Recovery**.
+  - **1-Tap Toggle on Android & Windows:** Compact **`Phone Mode / Desktop Mode`** pill right next to **Moonlight** & **RustDesk** in Android's `Computer` tab (works over USB, Wi-Fi LAN, Tailscale, and Built-in P2P Mobile Data!), plus preset selector (`1280×720` / `1600×900`) inside Windows `Remote Hub → Options ▾`.
+- **Open on PC (`Buka di PC`) in Android Remote PC File Explorer:**
+  - Open any `.dwg`, `.docx`, `.xlsx`, `.pdf`, media, or app file directly in its default Windows software from Android's `Browse PC Files` using native UTF-16 `ShellExecuteW` (handles spaces, `&`, parentheses, and `#` cleanly), with a quick confirmation dialog for executable/script files (`.exe`/`.bat`/`.cmd`/`.ps1`/`.msi`).
+- **Apollo as Default GPU Streaming Host (+ Auto-Detect Legacy Sunshine):**
+  - Windows Add-on Manager now defaults to **Apollo** (`ClassicOldSong/Apollo`, Virtual Display 20:9 + Clipboard Sync + NVENC) with safe conflict warnings if legacy Sunshine is installed.
+  - **Remote Hub**, **4-Digit PIN Pairing**, and **1-Click GPU Optimize** automatically detect and support both **Apollo** (`ApolloService`) and **Sunshine** (`SunshineService`) seamlessly.
+- **Ultra-Low-Latency & High-Throughput Built-in P2P (`iroh 1.7` Optimization):**
+  - **Persistent QUIC Connection Pool + 0-RTT Stream Multiplexing:** Keeps the active QUIC connection warm across pings, folder browsing, Phone Mode toggles, and file transfers (auto-closes after 60s idle or on network switch), giving `iroh` time to complete **Direct UDP hole-punching** and slashing subsequent RPC latency (`< 50 ms` on normal 4G/5G; `0.7–1.3 ms` local multiplexed).
+  - **High-Throughput QUIC Transport Tuning:** Increased `stream_receive_window` (`8 MiB`), `receive_window` (`32 MiB`), `send_window` (`16 MiB`), and `keep_alive_interval` (`12s`) to keep CGNAT pinholes open and maximize transfer speed.
+- **Safe Remote PC Power Controls (Smart Plug Friendly):**
+  - Added **Shutdown PC** & **Restart PC** inside Android's collapsed **Advanced ▾** menu (with destructive confirmation dialog & Smart Plug safety reminder). Automatically restores normal PC display resolution before scheduling a graceful 5-second Windows shutdown/restart over LAN, Tailscale, or Built-in P2P.
+
 ## [3.0.0] - 2026-12-21
 
 ### Added

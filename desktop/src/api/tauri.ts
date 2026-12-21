@@ -8,6 +8,7 @@ import type {
   DesktopSettings,
   DiscoveredArchiveItem,
   DiscoveredDevice,
+  DisplayModeStatus,
   DocumentContent,
   DriveInfo,
   DuplicateScanResult,
@@ -769,6 +770,15 @@ export const api = {
 
   sunshineOptimizeGpu: (username: string, password: string) =>
     invoke<string>("sunshine_optimize_gpu_cmd", { username, password }),
+
+  getDisplayMode: () => invoke<DisplayModeStatus>("get_display_mode_cmd"),
+
+  setPhoneDisplayMode: (enabled: boolean, width?: number, height?: number) =>
+    invoke<DisplayModeStatus>("set_phone_display_mode_cmd", {
+      enabled,
+      width: width ?? null,
+      height: height ?? null,
+    }),
 };
 
 export interface AdbDevice {
@@ -812,6 +822,7 @@ export interface AddonInfo {
   installed: boolean;
   executablePath: string | null;
   installKind: "portable" | "installer";
+  warning?: string | null;
 }
 
 export interface GitHubUpdateInfo {

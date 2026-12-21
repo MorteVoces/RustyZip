@@ -14,6 +14,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -50,12 +51,14 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Monitor
 import androidx.compose.material.icons.filled.Pin
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Tune
@@ -65,12 +68,15 @@ import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -191,10 +197,16 @@ fun ComputerTab(
     var showTailscaleDialog by remember { mutableStateOf(false) }
     var showBackupFolderPicker by remember { mutableStateOf(false) }
     var showSaveDirPicker by remember { mutableStateOf(false) }
+    var pendingPowerAction by remember { mutableStateOf<String?>(null) }
+    var isSendingPowerAction by remember { mutableStateOf(false) }
 
     val activePc = remember(pairedPcs, activePcId) {
         pairedPcs.firstOrNull { it.deviceId == activePcId } ?: pairedPcs.firstOrNull()
     }
+
+    var phoneModeActive by remember(activePc?.deviceId) { mutableStateOf(false) }
+    var isSwitchingDisplayMode by remember(activePc?.deviceId) { mutableStateOf(false) }
+    var displayModeSupported by remember(activePc?.deviceId) { mutableStateOf(true) }
 
     LaunchedEffect(scrollToTopTrigger) {
         if (scrollToTopTrigger > 0) {
@@ -343,6 +355,17 @@ fun ComputerTab(
         }
     }
 
+    // Silently sync active PC's Phone/Desktop display mode whenever connected
+    LaunchedEffect(activePc?.deviceId, onlineStatus, settings.receiveServerEnabled) {
+        val target = activePc ?: return@LaunchedEffect
+        if (!settings.receiveServerEnabled || onlineStatus != true) return@LaunchedEffect
+        val res = PcLinkManager.getRemoteDisplayMode(context, target, settings)
+        if (res.ok && res.status != null) {
+            phoneModeActive = res.status.phoneMode
+            displayModeSupported = res.status.supported
+        }
+    }
+
     // Watch phone receiver status for newly arrived files from Windows
     LaunchedEffect(serverRunning) {
         if (!serverRunning) return@LaunchedEffect
@@ -402,6 +425,70 @@ fun ComputerTab(
             serverPort = res.port
             if (!res.ok && res.error != null) {
                 Toast.makeText(context, res.error, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun togglePhoneDisplayMode(target: PairedPc) {
+        if (isSwitchingDisplayMode) return
+        val desired = !phoneModeActive
+        scope.launch {
+            isSwitchingDisplayMode = true
+            val res = PcLinkManager.setRemotePhoneDisplayMode(
+                context = context,
+                pc = target,
+                enabled = desired,
+                settings = settings
+            )
+            isSwitchingDisplayMode = false
+            if (res.ok && res.status != null) {
+                phoneModeActive = res.status.phoneMode
+                displayModeSupported = res.status.supported
+                val toastRes = if (res.status.phoneMode) {
+                    R.string.pc_display_mode_switched_phone
+                } else {
+                    R.string.pc_display_mode_switched_desktop
+                }
+                Toast.makeText(context, context.getString(toastRes), Toast.LENGTH_SHORT).show()
+            } else {
+                val msg = formatRemoteActionError(
+                    context = context,
+                    rawError = res.error,
+                    hasTailscale = target.tailscaleAddr.isNotBlank(),
+                    fallbackResId = R.string.pc_display_mode_failed
+                )
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    fun executeRemotePowerAction(target: PairedPc, action: String) {
+        if (isSendingPowerAction) return
+        scope.launch {
+            isSendingPowerAction = true
+            val res = PcLinkManager.triggerRemotePowerAction(
+                context = context,
+                pc = target,
+                action = action,
+                settings = settings
+            )
+            isSendingPowerAction = false
+            if (res.ok) {
+                val fallbackRes = if (action == "shutdown") {
+                    R.string.pc_power_shutdown_scheduled
+                } else {
+                    R.string.pc_power_restart_scheduled
+                }
+                val msg = res.message.ifBlank { context.getString(fallbackRes) }
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            } else {
+                val msg = formatRemoteActionError(
+                    context = context,
+                    rawError = res.error,
+                    hasTailscale = target.tailscaleAddr.isNotBlank(),
+                    fallbackResId = R.string.pc_power_action_failed
+                )
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -692,10 +779,18 @@ fun ComputerTab(
                 }
             }
 
-            // 4. Compact 1-Tap Quick Row: Tailscale / Moonlight / RustDesk
+            // 4. Compact 1-Tap Quick Row: Tailscale / Moonlight / RustDesk / Phone Mode Pill
             item(key = "pc_control_center_row") {
+                val displayModeEnabled = activePc != null &&
+                    settings.receiveServerEnabled &&
+                    onlineStatus == true &&
+                    displayModeSupported
                 ControlCenterQuickRow(
                     activePc = activePc,
+                    phoneModeActive = phoneModeActive,
+                    displayModeEnabled = displayModeEnabled,
+                    isSwitchingDisplayMode = isSwitchingDisplayMode,
+                    onToggleDisplayMode = { activePc?.let(::togglePhoneDisplayMode) },
                     onOpenTailscale = { launchAppOrPlayStore(context, PKG_TAILSCALE) },
                     onOpenMoonlight = { launchAppOrPlayStore(context, PKG_MOONLIGHT) },
                     onOpenRustDesk = { launchAppOrPlayStore(context, PKG_RUSTDESK) },
@@ -782,7 +877,9 @@ fun ComputerTab(
                     },
                     onToggleAutoPack = { v -> updateSettings(settings.copy(autoPackRzx = v)) },
                     onToggleAutoAccept = { v -> updateSettings(settings.copy(autoAcceptFromPc = v)) },
-                    onPickSaveDir = { showSaveDirPicker = true }
+                    onPickSaveDir = { showSaveDirPicker = true },
+                    isSendingPowerAction = isSendingPowerAction,
+                    onRequestPowerAction = { action -> pendingPowerAction = action }
                 )
             }
         }
@@ -850,6 +947,66 @@ fun ComputerTab(
             }
         )
     }
+
+    val powerActionToConfirm = pendingPowerAction
+    if (powerActionToConfirm != null && activePc != null) {
+        val isShutdown = powerActionToConfirm == "shutdown"
+        AlertDialog(
+            onDismissRequest = { pendingPowerAction = null },
+            icon = {
+                Icon(
+                    imageVector = if (isShutdown) Icons.Default.PowerSettingsNew else Icons.Default.Refresh,
+                    contentDescription = null,
+                    tint = if (isShutdown) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                )
+            },
+            title = {
+                Text(
+                    text = stringResource(
+                        if (isShutdown) R.string.pc_power_shutdown_confirm_title
+                        else R.string.pc_power_restart_confirm_title,
+                        activePc.deviceName
+                    )
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(
+                        if (isShutdown) R.string.pc_power_shutdown_confirm_message
+                        else R.string.pc_power_restart_confirm_message
+                    )
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingPowerAction = null
+                        executeRemotePowerAction(activePc, powerActionToConfirm)
+                    },
+                    colors = if (isShutdown) {
+                        ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        )
+                    } else {
+                        ButtonDefaults.buttonColors()
+                    }
+                ) {
+                    Text(
+                        stringResource(
+                            if (isShutdown) R.string.pc_power_shutdown_confirm_btn
+                            else R.string.pc_power_restart_confirm_btn
+                        )
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingPowerAction = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
 }
 
 private const val PKG_TAILSCALE = "com.tailscale.ipn"
@@ -858,7 +1015,7 @@ private const val PKG_RUSTDESK = "com.carriez.flutter_hbb"
 
 private fun formatLatency(ms: Long): String = if (ms <= 0L) "<1 ms" else "$ms ms"
 
-private fun offlineReasonResId(rawError: String?, hasTailscale: Boolean): Int {
+internal fun offlineReasonResId(rawError: String?, hasTailscale: Boolean): Int {
     return when (PcLinkManager.friendlyConnectionErrorKind(rawError)) {
         "no_internet" -> R.string.pc_err_no_internet
         "p2p_needs_rescan" -> R.string.pc_err_p2p_needs_rescan
@@ -874,11 +1031,28 @@ private fun offlineReasonResId(rawError: String?, hasTailscale: Boolean): Int {
     }
 }
 
-private fun formatLocalizedOfflineReason(
+internal fun formatLocalizedOfflineReason(
     context: Context,
     rawError: String?,
     hasTailscale: Boolean
 ): String = context.getString(offlineReasonResId(rawError, hasTailscale))
+
+internal fun formatRemoteActionError(
+    context: Context,
+    rawError: String?,
+    hasTailscale: Boolean,
+    fallbackResId: Int
+): String {
+    val kind = PcLinkManager.friendlyConnectionErrorKind(rawError)
+    return if (kind != "generic") {
+        formatLocalizedOfflineReason(context, rawError, hasTailscale)
+    } else {
+        context.getString(
+            fallbackResId,
+            rawError?.takeIf { it.isNotBlank() } ?: context.getString(R.string.pc_status_offline)
+        )
+    }
+}
 
 private fun launchAppOrPlayStore(context: Context, packageName: String) {
     val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName)
@@ -1275,17 +1449,23 @@ private fun PcActionTile(
 @Composable
 private fun ControlCenterQuickRow(
     activePc: PairedPc?,
+    phoneModeActive: Boolean,
+    displayModeEnabled: Boolean,
+    isSwitchingDisplayMode: Boolean,
+    onToggleDisplayMode: () -> Unit,
     onOpenTailscale: () -> Unit,
     onOpenMoonlight: () -> Unit,
     onOpenRustDesk: () -> Unit,
     onCopyTailscaleIp: (String) -> Unit
 ) {
     val cleanTsIp = activePc?.tailscaleAddr?.trim()?.substringBefore(':').orEmpty()
+    val haptic = LocalHapticFeedback.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
         AssistChip(
             onClick = onOpenTailscale,
@@ -1307,6 +1487,43 @@ private fun ControlCenterQuickRow(
                 Icon(Icons.Default.DesktopWindows, contentDescription = null, modifier = Modifier.size(16.dp))
             },
             label = { Text(stringResource(R.string.pc_shortcut_rustdesk)) }
+        )
+        FilterChip(
+            selected = phoneModeActive && displayModeEnabled,
+            enabled = displayModeEnabled && !isSwitchingDisplayMode,
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onToggleDisplayMode()
+            },
+            shape = CircleShape,
+            colors = FilterChipDefaults.filterChipColors(
+                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
+            ),
+            leadingIcon = {
+                if (isSwitchingDisplayMode) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (phoneModeActive) Icons.Default.Smartphone else Icons.Default.Monitor,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            },
+            label = {
+                Text(
+                    text = stringResource(
+                        if (phoneModeActive) R.string.pc_display_mode_phone
+                        else R.string.pc_display_mode_desktop
+                    ),
+                    maxLines = 1
+                )
+            }
         )
         if (cleanTsIp.isNotBlank()) {
             AssistChip(
@@ -1336,7 +1553,9 @@ private fun AdvancedSectionCard(
     onRemovePc: (PairedPc) -> Unit,
     onToggleAutoPack: (Boolean) -> Unit,
     onToggleAutoAccept: (Boolean) -> Unit,
-    onPickSaveDir: () -> Unit
+    onPickSaveDir: () -> Unit,
+    isSendingPowerAction: Boolean,
+    onRequestPowerAction: (String) -> Unit
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
@@ -1658,6 +1877,78 @@ private fun AdvancedSectionCard(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+                    }
+
+                    // PC Power (Smart Plug) — only when a PC is paired
+                    if (activePc != null) {
+                        HorizontalDivider()
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column {
+                                Text(
+                                    text = stringResource(R.string.pc_power_section_title),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = stringResource(R.string.pc_power_section_subtitle),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { onRequestPowerAction("restart") },
+                                    enabled = !isSendingPowerAction,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.pc_power_restart),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { onRequestPowerAction("shutdown") },
+                                    enabled = !isSendingPowerAction,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = MaterialTheme.colorScheme.error
+                                    ),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PowerSettingsNew,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.pc_power_shutdown),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
                 }

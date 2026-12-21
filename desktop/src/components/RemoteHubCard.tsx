@@ -10,16 +10,34 @@ import {
   Power,
   Send,
   SlidersHorizontal,
+  Smartphone,
   Zap,
 } from "lucide-react";
 import { api, formatFriendlyError } from "../api/tauri";
-import type { HubServiceSelection, RemoteHubStatus } from "../types/rustyzip";
+import type {
+  DisplayModeStatus,
+  HubServiceSelection,
+  RemoteHubStatus,
+} from "../types/rustyzip";
+
+type PhoneModePreset = "1280x720" | "1600x900";
 
 interface RemoteHubCardProps {
   linkRunning: boolean;
   p2pActive?: boolean;
+  phoneModePreset?: PhoneModePreset;
+  onChangePhoneModePreset?: (preset: PhoneModePreset) => Promise<void> | void;
   onLinkStatusChanged: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
+}
+
+const PHONE_MODE_PRESETS: Array<{ id: PhoneModePreset; label: string; w: number; h: number }> = [
+  { id: "1280x720", label: "1280×720", w: 1280, h: 720 },
+  { id: "1600x900", label: "1600×900", w: 1600, h: 900 },
+];
+
+function presetDims(preset: PhoneModePreset): { w: number; h: number } {
+  return preset === "1600x900" ? { w: 1600, h: 900 } : { w: 1280, h: 720 };
 }
 
 type SingleHubService = "link" | "tailscale" | "sunshine" | "rustdesk";
@@ -54,16 +72,25 @@ function loadSelection(): HubServiceSelection {
 export const RemoteHubCard: React.FC<RemoteHubCardProps> = ({
   linkRunning,
   p2pActive = false,
+  phoneModePreset = "1280x720",
+  onChangePhoneModePreset,
   onLinkStatusChanged,
   onNotify,
 }) => {
   const [status, setStatus] = useState<RemoteHubStatus | null>(null);
+  const [displayStatus, setDisplayStatus] = useState<DisplayModeStatus | null>(null);
+  const [selectedPreset, setSelectedPreset] = useState<PhoneModePreset>(phoneModePreset);
+  const [displayBusy, setDisplayBusy] = useState(false);
+  const [displayFeedback, setDisplayFeedback] = useState<{
+    text: string;
+    isError: boolean;
+  } | null>(null);
   const [toggling, setToggling] = useState(false);
   const [busyService, setBusyService] = useState<SingleHubService | null>(null);
   const [selection, setSelection] = useState<HubServiceSelection>(loadSelection);
   const [copiedIp, setCopiedIp] = useState(false);
 
-  // Single collapsed Options drawer (Follow Master Switch + Sunshine Controls)
+  // Single collapsed Options drawer (Follow Master Switch + Phone Display Mode + Stream Host Controls)
   const [showOptions, setShowOptions] = useState(false);
   const [pin, setPin] = useState("");
   const [deviceName, setDeviceName] = useState("");
@@ -74,6 +101,19 @@ export const RemoteHubCard: React.FC<RemoteHubCardProps> = ({
     text: string;
     isError: boolean;
   } | null>(null);
+
+  useEffect(() => {
+    setSelectedPreset(phoneModePreset);
+  }, [phoneModePreset]);
+
+  const refreshDisplayMode = useCallback(async () => {
+    try {
+      const next = await api.getDisplayMode();
+      setDisplayStatus(next);
+    } catch {
+      // ignore unsupported display probe failure
+    }
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
@@ -86,16 +126,26 @@ export const RemoteHubCard: React.FC<RemoteHubCardProps> = ({
 
   useEffect(() => {
     void refresh();
-  }, [refresh, linkRunning]);
+    void refreshDisplayMode();
+  }, [refresh, refreshDisplayMode, linkRunning]);
 
   useEffect(() => {
     const unlistenHub = listen("hub-status-changed", () => {
       void refresh();
+      void refreshDisplayMode();
+    });
+    const unlistenDisplay = listen<DisplayModeStatus>("display-mode-changed", (event) => {
+      if (event.payload) {
+        setDisplayStatus(event.payload);
+      } else {
+        void refreshDisplayMode();
+      }
     });
     return () => {
       void unlistenHub.then((u) => u());
+      void unlistenDisplay.then((u) => u());
     };
-  }, [refresh]);
+  }, [refresh, refreshDisplayMode]);
 
   const updateSelection = (key: keyof HubServiceSelection) => {
     setSelection((prev) => {
@@ -269,12 +319,81 @@ export const RemoteHubCard: React.FC<RemoteHubCardProps> = ({
     ? "Remote Hub: Partial"
     : "Remote Hub: OFF";
 
+  const handleTogglePhoneMode = async () => {
+    if (displayBusy || !displayStatus?.supported) return;
+    const targetEnabled = !displayStatus.phoneMode;
+    const { w, h } = presetDims(selectedPreset);
+    setDisplayBusy(true);
+    setDisplayFeedback(null);
+    try {
+      const next = await api.setPhoneDisplayMode(targetEnabled, w, h);
+      setDisplayStatus(next);
+      const text = targetEnabled
+        ? next.current
+          ? `Phone Display Mode ON (${next.current.width}×${next.current.height} @ ${next.current.refreshHz}Hz)`
+          : "Phone Display Mode ON"
+        : next.current
+        ? `Restored display (${next.current.width}×${next.current.height} @ ${next.current.refreshHz}Hz)`
+        : "Original display resolution restored";
+      setDisplayFeedback({ text, isError: false });
+      onNotify(text);
+    } catch (err) {
+      const text = formatFriendlyError(err);
+      setDisplayFeedback({ text, isError: true });
+      onNotify(text, true);
+    } finally {
+      setDisplayBusy(false);
+    }
+  };
+
+  const handleSelectPreset = async (preset: PhoneModePreset) => {
+    setSelectedPreset(preset);
+    try {
+      await onChangePhoneModePreset?.(preset);
+    } catch {
+      // ignore settings save failure
+    }
+    if (displayStatus?.phoneMode && displayStatus.supported && !displayBusy) {
+      const { w, h } = presetDims(preset);
+      if (
+        displayStatus.current &&
+        displayStatus.current.width === w &&
+        displayStatus.current.height === h
+      ) {
+        return;
+      }
+      setDisplayBusy(true);
+      setDisplayFeedback(null);
+      try {
+        const next = await api.setPhoneDisplayMode(true, w, h);
+        setDisplayStatus(next);
+        const text = `Switched Phone Mode to ${w}×${h}`;
+        setDisplayFeedback({ text, isError: false });
+        onNotify(text);
+      } catch (err) {
+        const text = formatFriendlyError(err);
+        setDisplayFeedback({ text, isError: true });
+        onNotify(text, true);
+      } finally {
+        setDisplayBusy(false);
+      }
+    }
+  };
+
+  const hostName = status?.streamHostName ?? "Apollo";
   const tailscaleInstalled = Boolean(status?.tailscaleInstalled);
   const tailscaleConnected = Boolean(status?.tailscaleConnected);
   const sunshineInstalled = Boolean(status?.sunshineInstalled);
   const sunshineRunning = Boolean(status?.sunshineRunning);
   const rustdeskInstalled = Boolean(status?.rustdeskInstalled);
   const rustdeskRunning = Boolean(status?.rustdeskRunning);
+  const phoneModeActive = Boolean(displayStatus?.phoneMode);
+  const currentResLabel = displayStatus?.current
+    ? `${displayStatus.current.width}×${displayStatus.current.height} @ ${displayStatus.current.refreshHz}Hz`
+    : "Unavailable";
+  const displayBadgeLabel = phoneModeActive
+    ? `Phone Mode · ${currentResLabel}`
+    : currentResLabel;
 
   return (
     <div className="rounded-xl bg-[#1E2026] border border-[#2A2D36] overflow-hidden">
@@ -385,10 +504,10 @@ export const RemoteHubCard: React.FC<RemoteHubCardProps> = ({
               }
               title={
                 sunshineRunning
-                  ? "Click to stop Sunshine"
+                  ? `Click to stop ${hostName}`
                   : sunshineInstalled
-                  ? "Click to start Sunshine"
-                  : "Sunshine not installed"
+                  ? `Click to start ${hostName}`
+                  : `${hostName} not installed`
               }
               className={`px-2.5 py-1 rounded-full border text-[11px] font-medium flex items-center gap-1.5 transition-colors disabled:opacity-60 ${
                 sunshineInstalled ? "cursor-pointer" : "cursor-not-allowed"
@@ -404,7 +523,7 @@ export const RemoteHubCard: React.FC<RemoteHubCardProps> = ({
                   )}`}
                 />
               )}
-              Sunshine
+              {hostName}
             </button>
 
             <button
@@ -439,22 +558,33 @@ export const RemoteHubCard: React.FC<RemoteHubCardProps> = ({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowOptions((v) => !v)}
-          className="px-3 py-1.5 rounded-xl bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[12px] font-medium text-[#E5E7EB] flex items-center gap-1.5 cursor-pointer"
-        >
-          <SlidersHorizontal className="w-3.5 h-3.5 text-[#8B93A4]" />
-          Options
-          {showOptions ? (
-            <ChevronUp className="w-3.5 h-3.5 text-[#8B93A4]" />
-          ) : (
-            <ChevronDown className="w-3.5 h-3.5 text-[#8B93A4]" />
+        <div className="flex items-center gap-2">
+          {phoneModeActive && (
+            <span
+              title={`${displayBadgeLabel} — click Options to toggle off`}
+              className="px-2.5 py-1 rounded-full border border-sky-500/35 bg-sky-500/12 text-sky-300 text-[11px] font-medium flex items-center gap-1.5 tabular-nums"
+            >
+              <Smartphone className="w-3 h-3 shrink-0" />
+              Phone Mode
+            </span>
           )}
-        </button>
+          <button
+            type="button"
+            onClick={() => setShowOptions((v) => !v)}
+            className="px-3 py-1.5 rounded-xl bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[12px] font-medium text-[#E5E7EB] flex items-center gap-1.5 cursor-pointer"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5 text-[#8B93A4]" />
+            Options
+            {showOptions ? (
+              <ChevronUp className="w-3.5 h-3.5 text-[#8B93A4]" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5 text-[#8B93A4]" />
+            )}
+          </button>
+        </div>
       </div>
 
-      {/* Collapsible Options Drawer: Follow Master Switch + Sunshine Controls */}
+      {/* Collapsible Options Drawer: Follow Master Switch + Phone Display Mode + Stream Host Controls */}
       {showOptions && (
         <div className="border-t border-[#2A2D36] bg-[#151619]/65 divide-y divide-[#2A2D36]">
           {/* Follow Master Switch Checkboxes */}
@@ -466,7 +596,7 @@ export const RemoteHubCard: React.FC<RemoteHubCardProps> = ({
               [
                 { key: "linkServer", label: "Link Server" },
                 { key: "tailscale", label: "Tailscale" },
-                { key: "sunshine", label: "Sunshine" },
+                { key: "sunshine", label: hostName },
                 { key: "rustdesk", label: "RustDesk" },
                 { key: "mirror", label: "Stop Mirror on OFF" },
               ] as const
@@ -486,11 +616,90 @@ export const RemoteHubCard: React.FC<RemoteHubCardProps> = ({
             ))}
           </div>
 
-          {/* Sunshine Controls */}
+          {/* Phone Display Mode Row */}
+          <div className="px-4 py-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <Smartphone className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span className="text-[12px] font-semibold text-[#E5E7EB]">
+                  Phone Display Mode
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded-full border text-[10.5px] font-medium tabular-nums ${
+                    phoneModeActive
+                      ? "bg-sky-500/12 border-sky-500/35 text-sky-300"
+                      : "bg-[#1E2026] border-[#2A2D36] text-[#9CA3AF]"
+                  }`}
+                >
+                  {displayBadgeLabel}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1">
+                  {PHONE_MODE_PRESETS.map((preset) => {
+                    const active = selectedPreset === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        disabled={displayBusy || !displayStatus?.supported}
+                        onClick={() => void handleSelectPreset(preset.id)}
+                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium tabular-nums cursor-pointer transition-colors disabled:opacity-50 ${
+                          active
+                            ? "bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)]"
+                            : "bg-[#1E2026] border-[#2A2D36] text-[#9CA3AF] hover:border-[#3B404E] hover:text-[#E5E7EB]"
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={displayBusy || !displayStatus?.supported}
+                  onClick={() => void handleTogglePhoneMode()}
+                  className={`px-3 py-1 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 ${
+                    phoneModeActive
+                      ? "bg-sky-500/15 hover:bg-sky-500/25 border-sky-500/40 text-sky-300"
+                      : "bg-[#1E2026] hover:bg-[#252831] border-[#2A2D36] text-[#E5E7EB]"
+                  }`}
+                >
+                  {displayBusy && <Loader2 className="w-3 h-3 animate-spin" />}
+                  {phoneModeActive ? "ON" : "OFF"}
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#7C8494]">
+              <span>
+                {displayStatus?.original
+                  ? `Original: ${displayStatus.original.width}×${displayStatus.original.height} @ ${displayStatus.original.refreshHz}Hz · `
+                  : ""}
+                Auto-restores on Remote Hub OFF, app exit, or next launch.
+              </span>
+            </div>
+
+            {displayFeedback && (
+              <div
+                className={`rounded-xl border px-3 py-1.5 text-[11.5px] ${
+                  displayFeedback.isError
+                    ? "bg-red-500/10 border-red-500/30 text-red-300"
+                    : "bg-sky-500/10 border-sky-500/30 text-sky-300"
+                }`}
+              >
+                {displayFeedback.text}
+              </div>
+            )}
+          </div>
+
+          {/* Stream Host Controls (Apollo / Sunshine) */}
           <form onSubmit={handleSendPin} className="px-4 py-3.5 space-y-3">
             <div className="flex items-center gap-2 text-[12px] font-semibold text-[#E5E7EB]">
               <Gamepad2 className="w-3.5 h-3.5 text-amber-400" />
-              Sunshine Controls
+              {hostName} Controls
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
@@ -524,7 +733,7 @@ export const RemoteHubCard: React.FC<RemoteHubCardProps> = ({
 
               <div>
                 <label className="block text-[10px] font-semibold uppercase tracking-wider text-[#8B93A4] mb-1">
-                  Sunshine Username
+                  {hostName} Username
                 </label>
                 <input
                   type="text"
@@ -537,7 +746,7 @@ export const RemoteHubCard: React.FC<RemoteHubCardProps> = ({
 
               <div>
                 <label className="block text-[10px] font-semibold uppercase tracking-wider text-[#8B93A4] mb-1">
-                  Sunshine Password
+                  {hostName} Password
                 </label>
                 <input
                   type="password"

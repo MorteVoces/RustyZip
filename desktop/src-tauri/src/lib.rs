@@ -84,8 +84,8 @@ pub fn run() {
     let app = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
                 if let Some(state) = window.app_handle().try_state::<AppState>() {
                     let min_to_tray = state.settings.lock().unwrap().minimize_to_tray;
                     let quitting = state.quitting.load(std::sync::atomic::Ordering::SeqCst);
@@ -95,8 +95,17 @@ pub fn run() {
                     }
                 }
             }
+            tauri::WindowEvent::Destroyed => {
+                if window.label() == "main" {
+                    let _ = rpr_core::display::restore_display_mode_if_needed();
+                }
+            }
+            _ => {}
         })
         .setup(move |app| {
+            // Layer 3 Auto-Restore: recover original display mode if PC crashed/rebooted in Phone Mode
+            let _ = rpr_core::display::restore_display_mode_if_needed();
+
             let state = AppState::init(app.handle().clone(), startup_action, start_minimized);
             let auto_start = state.settings.lock().unwrap().auto_start_link;
             let initial_surface = state.settings.lock().unwrap().surface.clone();
@@ -287,12 +296,16 @@ pub fn run() {
             hub_commands::toggle_single_hub_service_cmd,
             hub_commands::sunshine_pair_pin_cmd,
             hub_commands::sunshine_optimize_gpu_cmd,
+            hub_commands::get_display_mode_cmd,
+            hub_commands::set_phone_display_mode_cmd,
         ])
         .build(tauri::generate_context!())
         .expect("error while building RustyZip Desktop");
 
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
+            // Layer 2 Auto-Restore: always restore original display mode on clean app exit
+            let _ = rpr_core::display::restore_display_mode_if_needed();
             if let Some(state) = app_handle.try_state::<AppState>() {
                 let _ = state.stop_link_server_internal();
                 state.stop_mirror_internal();

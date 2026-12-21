@@ -105,7 +105,7 @@ export const AddonsSection: React.FC<AddonsSectionProps> = ({
     try {
       await api.launchAddon(addon.id);
       if (addon.id === "sunshine") {
-        onNotify?.("Sunshine started — opening Web UI (https://localhost:47990).");
+        onNotify?.(`${addon.name} started — opening Web UI (https://localhost:47990).`);
       }
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -219,6 +219,11 @@ export const AddonsSection: React.FC<AddonsSectionProps> = ({
                   )}
                 </div>
                 <p className="text-[11px] text-[#8B93A4] leading-relaxed">{addon.description}</p>
+                {addon.warning && (
+                  <p className="text-[10.5px] text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded-lg px-2 py-1 leading-snug">
+                    {addon.warning}
+                  </p>
+                )}
               </div>
 
               {prog && (

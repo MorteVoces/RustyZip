@@ -25,6 +25,8 @@ pub struct AddonInfo {
     pub installed: bool,
     pub executable_path: Option<String>,
     pub install_kind: String, // "portable" | "installer"
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 pub(crate) fn silent_cmd(program: &str) -> Command {
@@ -179,7 +181,73 @@ fn find_nested_exe(dir: &Path, exe_name: &str) -> Option<PathBuf> {
     None
 }
 
+fn find_nested_any_exe(dir: &Path, exe_names: &[&str]) -> Option<PathBuf> {
+    for exe_name in exe_names {
+        if let Some(found) = find_nested_exe(dir, exe_name) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+pub(crate) fn resolve_apollo_exe(app: &AppHandle) -> Option<PathBuf> {
+    let managed = addon_dir(app, "apollo");
+    if let Some(found) = find_nested_any_exe(&managed, &["apollo.exe", "sunshine.exe"]) {
+        return Some(found);
+    }
+    let mut dirs = vec![PathBuf::from(r"C:\Program Files\Apollo")];
+    if let Some(pf) = std::env::var_os("ProgramFiles") {
+        let p = PathBuf::from(pf).join("Apollo");
+        if !dirs.iter().any(|d| d == &p) {
+            dirs.push(p);
+        }
+    }
+    if let Some(pf86) = std::env::var_os("ProgramFiles(x86)") {
+        let p = PathBuf::from(pf86).join("Apollo");
+        if !dirs.iter().any(|d| d == &p) {
+            dirs.push(p);
+        }
+    }
+    for dir in dirs {
+        for exe_name in ["apollo.exe", "sunshine.exe"] {
+            let candidate = dir.join(exe_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn resolve_legacy_sunshine_exe(app: &AppHandle) -> Option<PathBuf> {
+    let managed = addon_dir(app, "sunshine");
+    if let Some(found) = find_nested_exe(&managed, "sunshine.exe") {
+        return Some(found);
+    }
+    let mut dirs = vec![PathBuf::from(r"C:\Program Files\Sunshine")];
+    if let Some(pf) = std::env::var_os("ProgramFiles") {
+        let p = PathBuf::from(pf).join("Sunshine");
+        if !dirs.iter().any(|d| d == &p) {
+            dirs.push(p);
+        }
+    }
+    for dir in dirs {
+        let candidate = dir.join("sunshine.exe");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 pub(crate) fn resolve_addon_exe(app: &AppHandle, id: &str) -> Option<PathBuf> {
+    if id == "apollo" {
+        return resolve_apollo_exe(app);
+    }
+    if id == "sunshine" {
+        return resolve_apollo_exe(app).or_else(|| resolve_legacy_sunshine_exe(app));
+    }
+
     let local_app = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     let prog_files = std::env::var_os("ProgramFiles").map(PathBuf::from);
     let prog_files_x86 = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from);
@@ -196,13 +264,6 @@ pub(crate) fn resolve_addon_exe(app: &AppHandle, id: &str) -> Option<PathBuf> {
                 v.push(la.join("Programs").join("Deskflow"));
             }
             ("deskflow.exe", v)
-        }
-        "sunshine" => {
-            let mut v = Vec::new();
-            if let Some(ref pf) = prog_files {
-                v.push(pf.join("Sunshine"));
-            }
-            ("sunshine.exe", v)
         }
         "rustdesk" => {
             let mut v = Vec::new();
@@ -248,6 +309,62 @@ pub(crate) fn resolve_addon_exe(app: &AppHandle, id: &str) -> Option<PathBuf> {
 }
 
 fn build_addon_info(app: &AppHandle, id: &str) -> Option<AddonInfo> {
+    if id == "sunshine" || id == "apollo" {
+        let apollo_exe = resolve_apollo_exe(app);
+        let sunshine_exe = resolve_legacy_sunshine_exe(app);
+        let (apollo_svc, _) = crate::commands::hub_commands::query_windows_service("ApolloService");
+        let (sunshine_svc, _) =
+            crate::commands::hub_commands::query_windows_service("SunshineService");
+        let apollo_installed = apollo_svc || apollo_exe.is_some();
+        let sunshine_installed = sunshine_svc || sunshine_exe.is_some();
+
+        let (name, description, repo_url, installed, executable_path, warning) = if apollo_installed
+        {
+            (
+                "Apollo",
+                "Virtual Display (20:9), Clipboard Sync & 60–120 FPS NVENC/AMF/QSV streaming for Moonlight on Android.",
+                "https://github.com/ClassicOldSong/Apollo",
+                true,
+                apollo_exe.map(|p| p.to_string_lossy().into_owned()),
+                None,
+            )
+        } else if sunshine_installed {
+            (
+                "Sunshine",
+                "Installed (legacy). Self-hosted 60–120 FPS GPU game/screen streaming host for Moonlight on Android.",
+                "https://github.com/SunshineStream/Sunshine",
+                true,
+                sunshine_exe.map(|p| p.to_string_lossy().into_owned()),
+                Some(
+                    "Apollo is recommended for Virtual Display (20:9) & Clipboard Sync. Uninstall Sunshine first to avoid port 47989/47990 conflicts."
+                        .to_string(),
+                ),
+            )
+        } else {
+            (
+                "Apollo",
+                "Default GPU streaming host — Virtual Display (20:9), Clipboard Sync & NVENC/AMF/QSV for Moonlight on Android.",
+                "https://github.com/ClassicOldSong/Apollo",
+                false,
+                None,
+                None,
+            )
+        };
+
+        return Some(AddonInfo {
+            id: "sunshine".to_string(),
+            name: name.to_string(),
+            direction: "PC → Phone (Gaming)".to_string(),
+            description: description.to_string(),
+            license: "GPL-3.0".to_string(),
+            repo_url: repo_url.to_string(),
+            installed,
+            executable_path,
+            install_kind: "installer".to_string(),
+            warning,
+        });
+    }
+
     let exe = resolve_addon_exe(app, id);
     let installed = exe.is_some();
     let executable_path = exe.map(|p| p.to_string_lossy().into_owned());
@@ -262,6 +379,7 @@ fn build_addon_info(app: &AppHandle, id: &str) -> Option<AddonInfo> {
             installed,
             executable_path,
             install_kind: "portable".to_string(),
+            warning: None,
         },
         "deskflow" => AddonInfo {
             id: "deskflow".to_string(),
@@ -273,17 +391,7 @@ fn build_addon_info(app: &AppHandle, id: &str) -> Option<AddonInfo> {
             installed,
             executable_path,
             install_kind: "installer".to_string(),
-        },
-        "sunshine" => AddonInfo {
-            id: "sunshine".to_string(),
-            name: "Sunshine".to_string(),
-            direction: "PC → Phone (Gaming)".to_string(),
-            description: "Self-hosted 60–120 FPS GPU game/screen streaming host for Moonlight on Android.".to_string(),
-            license: "GPL-3.0".to_string(),
-            repo_url: "https://github.com/SunshineStream/Sunshine".to_string(),
-            installed,
-            executable_path,
-            install_kind: "installer".to_string(),
+            warning: None,
         },
         "rustdesk" => AddonInfo {
             id: "rustdesk".to_string(),
@@ -295,6 +403,7 @@ fn build_addon_info(app: &AppHandle, id: &str) -> Option<AddonInfo> {
             installed,
             executable_path,
             install_kind: "portable".to_string(),
+            warning: None,
         },
         "tailscale" => AddonInfo {
             id: "tailscale".to_string(),
@@ -306,6 +415,7 @@ fn build_addon_info(app: &AppHandle, id: &str) -> Option<AddonInfo> {
             installed,
             executable_path,
             install_kind: "installer".to_string(),
+            warning: None,
         },
         _ => return None,
     };
@@ -417,23 +527,41 @@ pub async fn install_addon_cmd(
                             && !n.contains("arm")
                     }),
                 ),
-                "sunshine" => (
-                    // Repo moved from LizardByte/Sunshine to SunshineStream/Sunshine; keep the
-                    // old prefix too in case GitHub still hands out legacy download URLs.
-                    "SunshineStream/Sunshine",
-                    &[
-                        "https://github.com/SunshineStream/Sunshine/",
-                        "https://github.com/LizardByte/Sunshine/",
-                    ],
-                    Box::new(|n| {
-                        n.contains("sunshine")
-                            && n.contains("windows")
-                            && n.contains("installer")
-                            && !n.contains("arm")
-                            && !n.contains("debuginfo")
-                            && (n.ends_with(".msi") || n.ends_with(".exe"))
-                    }),
-                ),
+                "sunshine" | "apollo" => {
+                    let (apollo_svc, _) =
+                        crate::commands::hub_commands::query_windows_service("ApolloService");
+                    let (sunshine_svc, _) =
+                        crate::commands::hub_commands::query_windows_service("SunshineService");
+                    let apollo_installed = apollo_svc || resolve_apollo_exe(&app_clone).is_some();
+                    let sunshine_installed =
+                        sunshine_svc || resolve_legacy_sunshine_exe(&app_clone).is_some();
+                    if !apollo_installed && sunshine_installed {
+                        return Err(
+                            "Sunshine is already installed. Uninstall Sunshine first in Windows Apps & Features to avoid port 47989/47990 conflicts before installing Apollo."
+                                .to_string(),
+                        );
+                    }
+                    // Default GPU streaming host is Apollo (Virtual Display 20:9 + Clipboard Sync).
+                    // Preserve Sunshine allowlist prefixes alongside Apollo releases.
+                    (
+                        "ClassicOldSong/Apollo",
+                        &[
+                            "https://github.com/ClassicOldSong/Apollo/releases/",
+                            "https://github.com/SunshineStream/Sunshine/",
+                            "https://github.com/LizardByte/Sunshine/",
+                        ],
+                        Box::new(|n| {
+                            n.contains("apollo")
+                                && (n.ends_with(".exe") || n.ends_with(".msi"))
+                                && !n.contains("arm")
+                                && !n.contains("aarch64")
+                                && !n.contains("debuginfo")
+                                && !n.contains("portable")
+                                && !n.contains("linux")
+                                && !n.contains("mac")
+                        }),
+                    )
+                }
                 "rustdesk" => (
                     "rustdesk/rustdesk",
                     &["https://github.com/rustdesk/rustdesk/"],
@@ -512,22 +640,33 @@ pub async fn install_addon_cmd(
     .await
     .map_err(|e| format!("Install add-on task failed: {e}"))??;
 
-    build_addon_info(&app, &id).ok_or_else(|| format!("Unknown add-on: {id}"))
+    let info_id = if id == "apollo" { "sunshine" } else { id.as_str() };
+    build_addon_info(&app, info_id).ok_or_else(|| format!("Unknown add-on: {id}"))
 }
 
 #[tauri::command]
 pub fn launch_addon_cmd(app: AppHandle, id: String) -> Result<(), String> {
-    let exe = resolve_addon_exe(&app, &id)
-        .ok_or_else(|| format!("{id} is not installed yet"))?;
     #[cfg(target_os = "windows")]
     {
-        if id == "sunshine" {
-            let _ = Command::new(&exe).spawn();
+        if id == "sunshine" || id == "apollo" {
+            let (apollo_svc, _) =
+                crate::commands::hub_commands::query_windows_service("ApolloService");
+            let (sunshine_svc, _) =
+                crate::commands::hub_commands::query_windows_service("SunshineService");
+            let exe = resolve_addon_exe(&app, &id);
+            if exe.is_none() && !apollo_svc && !sunshine_svc {
+                return Err("Apollo is not installed yet".to_string());
+            }
+            if let Some(path) = exe {
+                let _ = Command::new(&path).spawn();
+            }
             let _ = silent_cmd("cmd")
                 .args(["/C", "start", "", "https://localhost:47990"])
                 .spawn();
             return Ok(());
         }
+        let exe = resolve_addon_exe(&app, &id)
+            .ok_or_else(|| format!("{id} is not installed yet"))?;
         if id == "tailscale" {
             let gui_exe = exe
                 .parent()
@@ -546,13 +685,50 @@ pub fn launch_addon_cmd(app: AppHandle, id: String) -> Result<(), String> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = exe;
+        let _ = resolve_addon_exe(&app, &id);
         Err("Add-ons are currently supported on Windows only".to_string())
     }
 }
 
 #[tauri::command]
 pub fn uninstall_addon_cmd(app: AppHandle, id: String) -> Result<AddonInfo, String> {
+    if id == "sunshine" || id == "apollo" {
+        let managed_apollo = addon_dir(&app, "apollo");
+        let managed_sunshine = addon_dir(&app, "sunshine");
+        if managed_apollo.exists() {
+            fs::remove_dir_all(&managed_apollo)
+                .map_err(|e| format!("Failed to remove Apollo (close it first if running): {e}"))?;
+        } else if managed_sunshine.exists() {
+            fs::remove_dir_all(&managed_sunshine).map_err(|e| {
+                format!("Failed to remove Sunshine (close it first if running): {e}")
+            })?;
+        } else {
+            let (apollo_svc, _) =
+                crate::commands::hub_commands::query_windows_service("ApolloService");
+            let (sunshine_svc, _) =
+                crate::commands::hub_commands::query_windows_service("SunshineService");
+            let apollo_installed = apollo_svc || resolve_apollo_exe(&app).is_some();
+            let sunshine_installed =
+                sunshine_svc || resolve_legacy_sunshine_exe(&app).is_some();
+            if apollo_installed || sunshine_installed {
+                let host_name = if apollo_installed {
+                    "Apollo"
+                } else {
+                    "Sunshine"
+                };
+                #[cfg(target_os = "windows")]
+                let _ = silent_cmd("cmd")
+                    .args(["/C", "start", "", "ms-settings:appsfeatures"])
+                    .spawn();
+                return Err(format!(
+                    "{host_name} is installed system-wide. Opened Windows Apps & Features to uninstall."
+                ));
+            }
+        }
+        return build_addon_info(&app, "sunshine")
+            .ok_or_else(|| format!("Unknown add-on: {id}"));
+    }
+
     let managed = addon_dir(&app, &id);
     if managed.exists() {
         fs::remove_dir_all(&managed)

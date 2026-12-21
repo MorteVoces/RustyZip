@@ -273,6 +273,20 @@ enum RpcRequest {
         #[serde(default)]
         key: Option<String>,
     },
+    GetDisplayMode,
+    SetPhoneDisplayMode {
+        enabled: bool,
+        #[serde(default)]
+        width: u32,
+        #[serde(default)]
+        height: u32,
+    },
+    OpenRemoteFileOnPc {
+        path: String,
+    },
+    PowerAction {
+        action: String,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -326,6 +340,18 @@ enum RpcResponse {
         message: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         size_bytes: Option<u64>,
+    },
+    DisplayModeOk {
+        #[serde(rename = "displayStatus")]
+        status: crate::display::DisplayModeStatus,
+    },
+    OpenFileOk {
+        path: String,
+        message: String,
+    },
+    PowerActionOk {
+        action: String,
+        message: String,
     },
     Error {
         message: String,
@@ -815,7 +841,7 @@ fn infer_route(addr: &str, peer_ip: Option<IpAddr>) -> String {
     }
 }
 
-fn strip_windows_verbatim(p: &Path) -> String {
+pub(crate) fn strip_windows_verbatim(p: &Path) -> String {
     let s = p.to_string_lossy();
     if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{}", rest)
@@ -1459,6 +1485,73 @@ fn process_rpc_request(
                 key.as_deref(),
             );
             true
+        }
+        RpcRequest::GetDisplayMode => {
+            let status = crate::display::get_display_mode_status();
+            channel
+                .write_json(&RpcResponse::DisplayModeOk { status })
+                .is_ok()
+        }
+        RpcRequest::SetPhoneDisplayMode {
+            enabled,
+            width,
+            height,
+        } => match crate::display::set_phone_display_mode(enabled, width, height) {
+            Ok(status) => channel
+                .write_json(&RpcResponse::DisplayModeOk { status })
+                .is_ok(),
+            Err(e) => {
+                let _ = channel.write_json(&RpcResponse::Error {
+                    message: e.to_string(),
+                });
+                true
+            }
+        },
+        RpcRequest::OpenRemoteFileOnPc { path } => {
+            let cfg = state.config.read().unwrap().clone();
+            if !cfg.allow_full_browse {
+                let _ = channel.write_json(&RpcResponse::Error {
+                    message: "Akses Browse PC sedang dimatikan di RustyZip Desktop".to_string(),
+                });
+                return true;
+            }
+            match crate::display::open_file_on_pc(&path) {
+                Ok(opened_path) => {
+                    let display_name = Path::new(&opened_path)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(&opened_path);
+                    channel
+                        .write_json(&RpcResponse::OpenFileOk {
+                            message: format!("Dibuka di PC: {}", display_name),
+                            path: opened_path,
+                        })
+                        .is_ok()
+                }
+                Err(e) => {
+                    let _ = channel.write_json(&RpcResponse::Error {
+                        message: e.to_string(),
+                    });
+                    true
+                }
+            }
+        }
+        RpcRequest::PowerAction { action } => {
+            let normalized = action.trim().to_ascii_lowercase();
+            match crate::display::trigger_pc_power_action(&normalized) {
+                Ok(message) => channel
+                    .write_json(&RpcResponse::PowerActionOk {
+                        action: normalized,
+                        message,
+                    })
+                    .is_ok(),
+                Err(e) => {
+                    let _ = channel.write_json(&RpcResponse::Error {
+                        message: e.to_string(),
+                    });
+                    true
+                }
+            }
         }
     }
 }
@@ -4088,5 +4181,82 @@ pub fn close_remote_input_session() {
         if let Ok(mut guard) = slot.lock() {
             *guard = None;
         }
+    }
+}
+
+pub fn get_remote_display_mode(
+    addr: &str,
+    secret_hex: &str,
+) -> Result<crate::display::DisplayModeStatus> {
+    let secret_bytes = decode_hex(secret_hex)?;
+    let mut channel = EncryptedChannel::connect(addr, &secret_bytes)?;
+    channel.write_json(&RpcRequest::GetDisplayMode)?;
+
+    match channel.read_json::<RpcResponse>()? {
+        Some(RpcResponse::DisplayModeOk { status }) => Ok(status),
+        Some(RpcResponse::Error { message }) => Err(anyhow!("{}", message)),
+        Some(_) => Err(anyhow!("Respon server tidak terduga saat membaca mode layar PC")),
+        None => Err(anyhow!("Server menutup koneksi saat membaca mode layar PC")),
+    }
+}
+
+pub fn set_remote_phone_display_mode(
+    addr: &str,
+    secret_hex: &str,
+    enabled: bool,
+    width: u32,
+    height: u32,
+) -> Result<crate::display::DisplayModeStatus> {
+    let secret_bytes = decode_hex(secret_hex)?;
+    let mut channel = EncryptedChannel::connect(addr, &secret_bytes)?;
+    channel.write_json(&RpcRequest::SetPhoneDisplayMode {
+        enabled,
+        width,
+        height,
+    })?;
+
+    match channel.read_json::<RpcResponse>()? {
+        Some(RpcResponse::DisplayModeOk { status }) => Ok(status),
+        Some(RpcResponse::Error { message }) => Err(anyhow!("{}", message)),
+        Some(_) => Err(anyhow!("Respon server tidak terduga saat mengubah mode layar PC")),
+        None => Err(anyhow!("Server menutup koneksi saat mengubah mode layar PC")),
+    }
+}
+
+pub(crate) fn open_remote_file_on_pc_detailed(
+    addr: &str,
+    secret_hex: &str,
+    path: &str,
+) -> Result<(String, String)> {
+    let secret_bytes = decode_hex(secret_hex)?;
+    let mut channel = EncryptedChannel::connect(addr, &secret_bytes)?;
+    channel.write_json(&RpcRequest::OpenRemoteFileOnPc {
+        path: path.to_string(),
+    })?;
+
+    match channel.read_json::<RpcResponse>()? {
+        Some(RpcResponse::OpenFileOk { path, message }) => Ok((path, message)),
+        Some(RpcResponse::Error { message }) => Err(anyhow!("{}", message)),
+        Some(_) => Err(anyhow!("Respon server tidak terduga saat membuka file di PC")),
+        None => Err(anyhow!("Server menutup koneksi saat membuka file di PC")),
+    }
+}
+
+pub fn open_remote_file_on_pc(addr: &str, secret_hex: &str, path: &str) -> Result<String> {
+    open_remote_file_on_pc_detailed(addr, secret_hex, path).map(|(p, _)| p)
+}
+
+pub fn trigger_remote_power_action(addr: &str, secret_hex: &str, action: &str) -> Result<String> {
+    let secret_bytes = decode_hex(secret_hex)?;
+    let mut channel = EncryptedChannel::connect(addr, &secret_bytes)?;
+    channel.write_json(&RpcRequest::PowerAction {
+        action: action.trim().to_ascii_lowercase(),
+    })?;
+
+    match channel.read_json::<RpcResponse>()? {
+        Some(RpcResponse::PowerActionOk { message, .. }) => Ok(message),
+        Some(RpcResponse::Error { message }) => Err(anyhow!("{}", message)),
+        Some(_) => Err(anyhow!("Respon server tidak terduga saat aksi power PC")),
+        None => Err(anyhow!("Server menutup koneksi saat aksi power PC")),
     }
 }

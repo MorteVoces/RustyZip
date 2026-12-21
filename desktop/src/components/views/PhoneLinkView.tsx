@@ -56,6 +56,8 @@ interface PhoneLinkViewProps {
   discoveredDevices: DiscoveredDevice[];
   discovering: boolean;
   showPairModal: boolean;
+  phoneModePreset?: "1280x720" | "1600x900";
+  onChangePhoneModePreset?: (preset: "1280x720" | "1600x900") => Promise<void> | void;
   onClosePairModal: () => void;
   onOpenPairModal: () => void;
   onRefreshStatus: () => Promise<void>;
@@ -74,6 +76,8 @@ export const PhoneLinkView: React.FC<PhoneLinkViewProps> = ({
   discoveredDevices,
   discovering,
   showPairModal,
+  phoneModePreset = "1280x720",
+  onChangePhoneModePreset,
   onClosePairModal,
   onOpenPairModal,
   onRefreshStatus,
@@ -328,10 +332,12 @@ export const PhoneLinkView: React.FC<PhoneLinkViewProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Remote Hub Master Switch & Sunshine Controls */}
+      {/* Remote Hub Master Switch & Apollo/Sunshine Controls */}
       <RemoteHubCard
         linkRunning={Boolean(linkStatus?.running)}
         p2pActive={p2pActive}
+        phoneModePreset={phoneModePreset}
+        onChangePhoneModePreset={onChangePhoneModePreset}
         onLinkStatusChanged={onRefreshStatus}
         onNotify={onNotify}
       />
@@ -628,7 +634,7 @@ export const PhoneLinkView: React.FC<PhoneLinkViewProps> = ({
         onNotify={onNotify}
       />
 
-      {/* Multi-Device & Remote PC Add-ons (Deskflow, Sunshine, RustDesk) */}
+      {/* Multi-Device & Remote PC Add-ons (Deskflow, Apollo/Sunshine, RustDesk) */}
       <AddonsSection compact onNotify={onNotify} />
 
       {/* Collapsed Connection Options Accordion (Routes, Transfer Behavior & Shared Folders) */}

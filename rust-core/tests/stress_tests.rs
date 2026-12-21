@@ -11,14 +11,18 @@ use rpr_core::archive::{
     extract_selected_entries, extract_single_entry, hash_file_fast, list_archive, modify_archive,
     modify_zip, read_entry_text, repair_archive, test_archive, CANCELLED_ERR_MARKER,
 };
+use rpr_core::display::{
+    clear_backup, load_backup, save_backup_atomic, select_best_mode, DisplayModeSpec,
+};
 use rpr_core::doc_reader::{is_supported_document, parse_document_file, parse_document_in_archive};
 use rpr_core::format::ArchiveFormat;
 use rpr_core::link::{
-    download_remote_file, format_p2p_addr, get_local_lan_ips, is_p2p_addr, list_remote_archives,
-    list_remote_dir, list_remote_drives, pair_with_peer, pair_with_peer_with_secret,
-    peek_remote_archive, ping_peer, pull_remote_entry, remote_compress, remote_delete,
-    remote_mkdir, remote_rename, reset_p2p_client, resolve_best_route, send_files_to_peer,
-    send_files_to_peer_dir, LinkConfig, LinkEvent, LinkServer,
+    download_remote_file, format_p2p_addr, get_local_lan_ips, get_remote_display_mode,
+    is_p2p_addr, list_remote_archives, list_remote_dir, list_remote_drives,
+    open_remote_file_on_pc, pair_with_peer, pair_with_peer_with_secret, peek_remote_archive,
+    ping_peer, pull_remote_entry, remote_compress, remote_delete, remote_mkdir, remote_rename,
+    reset_p2p_client, resolve_best_route, send_files_to_peer, send_files_to_peer_dir, LinkConfig,
+    LinkEvent, LinkServer,
 };
 use rpr_core::media_opt::optimize_and_strip_media;
 use rpr_core::models::CompressionMode;
@@ -2632,10 +2636,24 @@ fn scenario_17_p2p_iroh_e2e() {
     assert_eq!(paired.last_route, "p2p");
     assert_eq!(returned_secret, secret_a);
 
-    // 3. Ping over P2P.
+    // 3. Ping over P2P (measure warm multiplexed 0-RTT stream reuse latencies).
     let ping = ping_peer(&dial_addr, &secret_a).expect("ping_peer over p2p://");
     assert_eq!(ping["ok"], serde_json::json!(true));
     assert_eq!(ping["deviceName"], serde_json::json!("P2P-Test-PC"));
+
+    let t_ping2 = Instant::now();
+    let ping2 = ping_peer(&dial_addr, &secret_a).expect("2nd warm ping_peer over p2p://");
+    let ping2_ms = t_ping2.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(ping2["ok"], serde_json::json!(true));
+
+    let t_ping3 = Instant::now();
+    let ping3 = ping_peer(&dial_addr, &secret_a).expect("3rd warm ping_peer over p2p://");
+    let ping3_ms = t_ping3.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(ping3["ok"], serde_json::json!(true));
+    println!(
+        "[Scenario 17 P2P Warm Multiplex] ping2={:.2}ms | ping3={:.2}ms",
+        ping2_ms, ping3_ms
+    );
 
     // 4. list_remote_drives over P2P (restricted mode returns shared_dir shortcut).
     let drives = list_remote_drives(&dial_addr, &secret_a).expect("list_remote_drives over p2p://");
@@ -2667,7 +2685,7 @@ fn scenario_17_p2p_iroh_e2e() {
     assert!(saved_path.exists());
     assert_eq!(sha256_file(&saved_path), expected_sha);
 
-    // 6. reset_p2p_client() drops cached endpoint; next call transparently reconnects.
+    // 6. reset_p2p_client() drops pooled connections + endpoint; next call auto-reconnects cleanly.
     reset_p2p_client();
     let ping_after_reset =
         ping_peer(&dial_addr, &secret_a).expect("ping_peer after reset_p2p_client");
@@ -2682,10 +2700,139 @@ fn scenario_17_p2p_iroh_e2e() {
     );
 
     println!(
-        "[Scenario 17 P2P iroh E2E] node_id={}.. | relay={} | direct_addrs={} | 768KB SHA-256 OK in {}ms | reset+stop OK",
+        "[Scenario 17 P2P iroh E2E] node_id={}.. | relay={} | direct_addrs={} | warm_ping=({:.2}ms, {:.2}ms) | 768KB SHA-256 OK in {}ms | reset+stop OK",
         &node_id_1[..12],
         if relay_url.is_empty() { "<offline>" } else { &relay_url },
         direct_addrs.len(),
+        ping2_ms,
+        ping3_ms,
         tx_ms
+    );
+}
+
+#[test]
+fn scenario_18_display_mode_and_open_on_pc() {
+    let ws = TempWorkspace::new("display_and_open_pc");
+    let save_dir = ws.path().join("received");
+    fs::create_dir_all(&save_dir).unwrap();
+
+    // 1. Pure mode selection: 1280x720 picks 32bpp @ 100Hz over 32bpp @ 60Hz and 16bpp @ 144Hz.
+    let modes = vec![
+        DisplayModeSpec {
+            width: 1280,
+            height: 720,
+            refresh_hz: 60,
+            bits_per_pel: 32,
+        },
+        DisplayModeSpec {
+            width: 1280,
+            height: 720,
+            refresh_hz: 144,
+            bits_per_pel: 16,
+        },
+        DisplayModeSpec {
+            width: 1280,
+            height: 720,
+            refresh_hz: 100,
+            bits_per_pel: 32,
+        },
+        DisplayModeSpec {
+            width: 1920,
+            height: 1080,
+            refresh_hz: 165,
+            bits_per_pel: 32,
+        },
+    ];
+    let best = select_best_mode(&modes, 1280, 720, 32).expect("must pick 1280x720 mode");
+    assert_eq!(best.width, 1280);
+    assert_eq!(best.height, 720);
+    assert_eq!(best.bits_per_pel, 32);
+    assert_eq!(best.refresh_hz, 100);
+    assert!(select_best_mode(&modes, 640, 480, 32).is_none());
+
+    // 2. Atomic backup round-trip in isolated temp dir (never touches real %APPDATA% or host monitor).
+    let backup_path = ws.path().join("nested").join("display_mode_backup.json");
+    assert!(load_backup(&backup_path).is_none());
+    let original_spec = DisplayModeSpec {
+        width: 2560,
+        height: 1440,
+        refresh_hz: 144,
+        bits_per_pel: 32,
+    };
+    save_backup_atomic(&backup_path, &original_spec).expect("save backup atomically");
+    assert_eq!(load_backup(&backup_path), Some(original_spec.clone()));
+    // Overwrite atomically with a new spec and ensure no .tmp file remains.
+    let updated_spec = DisplayModeSpec {
+        width: 1920,
+        height: 1080,
+        refresh_hz: 60,
+        bits_per_pel: 32,
+    };
+    save_backup_atomic(&backup_path, &updated_spec).expect("overwrite backup atomically");
+    assert_eq!(load_backup(&backup_path), Some(updated_spec));
+    assert!(!ws.path().join("nested").join("display_mode_backup.json.tmp").exists());
+    clear_backup(&backup_path);
+    assert!(load_backup(&backup_path).is_none());
+    clear_backup(&backup_path); // idempotent
+
+    // 3. Live LinkServer read-only GetDisplayMode check (never switches host resolution).
+    let secret_hex = "5a".repeat(32);
+    let make_cfg = |allow_full_browse: bool| LinkConfig {
+        device_name: "Display-Test-PC".to_string(),
+        save_dir: save_dir.to_string_lossy().to_string(),
+        shared_archive_dirs: Vec::new(),
+        auto_accept: true,
+        auto_pack_rzx: false,
+        allow_lan: false,
+        allow_usb: true,
+        allow_p2p: false,
+        allow_full_browse,
+        allow_remote_delete: false,
+        pin: "246810".to_string(),
+        secret_hex: secret_hex.clone(),
+    };
+
+    let server = LinkServer::start(make_cfg(true), 0, None).expect("start display test server");
+    let addr = format!("127.0.0.1:{}", server.status().port);
+
+    let status = get_remote_display_mode(&addr, &secret_hex).expect("get_remote_display_mode");
+    assert!(status.preset_width > 0 && status.preset_height > 0);
+    if cfg!(windows) {
+        assert!(status.supported);
+        let cur = status.current.as_ref().expect("Windows current display mode");
+        assert!(cur.width > 0 && cur.height > 0);
+    }
+    let json = serde_json::to_value(&status).expect("serialize DisplayModeStatus");
+    assert!(json.get("phoneMode").is_some(), "missing camelCase phoneMode");
+    assert!(json.get("presetWidth").is_some(), "missing camelCase presetWidth");
+    assert!(json.get("presetHeight").is_some(), "missing camelCase presetHeight");
+
+    // 4. open_remote_file_on_pc rejects non-existent path (allow_full_browse=true).
+    let missing_path = ws.path().join("definitely_missing_file (1) & test.pdf");
+    let err_missing = open_remote_file_on_pc(&addr, &secret_hex, &missing_path.to_string_lossy())
+        .expect_err("non-existent path must fail");
+    assert!(
+        !err_missing.to_string().is_empty(),
+        "expected non-empty error for missing file"
+    );
+
+    // 5. open_remote_file_on_pc rejects when allow_full_browse=false (even if file exists).
+    let existing_file = ws.path().join("sample & (note) #1.txt");
+    fs::write(&existing_file, b"hello pc").unwrap();
+    server.update_config(make_cfg(false));
+    let err_denied = open_remote_file_on_pc(&addr, &secret_hex, &existing_file.to_string_lossy())
+        .expect_err("must reject when allow_full_browse=false");
+    assert!(
+        err_denied
+            .to_string()
+            .contains("Akses Browse PC sedang dimatikan di RustyZip Desktop"),
+        "unexpected error: {}",
+        err_denied
+    );
+
+    server.stop();
+    println!(
+        "[Scenario 18 Display Mode & Open on PC] select_best_mode OK | atomic backup OK | live GetDisplayMode supported={} | open_remote_file_on_pc guards OK",
+        status.supported
     );
 }

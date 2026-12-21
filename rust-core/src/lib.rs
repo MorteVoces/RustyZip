@@ -1,4 +1,5 @@
 pub mod archive;
+pub mod display;
 pub mod doc_reader;
 pub mod format;
 pub mod iso;
@@ -1217,6 +1218,68 @@ struct LinkSimpleResponse {
     error: Option<String>,
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkDisplayModeResponse {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<display::DisplayModeStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkSetPhoneDisplayModeRequest {
+    addr: String,
+    secret_hex: String,
+    enabled: bool,
+    #[serde(default)]
+    width: u32,
+    #[serde(default)]
+    height: u32,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkOpenFileOnPcRequest {
+    addr: String,
+    secret_hex: String,
+    path: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkPowerActionRequest {
+    addr: String,
+    secret_hex: String,
+    action: String,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkPowerActionResponse {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    action: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkOpenFileOnPcResponse {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
 impl From<link::LinkStatusSnapshot> for LinkServerStatusResponse {
     fn from(s: link::LinkStatusSnapshot) -> Self {
         Self {
@@ -1372,6 +1435,183 @@ pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeLinkCloseRe
     _class: JClass,
 ) {
     let _ = panic::catch_unwind(link::close_remote_input_session);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeLinkGetDisplayMode(
+    mut env: JNIEnv,
+    _class: JClass,
+    addr: JString,
+    secret_hex: JString,
+) -> jstring {
+    let addr_str = jstring_to_string(&mut env, &addr).unwrap_or_default();
+    let secret_str = jstring_to_string(&mut env, &secret_hex).unwrap_or_default();
+
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        link::get_remote_display_mode(&addr_str, &secret_str)
+    }));
+
+    let resp = match result {
+        Ok(Ok(status)) => LinkDisplayModeResponse {
+            ok: true,
+            status: Some(status),
+            error: None,
+        },
+        Ok(Err(e)) => LinkDisplayModeResponse {
+            ok: false,
+            status: None,
+            error: Some(e.to_string()),
+        },
+        Err(_) => LinkDisplayModeResponse {
+            ok: false,
+            status: None,
+            error: Some("Terjadi kesalahan internal saat membaca mode layar PC".to_string()),
+        },
+    };
+    to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeLinkSetPhoneDisplayMode(
+    mut env: JNIEnv,
+    _class: JClass,
+    request_json: JString,
+) -> jstring {
+    let raw = jstring_to_string(&mut env, &request_json).unwrap_or_default();
+    let req: LinkSetPhoneDisplayModeRequest = match serde_json::from_str(&raw) {
+        Ok(r) => r,
+        Err(e) => {
+            let resp = LinkDisplayModeResponse {
+                ok: false,
+                status: None,
+                error: Some(format!("Request setPhoneDisplayMode JSON tidak valid: {}", e)),
+            };
+            return to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default());
+        }
+    };
+
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        link::set_remote_phone_display_mode(
+            &req.addr,
+            &req.secret_hex,
+            req.enabled,
+            req.width,
+            req.height,
+        )
+    }));
+
+    let resp = match result {
+        Ok(Ok(status)) => LinkDisplayModeResponse {
+            ok: true,
+            status: Some(status),
+            error: None,
+        },
+        Ok(Err(e)) => LinkDisplayModeResponse {
+            ok: false,
+            status: None,
+            error: Some(e.to_string()),
+        },
+        Err(_) => LinkDisplayModeResponse {
+            ok: false,
+            status: None,
+            error: Some("Terjadi kesalahan internal saat mengubah mode layar PC".to_string()),
+        },
+    };
+    to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeLinkOpenFileOnPc(
+    mut env: JNIEnv,
+    _class: JClass,
+    request_json: JString,
+) -> jstring {
+    let raw = jstring_to_string(&mut env, &request_json).unwrap_or_default();
+    let req: LinkOpenFileOnPcRequest = match serde_json::from_str(&raw) {
+        Ok(r) => r,
+        Err(e) => {
+            let resp = LinkOpenFileOnPcResponse {
+                ok: false,
+                path: None,
+                message: None,
+                error: Some(format!("Request openFileOnPc JSON tidak valid: {}", e)),
+            };
+            return to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default());
+        }
+    };
+
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        link::open_remote_file_on_pc_detailed(&req.addr, &req.secret_hex, &req.path)
+    }));
+
+    let resp = match result {
+        Ok(Ok((path, message))) => LinkOpenFileOnPcResponse {
+            ok: true,
+            path: Some(path),
+            message: Some(message),
+            error: None,
+        },
+        Ok(Err(e)) => LinkOpenFileOnPcResponse {
+            ok: false,
+            path: None,
+            message: None,
+            error: Some(e.to_string()),
+        },
+        Err(_) => LinkOpenFileOnPcResponse {
+            ok: false,
+            path: None,
+            message: None,
+            error: Some("Terjadi kesalahan internal saat membuka file di PC".to_string()),
+        },
+    };
+    to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeLinkPowerAction(
+    mut env: JNIEnv,
+    _class: JClass,
+    request_json: JString,
+) -> jstring {
+    let raw = jstring_to_string(&mut env, &request_json).unwrap_or_default();
+    let req: LinkPowerActionRequest = match serde_json::from_str(&raw) {
+        Ok(r) => r,
+        Err(e) => {
+            let resp = LinkPowerActionResponse {
+                ok: false,
+                action: None,
+                message: None,
+                error: Some(format!("Request powerAction JSON tidak valid: {}", e)),
+            };
+            return to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default());
+        }
+    };
+
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        link::trigger_remote_power_action(&req.addr, &req.secret_hex, &req.action)
+    }));
+
+    let resp = match result {
+        Ok(Ok(message)) => LinkPowerActionResponse {
+            ok: true,
+            action: Some(req.action),
+            message: Some(message),
+            error: None,
+        },
+        Ok(Err(e)) => LinkPowerActionResponse {
+            ok: false,
+            action: None,
+            message: None,
+            error: Some(e.to_string()),
+        },
+        Err(_) => LinkPowerActionResponse {
+            ok: false,
+            action: None,
+            message: None,
+            error: Some("Terjadi kesalahan internal saat aksi power PC".to_string()),
+        },
+    };
+    to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
 }
 
 #[no_mangle]
