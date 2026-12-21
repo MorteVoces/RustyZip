@@ -4,6 +4,7 @@ import {
   Download,
   ExternalLink,
   Gamepad2,
+  Globe,
   Monitor,
   Play,
   Puzzle,
@@ -56,6 +57,8 @@ export const AddonsSection: React.FC<AddonsSectionProps> = ({ compact = false, o
         return <Monitor className="w-4 h-4 text-sky-400" />;
       case "sunshine":
         return <Gamepad2 className="w-4 h-4 text-amber-400" />;
+      case "tailscale":
+        return <Globe className="w-4 h-4 text-sky-400" />;
       default:
         return <Monitor className="w-4 h-4 text-emerald-400" />;
     }
@@ -146,7 +149,13 @@ export const AddonsSection: React.FC<AddonsSectionProps> = ({ compact = false, o
         </div>
       )}
 
-      <div className={compact ? "grid grid-cols-1 md:grid-cols-3 gap-2.5" : "space-y-2.5"}>
+      <div
+        className={
+          compact
+            ? "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2.5"
+            : "space-y-2.5"
+        }
+      >
         {visibleAddons.map((addon) => {
           const isBusy = busyId === addon.id;
           const prog = progress?.id === addon.id ? progress : null;

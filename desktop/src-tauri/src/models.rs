@@ -192,6 +192,10 @@ pub struct DesktopSettings {
     pub default_format: String,
     pub default_mode: i32,
     pub auto_start_link: bool,
+    #[serde(default)]
+    pub minimize_to_tray: bool,
+    #[serde(default)]
+    pub start_with_windows: bool,
     pub recent_archives: Vec<String>,
 }
 
@@ -202,6 +206,8 @@ impl Default for DesktopSettings {
             default_format: "rzx".to_string(),
             default_mode: 1,
             auto_start_link: true,
+            minimize_to_tray: false,
+            start_with_windows: false,
             recent_archives: Vec::new(),
         }
     }

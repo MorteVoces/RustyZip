@@ -50,6 +50,8 @@ pub struct PairingInfo {
     pub device_name: String,
     pub lan_addrs: Vec<String>,
     pub usb_addr: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailscale_ip: Option<String>,
     pub port: u16,
     pub pin: String,
     pub secret_hex: String,
@@ -777,6 +779,7 @@ impl LinkServerState {
             device_name: cfg.device_name,
             lan_addrs,
             usb_addr: format!("127.0.0.1:{}", self.port),
+            tailscale_ip: detect_tailscale_ip(),
             port: self.port,
             pin: cfg.pin,
             secret_hex: cfg.secret_hex,
@@ -1831,6 +1834,24 @@ fn validate_shared_archive_path(archive_path: &str, shared_dirs: &[String]) -> R
     Ok(canon_file)
 }
 
+pub fn detect_tailscale_ip() -> Option<String> {
+    // 100.100.100.100 is Tailscale's universal MagicDNS / Quad100 address inside 100.64.0.0/10.
+    // UDP connect() queries the OS routing table without sending any packet (< 0.1 ms).
+    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("100.100.100.100:53").is_ok() {
+            if let Ok(local_addr) = sock.local_addr() {
+                if let std::net::IpAddr::V4(v4) = local_addr.ip() {
+                    let o = v4.octets();
+                    if o[0] == 100 && (64..=127).contains(&o[1]) {
+                        return Some(v4.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 pub fn get_local_lan_ips() -> Vec<String> {
     let mut ips = Vec::new();
     for probe in [
@@ -2570,6 +2591,7 @@ pub fn global_server_status() -> LinkStatusSnapshot {
                 device_name: String::new(),
                 lan_addrs: Vec::new(),
                 usb_addr: String::new(),
+                tailscale_ip: None,
                 port: 0,
                 pin: String::new(),
                 secret_hex: String::new(),

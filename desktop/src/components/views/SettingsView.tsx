@@ -7,6 +7,7 @@ import {
   Laptop,
   MousePointerClick,
   Palette,
+  Power,
   RefreshCw,
   Sliders,
   Trash2,
@@ -29,6 +30,7 @@ interface SettingsViewProps {
   onSaveSettings: (next: DesktopSettings) => Promise<void>;
   onUpdateLinkConfig: (next: LinkConfig) => Promise<void>;
   onToggleContextMenu: (enabled: boolean) => Promise<void>;
+  onNotify?: (msg: string, isError?: boolean) => void;
 }
 
 const ACCENTS: Array<{
@@ -49,9 +51,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onSaveSettings,
   onUpdateLinkConfig,
   onToggleContextMenu,
+  onNotify,
 }) => {
   const [deviceName, setDeviceName] = useState(linkConfig?.deviceName ?? "RustyZip PC");
   const [busyMenu, setBusyMenu] = useState(false);
+  const [startWithWindows, setStartWithWindows] = useState(settings.startWithWindows);
+  const [busyStartup, setBusyStartup] = useState(false);
   const [appVersion, setAppVersion] = useState("2.0.0");
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
@@ -73,6 +78,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   useEffect(() => {
     void api.getAppVersion().then(setAppVersion).catch(() => {});
     void api.getIncompleteCacheInfo().then(setCacheInfo).catch(() => {});
+    void api.getStartWithWindows().then(setStartWithWindows).catch(() => {});
   }, []);
 
   const handleCheckUpdate = async () => {
@@ -254,6 +260,71 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         >
           {contextMenuEnabled ? "Installed (Click to Remove)" : "Install Context Menu"}
         </button>
+      </div>
+
+      {/* System Tray & Windows Startup */}
+      <div className="rounded-xl bg-[#1E2026] border border-[#2A2D36] p-4 space-y-3">
+        <div className="flex items-center gap-2">
+          <Power className="w-4 h-4 text-[var(--accent)]" />
+          <h3 className="text-[14px] font-semibold text-[#F1F3F5]">
+            System Tray &amp; Startup
+          </h3>
+        </div>
+
+        <label className="flex items-center justify-between gap-4 cursor-pointer">
+          <div>
+            <div className="text-[13px] font-medium text-[#F1F3F5]">
+              Minimize to System Tray
+            </div>
+            <p className="text-[12px] text-[#8B93A4]">
+              Closing the window hides RustyZip to the tray so Phone Link &amp; Remote Hub stay active.
+            </p>
+          </div>
+          <input
+            type="checkbox"
+            checked={settings.minimizeToTray}
+            onChange={(e) =>
+              void onSaveSettings({
+                ...settings,
+                minimizeToTray: e.target.checked,
+              })
+            }
+            className="accent-[var(--accent)] w-4.5 h-4.5 cursor-pointer shrink-0"
+          />
+        </label>
+
+        <label className="pt-3 border-t border-[#2A2D36] flex items-center justify-between gap-4 cursor-pointer">
+          <div>
+            <div className="text-[13px] font-medium text-[#F1F3F5]">
+              Start RustyZip with Windows
+            </div>
+            <p className="text-[12px] text-[#8B93A4]">
+              Launches minimized in the system tray at login via HKCU Run (zero UAC prompts).
+            </p>
+          </div>
+          <input
+            type="checkbox"
+            disabled={busyStartup}
+            checked={startWithWindows}
+            onChange={async (e) => {
+              const target = e.target.checked;
+              setBusyStartup(true);
+              try {
+                const actual = await api.setStartWithWindows(target);
+                setStartWithWindows(actual);
+                await onSaveSettings({
+                  ...settings,
+                  startWithWindows: actual,
+                });
+              } catch (err) {
+                onNotify?.(err instanceof Error ? err.message : String(err), true);
+              } finally {
+                setBusyStartup(false);
+              }
+            }}
+            className="accent-[var(--accent)] w-4.5 h-4.5 cursor-pointer shrink-0"
+          />
+        </label>
       </div>
 
       {/* Link Server Startup */}

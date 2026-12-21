@@ -1048,7 +1048,8 @@ object NativeEngine {
                 port = p.optInt("port", PcLinkManager.DEFAULT_PORT),
                 pin = p.optString("pin", ""),
                 secretHex = p.optString("secretHex", ""),
-                p2pEnabled = p.optBoolean("p2pEnabled", false)
+                p2pEnabled = p.optBoolean("p2pEnabled", false),
+                tailscaleIp = p.optString("tailscaleIp", "")
             )
         }
         val peersArr = obj.optJSONArray("trustedPeers")

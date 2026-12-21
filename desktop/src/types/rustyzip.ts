@@ -190,6 +190,7 @@ export interface PairingInfo {
   deviceName: string;
   lanAddrs: string[];
   usbAddr: string;
+  tailscaleIp?: string | null;
   port: number;
   pin: string;
   secretHex: string;
@@ -249,7 +250,30 @@ export interface DesktopSettings {
   defaultFormat: string;
   defaultMode: number;
   autoStartLink: boolean;
+  minimizeToTray: boolean;
+  startWithWindows: boolean;
   recentArchives: string[];
+}
+
+export interface RemoteHubStatus {
+  linkServerRunning: boolean;
+  lanIps: string[];
+  tailscaleInstalled: boolean;
+  tailscaleConnected: boolean;
+  tailscaleIp: string | null;
+  sunshineInstalled: boolean;
+  sunshineRunning: boolean;
+  rustdeskInstalled: boolean;
+  rustdeskRunning: boolean;
+  mirrorRunning: boolean;
+}
+
+export interface HubServiceSelection {
+  linkServer: boolean;
+  tailscale: boolean;
+  sunshine: boolean;
+  rustdesk: boolean;
+  mirror: boolean;
 }
 
 export interface DefaultPathsInfo {

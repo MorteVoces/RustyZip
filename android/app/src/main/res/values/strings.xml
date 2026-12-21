@@ -453,4 +453,26 @@
     <string name="remote_pc_rustdesk_desc">Simple remote desktop for work &amp; accessing your PC from outside home.</string>
     <string name="remote_pc_open">Open</string>
     <string name="remote_pc_download">Download</string>
+
+    <!-- v2.5.0 Multi-Address Auto-Switch & Control Hub -->
+    <string name="pc_route_pill_usb">🔵 USB</string>
+    <string name="pc_route_pill_lan">🟢 LAN (Home)</string>
+    <string name="pc_route_pill_tailscale">🟣 Tailscale (Remote)</string>
+    <string name="pc_master_switch_title">PC Link Receiver</string>
+    <string name="pc_master_switch_on">Active • Listening on port %1$d</string>
+    <string name="pc_master_switch_off">Paused • Turn on to receive files from PC</string>
+    <string name="pc_control_center_title">Control Center</string>
+    <string name="pc_shortcut_tailscale">Tailscale</string>
+    <string name="pc_shortcut_moonlight">Moonlight</string>
+    <string name="pc_shortcut_rustdesk">RustDesk</string>
+    <string name="pc_shortcut_copy_ts_ip">Copy TS IP</string>
+    <string name="pc_ts_ip_copied">Copied Tailscale IP: %1$s</string>
+    <string name="pc_set_tailscale_ip">Set Tailscale IP</string>
+    <string name="pc_edit_tailscale_ip">Tailscale: %1$s</string>
+    <string name="pc_tailscale_dialog_title">Set PC Tailscale IP</string>
+    <string name="pc_tailscale_dialog_desc">Enter your PC\'s Tailscale IP (100.x.y.z) for seamless automatic switching when you leave home Wi-Fi.</string>
+    <string name="pc_tailscale_dialog_hint">100.x.y.z (optional :port)</string>
+    <string name="pc_tailscale_dialog_save">Save</string>
+    <string name="pc_tailscale_saved_toast">Tailscale IP updated</string>
+    <string name="pc_tailscale_cleared_toast">Tailscale IP cleared</string>
 </resources>

@@ -914,4 +914,111 @@ class CoreModulesTest {
             expanded.toSet()
         )
     }
+
+    @Test
+    fun pcLinkManager_tailscaleQrParsing_ipDetection_andMultiAddressAutoSwitch() {
+        // 1. QR JSON with optional tailscaleIp
+        val qrWithTs = PcLinkManager.parsePairingQrJson(
+            """
+            {
+              "version": 1,
+              "deviceId": "win-home-01",
+              "deviceName": "Home Desktop",
+              "lanAddrs": ["192.168.1.50:47821"],
+              "usbAddr": "127.0.0.1:47821",
+              "tailscaleIp": "100.88.12.34",
+              "port": 47821,
+              "pin": "654321",
+              "secretHex": "abcdef0123456789"
+            }
+            """.trimIndent()
+        )
+        assertTrue(qrWithTs != null)
+        assertEquals("100.88.12.34", qrWithTs!!.tailscaleIp)
+        assertEquals("192.168.1.50:47821" to "lan", PcLinkManager.resolvePairingAddress(qrWithTs, LinkRouteMode.AUTO))
+        assertEquals("100.88.12.34:47821" to "tailscale", PcLinkManager.resolvePairingAddress(qrWithTs, LinkRouteMode.REMOTE_P2P))
+
+        // QR without LAN falls back to Tailscale in AUTO
+        val qrTsOnly = PcLinkManager.parsePairingQrJson(
+            """{"deviceId":"win-remote","deviceName":"Office PC","lanAddrs":[],"tailscaleIp":"100.100.2.3","port":47821,"pin":"111222","secretHex":"aa"}"""
+        )!!
+        assertEquals("100.100.2.3:47821" to "tailscale", PcLinkManager.resolvePairingAddress(qrTsOnly, LinkRouteMode.AUTO))
+
+        // Backwards compatibility: QR without tailscaleIp defaults to ""
+        val qrLegacy = PcLinkManager.parsePairingQrJson(
+            """{"deviceId":"win-old","deviceName":"Legacy PC","lanAddrs":["192.168.1.9"],"port":47821,"pin":"999000","secretHex":"bb"}"""
+        )!!
+        assertEquals("", qrLegacy.tailscaleIp)
+
+        // 2. isTailscaleIp (CGNAT 100.64.0.0/10 = 100.64.0.0 .. 100.127.255.255)
+        assertTrue(PcLinkManager.isTailscaleIp("100.64.0.1"))
+        assertTrue(PcLinkManager.isTailscaleIp("100.100.55.12:47821"))
+        assertTrue(PcLinkManager.isTailscaleIp("100.127.255.254"))
+        assertFalse(PcLinkManager.isTailscaleIp("100.63.255.255"))
+        assertFalse(PcLinkManager.isTailscaleIp("100.128.0.0"))
+        assertFalse(PcLinkManager.isTailscaleIp("192.168.1.10:47821"))
+        assertFalse(PcLinkManager.isTailscaleIp("127.0.0.1:47821"))
+        assertFalse(PcLinkManager.isTailscaleIp("100.100.100.300"))
+        assertFalse(PcLinkManager.isTailscaleIp(""))
+
+        // 3. resolveTargetAddress with Tailscale
+        val pc = PairedPc(
+            deviceId = "win-home-01",
+            deviceName = "Home Desktop",
+            lastAddr = "192.168.1.50:47821",
+            usbAddr = "127.0.0.1:47821",
+            lastRoute = "lan",
+            secretHex = "abcdef",
+            tailscaleAddr = "100.88.12.34:47821"
+        )
+        val autoSettings = PcLinkSettings(routeMode = LinkRouteMode.AUTO, allowLan = true, allowUsb = true)
+        assertEquals("100.88.12.34:47821" to "tailscale", PcLinkManager.resolveTargetAddress(pc, autoSettings.copy(routeMode = LinkRouteMode.REMOTE_P2P)))
+        assertEquals("100.88.12.34:47821" to "tailscale", PcLinkManager.resolveTargetAddress(pc, autoSettings.copy(allowLan = false)))
+
+        // 4. probeCandidateRoutes priority order: USB (200ms) -> LAN (400ms) -> UDP rediscovery -> Tailscale (1500ms)
+        val probedOrder = mutableListOf<Pair<String, Int>>()
+        val tsWinner = PcLinkManager.probeCandidateRoutes(
+            pc = pc,
+            settings = autoSettings,
+            tcpProbe = { addr, timeoutMs ->
+                probedOrder.add(addr to timeoutMs)
+                addr == "100.88.12.34:47821"
+            },
+            lanRediscover = { null }
+        )
+        assertEquals("100.88.12.34:47821" to "tailscale", tsWinner)
+        assertEquals(
+            listOf(
+                "127.0.0.1:47821" to 200,
+                "192.168.1.50:47821" to 400,
+                "100.88.12.34:47821" to 1500
+            ),
+            probedOrder
+        )
+
+        // USB wins immediately when reachable
+        val usbWinner = PcLinkManager.probeCandidateRoutes(
+            pc = pc,
+            settings = autoSettings,
+            tcpProbe = { addr, _ -> addr == "127.0.0.1:47821" }
+        )
+        assertEquals("127.0.0.1:47821" to "usb", usbWinner)
+
+        // LAN wins when USB fails and LAN succeeds
+        val lanWinner = PcLinkManager.probeCandidateRoutes(
+            pc = pc,
+            settings = autoSettings,
+            tcpProbe = { addr, _ -> addr == "192.168.1.50:47821" }
+        )
+        assertEquals("192.168.1.50:47821" to "lan", lanWinner)
+
+        // UDP LAN rediscovery wins when stale LAN IP fails and PC replies with new DHCP IP
+        val rediscoveredWinner = PcLinkManager.probeCandidateRoutes(
+            pc = pc,
+            settings = autoSettings,
+            tcpProbe = { addr, _ -> addr == "100.88.12.34:47821" },
+            lanRediscover = { "192.168.1.99:47821" }
+        )
+        assertEquals("192.168.1.99:47821" to "lan", rediscoveredWinner)
+    }
 }

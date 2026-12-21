@@ -7,6 +7,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.util.UUID
 
 enum class LinkRouteMode(val id: String, val wireRoute: String) {
@@ -29,7 +31,8 @@ data class PairedPc(
     val usbAddr: String = "127.0.0.1:47821",
     val lastRoute: String = "lan",
     val secretHex: String,
-    val pairedAtMs: Long = System.currentTimeMillis()
+    val pairedAtMs: Long = System.currentTimeMillis(),
+    val tailscaleAddr: String = ""
 )
 
 data class DiscoveredPc(
@@ -84,7 +87,8 @@ data class PairingQrPayload(
     val port: Int,
     val pin: String,
     val secretHex: String,
-    val p2pEnabled: Boolean = false
+    val p2pEnabled: Boolean = false,
+    val tailscaleIp: String = ""
 )
 
 data class LinkPairResult(
@@ -100,7 +104,9 @@ data class LinkPingResult(
     val deviceId: String = "",
     val version: Int = 1,
     val sharedArchiveCount: Int = 0,
-    val error: String? = null
+    val error: String? = null,
+    val activeRoute: String = "",
+    val activeAddr: String = ""
 )
 
 data class LinkSendResult(
@@ -167,6 +173,7 @@ object PcLinkManager {
         val usbAddr = (map["usbAddr"] as? String)?.trim().orEmpty().ifBlank { "127.0.0.1:$port" }
         val p2pEnabled = (map["p2pEnabled"] as? Boolean) ?: false
         val version = (map["version"] as? Number)?.toInt() ?: 1
+        val tailscaleIp = (map["tailscaleIp"] as? String)?.trim().orEmpty()
 
         val rawLanAddrs = map["lanAddrs"] as? List<*>
         val lanAddrs = rawLanAddrs
@@ -186,8 +193,32 @@ object PcLinkManager {
             port = port,
             pin = pin,
             secretHex = secretHex,
-            p2pEnabled = p2pEnabled
+            p2pEnabled = p2pEnabled,
+            tailscaleIp = tailscaleIp
         )
+    }
+
+    /**
+     * Returns true if [hostOrAddr] (either `ip` or `ip:port`) falls within Tailscale's CGNAT
+     * IPv4 range `100.64.0.0/10` (`100.64.0.0` .. `100.127.255.255`).
+     */
+    fun isTailscaleIp(hostOrAddr: String): Boolean {
+        val host = hostOrAddr.trim().substringBefore(':').trim()
+        if (host.isEmpty()) return false
+        val parts = host.split('.')
+        if (parts.size != 4) return false
+        val octets = parts.map { it.toIntOrNull() ?: return false }
+        if (octets.any { it !in 0..255 }) return false
+        return octets[0] == 100 && octets[1] in 64..127
+    }
+
+    /**
+     * Normalizes an IP or `host:port` string to `host:port`, or returns `""` if blank.
+     */
+    fun normalizeHostPort(raw: String, defaultPort: Int = DEFAULT_PORT): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        return if (trimmed.contains(':')) trimmed else "$trimmed:$defaultPort"
     }
 
     /**
@@ -196,16 +227,23 @@ object PcLinkManager {
     fun resolveTargetAddress(pc: PairedPc, settings: PcLinkSettings): Pair<String, String> {
         val cleanUsb = pc.usbAddr.ifBlank { DEFAULT_USB_ADDR }
         val cleanLan = pc.lastAddr.ifBlank { cleanUsb }
+        val cleanTs = pc.tailscaleAddr.ifBlank {
+            if (isTailscaleIp(pc.lastAddr)) pc.lastAddr else ""
+        }
         return when (settings.routeMode) {
             LinkRouteMode.USB -> cleanUsb to "usb"
             LinkRouteMode.WIFI_LAN -> cleanLan to "lan"
-            LinkRouteMode.REMOTE_P2P -> cleanLan to "p2p"
+            LinkRouteMode.REMOTE_P2P -> if (cleanTs.isNotBlank()) cleanTs to "tailscale" else cleanLan to "p2p"
             LinkRouteMode.AUTO -> {
                 when {
                     pc.lastRoute.equals("usb", ignoreCase = true) && settings.allowUsb ->
                         cleanUsb to "usb"
-                    settings.allowLan && pc.lastAddr.isNotBlank() && !pc.lastAddr.startsWith("127.") ->
+                    pc.lastRoute.equals("tailscale", ignoreCase = true) && cleanTs.isNotBlank() ->
+                        cleanTs to "tailscale"
+                    settings.allowLan && pc.lastAddr.isNotBlank() && !pc.lastAddr.startsWith("127.") && !isTailscaleIp(pc.lastAddr) ->
                         pc.lastAddr to "lan"
+                    cleanTs.isNotBlank() ->
+                        cleanTs to "tailscale"
                     settings.allowUsb ->
                         cleanUsb to "usb"
                     settings.allowP2p ->
@@ -218,11 +256,131 @@ object PcLinkManager {
     }
 
     /**
+     * Pure-Kotlin route prober for unit testing and runtime AUTO route switching.
+     * Priority when `routeMode == AUTO`:
+     *   1. USB (`pc.usbAddr`, 200ms) if `settings.allowUsb`
+     *   2. Wi-Fi LAN (`pc.lastAddr`, 400ms) if `settings.allowLan`; on failure, invokes optional
+     *      fast UDP LAN rediscovery (`lanRediscover`) if `pc.deviceId.isNotBlank()`
+     *   3. Tailscale (`pc.tailscaleAddr`, 1500ms) if non-blank
+     */
+    inline fun probeCandidateRoutes(
+        pc: PairedPc,
+        settings: PcLinkSettings,
+        tcpProbe: (addr: String, timeoutMs: Int) -> Boolean,
+        lanRediscover: () -> String? = { null }
+    ): Pair<String, String> {
+        if (settings.routeMode != LinkRouteMode.AUTO) {
+            return resolveTargetAddress(pc, settings)
+        }
+        val cleanUsb = pc.usbAddr.ifBlank { DEFAULT_USB_ADDR }
+        if (settings.allowUsb && cleanUsb.isNotBlank()) {
+            if (tcpProbe(cleanUsb, 200)) {
+                return cleanUsb to "usb"
+            }
+        }
+        if (settings.allowLan) {
+            val hasDirectLan = pc.lastAddr.isNotBlank() &&
+                !pc.lastAddr.startsWith("127.") &&
+                !isTailscaleIp(pc.lastAddr)
+            if (hasDirectLan && tcpProbe(pc.lastAddr, 400)) {
+                return pc.lastAddr to "lan"
+            }
+            if (pc.deviceId.isNotBlank()) {
+                val discovered = lanRediscover()?.trim().orEmpty()
+                if (discovered.isNotBlank()) {
+                    return discovered to "lan"
+                }
+            }
+        }
+        val tsAddr = pc.tailscaleAddr.ifBlank {
+            if (isTailscaleIp(pc.lastAddr)) pc.lastAddr else ""
+        }
+        if (tsAddr.isNotBlank() && tcpProbe(tsAddr, 1500)) {
+            return tsAddr to "tailscale"
+        }
+        return resolveTargetAddress(pc, settings)
+    }
+
+    private fun tcpSocketProbe(addr: String, timeoutMs: Int): Boolean {
+        val colonIdx = addr.lastIndexOf(':')
+        if (colonIdx <= 0 || colonIdx == addr.length - 1) return false
+        val host = addr.substring(0, colonIdx).trim()
+        val port = addr.substring(colonIdx + 1).trim().toIntOrNull() ?: return false
+        if (host.isEmpty() || port !in 1..65535) return false
+        return try {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress(host, port), timeoutMs)
+                true
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Probes USB -> LAN (+ 600ms UDP LAN auto-rediscovery) -> Tailscale in priority order when
+     * `settings.routeMode == LinkRouteMode.AUTO`. Persists any newly discovered LAN IP or route.
+     */
+    suspend fun resolveBestActiveRoute(
+        context: Context,
+        pc: PairedPc,
+        settings: PcLinkSettings
+    ): Pair<String, String> = withContext(Dispatchers.IO) {
+        var rediscoveredLan: String? = null
+        val (resolvedAddr, routeName) = probeCandidateRoutes(
+            pc = pc,
+            settings = settings,
+            tcpProbe = { addr, timeoutMs -> tcpSocketProbe(addr, timeoutMs) },
+            lanRediscover = {
+                val found = runCatching { NativeEngine.linkDiscover(600L) }.getOrDefault(emptyList())
+                val match = found.firstOrNull { it.deviceId == pc.deviceId }
+                match?.let { d ->
+                    val full = if (d.addr.contains(':')) d.addr else "${d.addr}:${d.port}"
+                    rediscoveredLan = full
+                    full
+                }
+            }
+        )
+        val newLan = rediscoveredLan
+        if (!newLan.isNullOrBlank() && newLan != pc.lastAddr) {
+            updatePcRouteAndLanAddr(context, pc.deviceId, newLan, routeName)
+        } else if (routeName != pc.lastRoute && (routeName == "usb" || routeName == "lan" || routeName == "tailscale")) {
+            updatePcRouteAndLanAddr(context, pc.deviceId, null, routeName)
+        }
+        resolvedAddr to routeName
+    }
+
+    private suspend fun resolveRouteForOperation(
+        context: Context?,
+        pc: PairedPc,
+        settings: PcLinkSettings
+    ): Pair<String, String> {
+        return when {
+            settings.routeMode != LinkRouteMode.AUTO -> resolveTargetAddress(pc, settings)
+            context != null -> resolveBestActiveRoute(context, pc, settings)
+            else -> probeCandidateRoutes(
+                pc = pc,
+                settings = settings,
+                tcpProbe = { addr, timeoutMs -> tcpSocketProbe(addr, timeoutMs) },
+                lanRediscover = {
+                    val found = runCatching { NativeEngine.linkDiscover(600L) }.getOrDefault(emptyList())
+                    found.firstOrNull { it.deviceId == pc.deviceId }?.let { d ->
+                        if (d.addr.contains(':')) d.addr else "${d.addr}:${d.port}"
+                    }
+                }
+            )
+        }
+    }
+
+    /**
      * Resolves the preferred (address, wireRoute) to use when pairing from a QR payload.
      */
     fun resolvePairingAddress(payload: PairingQrPayload, routeMode: LinkRouteMode): Pair<String, String> {
         val firstLan = payload.lanAddrs.firstOrNull()?.let { addr ->
             if (addr.contains(':')) addr else "$addr:${payload.port}"
+        }
+        val tsAddr = payload.tailscaleIp.takeIf { it.isNotBlank() }?.let { ip ->
+            normalizeHostPort(ip, payload.port)
         }
         val usb = payload.usbAddr.ifBlank { "127.0.0.1:${payload.port}" }.let { addr ->
             if (addr.contains(':')) addr else "$addr:${payload.port}"
@@ -230,8 +388,12 @@ object PcLinkManager {
         return when (routeMode) {
             LinkRouteMode.USB -> usb to "usb"
             LinkRouteMode.WIFI_LAN -> (firstLan ?: usb) to "lan"
-            LinkRouteMode.REMOTE_P2P -> (firstLan ?: usb) to "p2p"
-            LinkRouteMode.AUTO -> if (firstLan != null) firstLan to "lan" else usb to "usb"
+            LinkRouteMode.REMOTE_P2P -> (tsAddr ?: firstLan ?: usb) to (if (tsAddr != null) "tailscale" else "p2p")
+            LinkRouteMode.AUTO -> when {
+                firstLan != null -> firstLan to "lan"
+                tsAddr != null -> tsAddr to "tailscale"
+                else -> usb to "usb"
+            }
         }
     }
 
@@ -279,7 +441,8 @@ object PcLinkManager {
                                 usbAddr = o.optString("usbAddr", DEFAULT_USB_ADDR),
                                 lastRoute = o.optString("lastRoute", "lan"),
                                 secretHex = secret,
-                                pairedAtMs = o.optLong("pairedAtMs", 0L)
+                                pairedAtMs = o.optLong("pairedAtMs", 0L),
+                                tailscaleAddr = o.optString("tailscaleAddr", "")
                             )
                         )
                     }
@@ -300,6 +463,7 @@ object PcLinkManager {
                     put("lastRoute", pc.lastRoute)
                     put("secretHex", pc.secretHex)
                     put("pairedAtMs", pc.pairedAtMs)
+                    put("tailscaleAddr", pc.tailscaleAddr)
                 }
             )
         }
@@ -322,6 +486,45 @@ object PcLinkManager {
             setActivePcId(context, updated.firstOrNull()?.deviceId)
         }
         return updated
+    }
+
+    fun updatePcTailscaleAddr(
+        context: Context,
+        deviceId: String,
+        tailscaleIpOrAddr: String
+    ): List<PairedPc> {
+        val normalized = normalizeHostPort(tailscaleIpOrAddr, DEFAULT_PORT)
+        val updated = getPairedPcs(context).map { pc ->
+            if (pc.deviceId == deviceId) pc.copy(tailscaleAddr = normalized) else pc
+        }
+        savePairedPcs(context, updated)
+        return updated
+    }
+
+    private fun updatePcRouteAndLanAddr(
+        context: Context,
+        deviceId: String,
+        newLanAddr: String?,
+        newRoute: String
+    ) {
+        val pcs = getPairedPcs(context)
+        var changed = false
+        val updated = pcs.map { pc ->
+            if (pc.deviceId == deviceId) {
+                val targetLan = newLanAddr?.takeIf { it.isNotBlank() } ?: pc.lastAddr
+                if (targetLan != pc.lastAddr || newRoute != pc.lastRoute) {
+                    changed = true
+                    pc.copy(lastAddr = targetLan, lastRoute = newRoute)
+                } else {
+                    pc
+                }
+            } else {
+                pc
+            }
+        }
+        if (changed) {
+            savePairedPcs(context, updated)
+        }
     }
 
     fun getActivePcId(context: Context): String? {
@@ -470,11 +673,23 @@ object PcLinkManager {
         pin: String,
         secretHex: String = "",
         preferredRoute: String = "lan",
-        usbAddr: String = DEFAULT_USB_ADDR
+        usbAddr: String = DEFAULT_USB_ADDR,
+        tailscaleAddr: String = "",
+        lanAddrOverride: String = ""
     ): LinkPairResult = withContext(Dispatchers.IO) {
         val myId = getOrCreatePhoneDeviceId(context)
         val myName = getPhoneDeviceName()
-        val normalizedAddr = if (addr.contains(':')) addr.trim() else "${addr.trim()}:$DEFAULT_PORT"
+        val normalizedAddr = normalizeHostPort(addr, DEFAULT_PORT)
+        val normalizedTs = when {
+            tailscaleAddr.isNotBlank() -> normalizeHostPort(tailscaleAddr, DEFAULT_PORT)
+            isTailscaleIp(normalizedAddr) -> normalizedAddr
+            else -> ""
+        }
+        val effectiveRoute = if (isTailscaleIp(normalizedAddr) && preferredRoute.equals("lan", ignoreCase = true)) {
+            "tailscale"
+        } else {
+            preferredRoute
+        }
         val res = NativeEngine.linkPair(
             addr = normalizedAddr,
             pin = pin.trim(),
@@ -484,10 +699,11 @@ object PcLinkManager {
         )
         if (res.ok && res.peer != null) {
             val savedPeer = res.peer.copy(
-                lastAddr = normalizedAddr,
+                lastAddr = lanAddrOverride.ifBlank { normalizedAddr },
                 usbAddr = usbAddr.ifBlank { DEFAULT_USB_ADDR },
-                lastRoute = preferredRoute.ifBlank { res.peer.lastRoute },
-                secretHex = res.secretHex?.ifBlank { res.peer.secretHex } ?: res.peer.secretHex
+                lastRoute = effectiveRoute.ifBlank { res.peer.lastRoute },
+                secretHex = res.secretHex?.ifBlank { res.peer.secretHex } ?: res.peer.secretHex,
+                tailscaleAddr = normalizedTs
             )
             upsertPairedPc(context, savedPeer)
             res.copy(peer = savedPeer)
@@ -502,22 +718,43 @@ object PcLinkManager {
         settings: PcLinkSettings = getSettings(context)
     ): LinkPairResult = withContext(Dispatchers.IO) {
         val (addr, route) = resolvePairingAddress(payload, settings.routeMode)
-        pairPc(
+        val lanAddr = payload.lanAddrs.firstOrNull()?.let { normalizeHostPort(it, payload.port) }.orEmpty()
+        val tsAddr = payload.tailscaleIp.takeIf { it.isNotBlank() }?.let { normalizeHostPort(it, payload.port) }.orEmpty()
+        val primary = pairPc(
             context = context,
             addr = addr,
             pin = payload.pin,
             secretHex = payload.secretHex,
             preferredRoute = route,
-            usbAddr = payload.usbAddr
+            usbAddr = payload.usbAddr,
+            tailscaleAddr = tsAddr,
+            lanAddrOverride = lanAddr
         )
+        if (primary.ok || tsAddr.isBlank() || addr == tsAddr) {
+            primary
+        } else {
+            // If user scanned QR away from home Wi-Fi, automatically fall back to Tailscale IP
+            pairPc(
+                context = context,
+                addr = tsAddr,
+                pin = payload.pin,
+                secretHex = payload.secretHex,
+                preferredRoute = "tailscale",
+                usbAddr = payload.usbAddr,
+                tailscaleAddr = tsAddr,
+                lanAddrOverride = lanAddr
+            )
+        }
     }
 
     suspend fun pingPc(
         pc: PairedPc,
-        settings: PcLinkSettings = PcLinkSettings()
+        settings: PcLinkSettings = PcLinkSettings(),
+        context: Context? = null
     ): LinkPingResult = withContext(Dispatchers.IO) {
-        val (addr, _) = resolveTargetAddress(pc, settings)
-        NativeEngine.linkPing(addr, pc.secretHex)
+        val (addr, route) = resolveRouteForOperation(context, pc, settings)
+        val res = NativeEngine.linkPing(addr, pc.secretHex)
+        res.copy(activeRoute = route, activeAddr = addr)
     }
 
     suspend fun sendFilesToPc(
@@ -529,7 +766,7 @@ object PcLinkManager {
         isCancelled: () -> Boolean = { false },
         onProgress: ((Long, Long, String) -> Unit)? = null
     ): LinkSendResult = withContext(Dispatchers.IO) {
-        val (addr, route) = resolveTargetAddress(pc, settings)
+        val (addr, route) = resolveRouteForOperation(context, pc, settings)
         val packRzx = autoPackRzx ?: settings.autoPackRzx
         val res = NativeEngine.linkSendFiles(
             addr = addr,
@@ -549,9 +786,10 @@ object PcLinkManager {
 
     suspend fun listRemoteArchives(
         pc: PairedPc,
-        settings: PcLinkSettings = PcLinkSettings()
+        settings: PcLinkSettings = PcLinkSettings(),
+        context: Context? = null
     ): LinkRemoteArchivesResult = withContext(Dispatchers.IO) {
-        val (addr, _) = resolveTargetAddress(pc, settings)
+        val (addr, _) = resolveRouteForOperation(context, pc, settings)
         NativeEngine.linkListRemoteArchives(addr, pc.secretHex)
     }
 
@@ -559,9 +797,10 @@ object PcLinkManager {
         pc: PairedPc,
         archivePath: String,
         password: String? = null,
-        settings: PcLinkSettings = PcLinkSettings()
+        settings: PcLinkSettings = PcLinkSettings(),
+        context: Context? = null
     ): LinkPeekResult = withContext(Dispatchers.IO) {
-        val (addr, _) = resolveTargetAddress(pc, settings)
+        val (addr, _) = resolveRouteForOperation(context, pc, settings)
         NativeEngine.linkPeekRemoteArchive(addr, pc.secretHex, archivePath, password)
     }
 
@@ -571,9 +810,10 @@ object PcLinkManager {
         entryPath: String,
         destDir: String,
         password: String? = null,
-        settings: PcLinkSettings = PcLinkSettings()
+        settings: PcLinkSettings = PcLinkSettings(),
+        context: Context? = null
     ): LinkPullResult = withContext(Dispatchers.IO) {
-        val (addr, _) = resolveTargetAddress(pc, settings)
+        val (addr, _) = resolveRouteForOperation(context, pc, settings)
         NativeEngine.linkPullRemoteEntry(addr, pc.secretHex, archivePath, entryPath, destDir, password)
     }
 

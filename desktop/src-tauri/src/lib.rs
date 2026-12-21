@@ -5,10 +5,10 @@ pub mod state;
 
 use rpr_core::format::ArchiveFormat;
 use std::path::Path;
-use tauri::{Manager, RunEvent};
+use tauri::{Emitter, Manager, RunEvent};
 
 use crate::commands::{
-    addons_commands, archive_commands, fs_commands, link_commands, mirror_commands,
+    addons_commands, archive_commands, fs_commands, hub_commands, link_commands, mirror_commands,
     system_commands, toolkit_commands,
 };
 use crate::models::StartupAction;
@@ -60,7 +60,9 @@ where
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let startup_action = parse_args_from(std::env::args().skip(1));
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let start_minimized = raw_args.iter().any(|a| a == "--minimized");
+    let startup_action = parse_args_from(raw_args);
 
     let builder = tauri::Builder::default();
 
@@ -81,10 +83,117 @@ pub fn run() {
     let app = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if let Some(state) = window.app_handle().try_state::<AppState>() {
+                    let min_to_tray = state.settings.lock().unwrap().minimize_to_tray;
+                    let quitting = state.quitting.load(std::sync::atomic::Ordering::SeqCst);
+                    if min_to_tray && !quitting {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+            }
+        })
         .setup(move |app| {
-            let state = AppState::init(app.handle().clone(), startup_action);
+            let state = AppState::init(app.handle().clone(), startup_action, start_minimized);
             let auto_start = state.settings.lock().unwrap().auto_start_link;
             app.manage(state);
+
+            if start_minimized {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.hide();
+                }
+            }
+
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            {
+                use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+                use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
+                let open_item =
+                    MenuItem::with_id(app, "open", "Open RustyZip", true, None::<&str>)?;
+                let hub_on_item =
+                    MenuItem::with_id(app, "hub_on", "Remote Hub: ON", true, None::<&str>)?;
+                let hub_off_item =
+                    MenuItem::with_id(app, "hub_off", "Remote Hub: OFF", true, None::<&str>)?;
+                let sep = PredefinedMenuItem::separator(app)?;
+                let quit_item =
+                    MenuItem::with_id(app, "quit", "Quit RustyZip", true, None::<&str>)?;
+                let menu =
+                    Menu::with_items(app, &[&open_item, &hub_on_item, &hub_off_item, &sep, &quit_item])?;
+
+                let mut tray = TrayIconBuilder::with_id("rustyzip-tray")
+                    .menu(&menu)
+                    .tooltip("RustyZip")
+                    .show_menu_on_left_click(false)
+                    .on_tray_icon_event(|tray_icon, event| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            if let Some(win) = tray_icon.app_handle().get_webview_window("main") {
+                                let _ = win.unminimize();
+                                let _ = win.show();
+                                let _ = win.set_focus();
+                            }
+                        }
+                    })
+                    .on_menu_event(|app_handle, event| match event.id.as_ref() {
+                        "open" => {
+                            if let Some(win) = app_handle.get_webview_window("main") {
+                                let _ = win.unminimize();
+                                let _ = win.show();
+                                let _ = win.set_focus();
+                            }
+                        }
+                        "hub_on" => {
+                            let handle = app_handle.clone();
+                            std::thread::Builder::new()
+                                .name("rzy-hub-on".to_string())
+                                .spawn(move || {
+                                    let _ = hub_commands::set_remote_hub_enabled_internal(
+                                        &handle,
+                                        true,
+                                        hub_commands::HubServiceSelection::default(),
+                                    );
+                                    let _ = handle.emit("hub-status-changed", ());
+                                })
+                                .ok();
+                        }
+                        "hub_off" => {
+                            let handle = app_handle.clone();
+                            std::thread::Builder::new()
+                                .name("rzy-hub-off".to_string())
+                                .spawn(move || {
+                                    let _ = hub_commands::set_remote_hub_enabled_internal(
+                                        &handle,
+                                        false,
+                                        hub_commands::HubServiceSelection::default(),
+                                    );
+                                    let _ = handle.emit("hub-status-changed", ());
+                                })
+                                .ok();
+                        }
+                        "quit" => {
+                            if let Some(state) = app_handle.try_state::<AppState>() {
+                                state
+                                    .quitting
+                                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                            }
+                            app_handle.exit(0);
+                        }
+                        _ => {}
+                    });
+
+                if let Some(icon) = app.default_window_icon().cloned() {
+                    tray = tray.icon(icon);
+                }
+                tray.build(app)?;
+            }
+
             if auto_start {
                 let handle = app.handle().clone();
                 std::thread::Builder::new()
@@ -143,6 +252,9 @@ pub fn run() {
             system_commands::get_context_menu_status_cmd,
             system_commands::set_context_menu_enabled_cmd,
             system_commands::get_startup_action_cmd,
+            system_commands::take_start_minimized_cmd,
+            system_commands::get_start_with_windows_cmd,
+            system_commands::set_start_with_windows_cmd,
             system_commands::get_desktop_settings_cmd,
             system_commands::save_desktop_settings_cmd,
             system_commands::get_default_paths_cmd,
@@ -160,6 +272,10 @@ pub fn run() {
             mirror_commands::adb_pair_wireless_cmd,
             mirror_commands::adb_connect_wireless_cmd,
             mirror_commands::enable_usb_direct_link_cmd,
+            hub_commands::get_remote_hub_status_cmd,
+            hub_commands::set_remote_hub_enabled_cmd,
+            hub_commands::sunshine_pair_pin_cmd,
+            hub_commands::sunshine_optimize_gpu_cmd,
         ])
         .build(tauri::generate_context!())
         .expect("error while building RustyZip Desktop");

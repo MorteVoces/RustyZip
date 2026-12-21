@@ -7,6 +7,19 @@ All notable changes to **RustyZip** are documented in this file.
 ### Fixed
 - **Sunshine Add-on `Download URL origin is not in the trusted allowlist`:** Sunshine moved from `LizardByte/Sunshine` to `SunshineStream/Sunshine`, so the GitHub API returned `SunshineStream` download URLs that the `LizardByte`-only allowlist rejected. The add-on now queries `SunshineStream/Sunshine`, trusts both the new and legacy release prefixes, and links the card to the new repo.
 
+## [2.5.0] - 2026-12-21
+
+### Added
+- **RustyZip Control Center & Master Switch on Windows Desktop:**
+  - Added a **Remote Hub Master Switch (`ON / OFF`)** card at the top of **Phone Link** (and in the System Tray menu) to start or stop **Link Server**, **Tailscale**, **Sunshine**, **RustDesk**, and **scrcpy Mirror** together in one click, with per-service checkboxes and live status pills.
+  - Added in-app **Sunshine Controls** directly inside **Phone Link** — pair 4-digit Moonlight PINs (`POST /api/pin`) and run **1-Click Optimize GPU** (auto-detecting NVIDIA NVENC / AMD AMF / Intel QuickSync Ultra-Low-Latency settings) without opening a browser.
+  - Added **Tailscale** to the **Add-on Manager** (auto-detect, resumable MSI install, 1-click launch) and automatic **Tailscale IP (`100.x.y.z`)** detection in `rpr_core` QR pairing payloads.
+  - Added **System Tray** support (`Open RustyZip`, `Remote Hub: ON/OFF`, `Quit RustyZip`) plus **Minimize to System Tray** and **Start RustyZip with Windows** (HKCU `Run`, zero UAC) toggles in **Settings**.
+- **Android Multi-Address Auto-Switch & Control Hub (`Computer` Tab):**
+  - Paired PC profiles now store **USB + Wi-Fi LAN + Tailscale** addresses together (automatically captured from QR pairing or editable via **Set Tailscale IP**).
+  - Automatic `ConnectivityManager.NetworkCallback` + smart priority probe (**USB → Wi-Fi LAN with UDP auto-rediscovery → Tailscale**) seamlessly switches back to **LAN (Home)** when arriving home and to **Tailscale (Remote)** when switching to 4G/5G — zero manual re-pairing.
+  - Added a **PC Link Master Switch** and compact **Control Center Quick Row** (1-tap shortcuts to **Tailscale**, **Moonlight**, **RustDesk**, and **Copy Tailscale IP**) right inside the **Computer** tab.
+
 ## [2.4.1] - 2026-12-18
 
 ### Fixed

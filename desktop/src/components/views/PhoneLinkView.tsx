@@ -8,6 +8,7 @@ import {
   Eye,
   FolderOpen,
   FolderPlus,
+  Globe,
   Laptop,
   Link2,
   Play,
@@ -34,6 +35,7 @@ import {
 } from "../../api/tauri";
 import { MirrorPhoneCard } from "../MirrorPhoneCard";
 import { AddonsSection } from "../AddonsSection";
+import { RemoteHubCard } from "../RemoteHubCard";
 import type {
   ArchiveEntry,
   DiscoveredDevice,
@@ -117,6 +119,7 @@ export const PhoneLinkView: React.FC<PhoneLinkViewProps> = ({
     pairing?.port,
     pairing?.deviceName,
     pairing?.lanAddrs.join(","),
+    pairing?.tailscaleIp,
   ]);
 
   const copyText = async (key: string, text: string) => {
@@ -276,6 +279,13 @@ export const PhoneLinkView: React.FC<PhoneLinkViewProps> = ({
 
   return (
     <div className="space-y-4">
+      {/* Remote Hub Master Switch & Sunshine Controls */}
+      <RemoteHubCard
+        linkRunning={Boolean(linkStatus?.running)}
+        onLinkStatusChanged={onRefreshStatus}
+        onNotify={onNotify}
+      />
+
       {/* Top Row: Pair Phone Card + Connected/Trusted Phones */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
         {/* Pair Phone Card (QR + 6-digit PIN + LAN/USB Addresses) */}
@@ -366,6 +376,23 @@ export const PhoneLinkView: React.FC<PhoneLinkViewProps> = ({
                       {ip}:{pairing?.port ?? 47821}
                     </button>
                   ))}
+                  {pairing?.tailscaleIp && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void copyText(
+                          "tailscale",
+                          `${pairing.tailscaleIp}:${pairing?.port ?? 47821}`
+                        )
+                      }
+                      title="Copy Tailscale address"
+                      className="px-2 py-1 rounded-md bg-emerald-500/12 border border-emerald-500/30 text-emerald-300 font-mono flex items-center gap-1 cursor-pointer hover:border-emerald-400/60"
+                    >
+                      <Globe className="w-3 h-3 text-emerald-400" />
+                      {pairing.tailscaleIp}:{pairing?.port ?? 47821}
+                      {copiedKey === "tailscale" && <Check className="w-3 h-3" />}
+                    </button>
+                  )}
                   {pairing?.usbAddr && (
                     <span className="px-2 py-1 rounded-md bg-[#151619] border border-[#2A2D36] text-[#9CA3AF] font-mono flex items-center gap-1">
                       <Usb className="w-3 h-3 text-sky-400" />

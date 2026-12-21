@@ -1,0 +1,683 @@
+use std::fs;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::commands::addons_commands::{resolve_addon_exe, silent_cmd};
+use crate::state::AppState;
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteHubStatus {
+    pub link_server_running: bool,
+    pub lan_ips: Vec<String>,
+    pub tailscale_installed: bool,
+    pub tailscale_connected: bool,
+    pub tailscale_ip: Option<String>,
+    pub sunshine_installed: bool,
+    pub sunshine_running: bool,
+    pub rustdesk_installed: bool,
+    pub rustdesk_running: bool,
+    pub mirror_running: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct HubServiceSelection {
+    pub link_server: bool,
+    pub tailscale: bool,
+    pub sunshine: bool,
+    pub rustdesk: bool,
+    pub mirror: bool,
+}
+
+impl Default for HubServiceSelection {
+    fn default() -> Self {
+        Self {
+            link_server: true,
+            tailscale: true,
+            sunshine: true,
+            rustdesk: true,
+            mirror: true,
+        }
+    }
+}
+
+fn unique_temp_path(prefix: &str, ext: &str) -> PathBuf {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    std::env::temp_dir().join(format!("{prefix}-{pid}-{ts}-{seq}.{ext}"))
+}
+
+fn find_tailscale_exe() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut candidates = vec![PathBuf::from(r"C:\Program Files\Tailscale\tailscale.exe")];
+        if let Some(pf) = std::env::var_os("ProgramFiles") {
+            candidates.push(PathBuf::from(pf).join("Tailscale").join("tailscale.exe"));
+        }
+        if let Some(pf86) = std::env::var_os("ProgramFiles(x86)") {
+            candidates.push(PathBuf::from(pf86).join("Tailscale").join("tailscale.exe"));
+        }
+        for c in candidates {
+            if c.is_file() {
+                return Some(c);
+            }
+        }
+        let out = silent_cmd("where").arg("tailscale.exe").output().ok()?;
+        if out.status.success() {
+            let line = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty() && PathBuf::from(l).is_file())
+                .map(PathBuf::from);
+            if line.is_some() {
+                return line;
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
+fn query_tailscale_cli_ip(ts_exe: &PathBuf) -> Option<String> {
+    let out = silent_cmd(&ts_exe.to_string_lossy())
+        .args(["ip", "-4"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .find(|l| {
+            let parts: Vec<&str> = l.split('.').collect();
+            if parts.len() != 4 {
+                return false;
+            }
+            if let (Ok(a), Ok(b)) = (parts[0].parse::<u8>(), parts[1].parse::<u8>()) {
+                a == 100 && (64..=127).contains(&b)
+            } else {
+                false
+            }
+        })
+        .map(ToOwned::to_owned)
+}
+
+#[cfg(target_os = "windows")]
+fn query_windows_service(service_name: &str) -> (bool, bool) {
+    let out = match silent_cmd("sc").args(["query", service_name]).output() {
+        Ok(o) => o,
+        Err(_) => return (false, false),
+    };
+    if !out.status.success() {
+        return (false, false);
+    }
+    let text = String::from_utf8_lossy(&out.stdout).to_ascii_uppercase();
+    let running = text.contains("RUNNING") || text.contains("START_PENDING");
+    (true, running)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn query_windows_service(_service_name: &str) -> (bool, bool) {
+    (false, false)
+}
+
+#[cfg(target_os = "windows")]
+fn is_process_running(image_name: &str) -> bool {
+    let filter = format!("IMAGENAME eq {image_name}");
+    let out = match silent_cmd("tasklist")
+        .args(["/FI", &filter, "/NH"])
+        .output()
+    {
+        Ok(o) if o.status.success() => o,
+        _ => return false,
+    };
+    let lower = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+    lower.contains(&image_name.to_ascii_lowercase())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn is_process_running(_image_name: &str) -> bool {
+    false
+}
+
+pub(crate) fn collect_hub_status(app: &AppHandle) -> RemoteHubStatus {
+    let (link_server_running, mirror_running) = match app.try_state::<AppState>() {
+        Some(state) => {
+            let link_on = state.link_server.lock().unwrap().is_some();
+            let mirror_on = state.is_mirror_running_internal();
+            (link_on, mirror_on)
+        }
+        None => (false, false),
+    };
+
+    let lan_ips = rpr_core::link::get_local_lan_ips();
+    let tailscale_exe = find_tailscale_exe();
+    let tailscale_installed = tailscale_exe.is_some();
+    let tailscale_ip = rpr_core::link::detect_tailscale_ip()
+        .or_else(|| tailscale_exe.as_ref().and_then(query_tailscale_cli_ip));
+    let tailscale_connected = tailscale_ip.is_some();
+
+    let (sunshine_svc_installed, sunshine_svc_running) = query_windows_service("SunshineService");
+    let sunshine_installed =
+        sunshine_svc_installed || resolve_addon_exe(app, "sunshine").is_some();
+    let sunshine_running = sunshine_svc_running || is_process_running("sunshine.exe");
+
+    let (rustdesk_svc_installed, rustdesk_svc_running) = query_windows_service("RustDesk");
+    let rustdesk_installed =
+        rustdesk_svc_installed || resolve_addon_exe(app, "rustdesk").is_some();
+    let rustdesk_running = rustdesk_svc_running || is_process_running("rustdesk.exe");
+
+    RemoteHubStatus {
+        link_server_running,
+        lan_ips,
+        tailscale_installed,
+        tailscale_connected,
+        tailscale_ip,
+        sunshine_installed,
+        sunshine_running,
+        rustdesk_installed,
+        rustdesk_running,
+        mirror_running,
+    }
+}
+
+fn run_tailscale_toggle(ts_exe: &PathBuf, enabled: bool) -> Result<(), String> {
+    let subcmd = if enabled { "up" } else { "down" };
+    let mut child = silent_cmd(&ts_exe.to_string_lossy())
+        .arg(subcmd)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to run Tailscale CLI: {e}"))?;
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => {
+                if st.success() {
+                    return Ok(());
+                }
+                let mut err_buf = String::new();
+                if let Some(mut se) = child.stderr.take() {
+                    use std::io::Read;
+                    let _ = se.read_to_string(&mut err_buf);
+                }
+                let msg = err_buf.trim();
+                return Err(if msg.is_empty() {
+                    format!("Tailscale {subcmd} exited with {:?}", st.code())
+                } else {
+                    format!("Tailscale {subcmd} failed: {msg}")
+                });
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(
+                        "Tailscale needs sign-in or timed out — open Tailscale to complete login."
+                            .to_string(),
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(120));
+            }
+            Err(e) => return Err(format!("Tailscale wait error: {e}")),
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn run_elevated_service_batch(commands: &[String]) -> Result<(), String> {
+    if commands.is_empty() {
+        return Ok(());
+    }
+    let ps1_path = unique_temp_path("rustyzip-hub", "ps1");
+    let mut script = String::from("$ErrorActionPreference = 'Stop'\r\n");
+    for line in commands {
+        script.push_str(line);
+        script.push_str("\r\n");
+    }
+    fs::write(&ps1_path, script)
+        .map_err(|e| format!("Failed to create service script: {e}"))?;
+
+    let escaped_ps1 = ps1_path.to_string_lossy().replace('\'', "''");
+    let launcher = format!(
+        "$p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File','{escaped_ps1}'); if ($null -eq $p) {{ exit 1 }}; exit $p.ExitCode"
+    );
+
+    let out = silent_cmd("powershell.exe")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &launcher])
+        .output();
+
+    // Always clean up temp script immediately
+    let _ = fs::remove_file(&ps1_path);
+
+    let out = out.map_err(|e| format!("Failed to launch administrator prompt: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            "Administrator prompt was cancelled or service change failed.".to_string()
+        } else {
+            format!("Service toggle failed: {stderr}")
+        });
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn run_elevated_service_batch(_commands: &[String]) -> Result<(), String> {
+    Ok(())
+}
+
+pub fn set_remote_hub_enabled_internal(
+    app: &AppHandle,
+    enabled: bool,
+    include: HubServiceSelection,
+) -> Result<RemoteHubStatus, String> {
+    let mut errors: Vec<String> = Vec::new();
+
+    // 1. Zero-UAC actions: RustyZip LinkServer & scrcpy mirror stop
+    if let Some(state) = app.try_state::<AppState>() {
+        if include.link_server {
+            if enabled {
+                if let Err(e) = state.start_link_server_internal(None) {
+                    errors.push(e);
+                }
+            } else {
+                let _ = state.stop_link_server_internal();
+            }
+        }
+        if !enabled && include.mirror {
+            state.stop_mirror_internal();
+        }
+    }
+
+    // 2. Zero-UAC Tailscale toggle
+    if include.tailscale {
+        if let Some(ts_exe) = find_tailscale_exe() {
+            if let Err(e) = run_tailscale_toggle(&ts_exe, enabled) {
+                errors.push(e);
+            }
+        }
+    }
+
+    // 3. Check installed Windows Services vs portable executables
+    let (sunshine_svc_installed, sunshine_svc_running) = query_windows_service("SunshineService");
+    let (rustdesk_svc_installed, rustdesk_svc_running) = query_windows_service("RustDesk");
+
+    let mut svc_commands: Vec<String> = Vec::new();
+
+    if include.sunshine {
+        if sunshine_svc_installed {
+            if enabled && !sunshine_svc_running {
+                svc_commands.push("Start-Service -Name 'SunshineService' -ErrorAction Stop".to_string());
+            } else if !enabled && sunshine_svc_running {
+                svc_commands.push("Stop-Service -Name 'SunshineService' -Force -ErrorAction Stop".to_string());
+            }
+        } else if let Some(exe) = resolve_addon_exe(app, "sunshine") {
+            let running = is_process_running("sunshine.exe");
+            if enabled && !running {
+                let _ = std::process::Command::new(&exe).spawn();
+            } else if !enabled && running {
+                #[cfg(target_os = "windows")]
+                let _ = silent_cmd("taskkill").args(["/IM", "sunshine.exe", "/F"]).output();
+            }
+        }
+    }
+
+    if include.rustdesk {
+        if rustdesk_svc_installed {
+            if enabled && !rustdesk_svc_running {
+                svc_commands.push("Start-Service -Name 'RustDesk' -ErrorAction Stop".to_string());
+            } else if !enabled && rustdesk_svc_running {
+                svc_commands.push("Stop-Service -Name 'RustDesk' -Force -ErrorAction Stop".to_string());
+            }
+        } else if let Some(exe) = resolve_addon_exe(app, "rustdesk") {
+            let running = is_process_running("rustdesk.exe");
+            if enabled && !running {
+                let _ = std::process::Command::new(&exe).spawn();
+            } else if !enabled && running {
+                #[cfg(target_os = "windows")]
+                let _ = silent_cmd("taskkill").args(["/IM", "rustdesk.exe", "/F"]).output();
+            }
+        }
+    }
+
+    // 4. Single batched UAC prompt ONLY if >= 1 selected Windows Service needs a state change
+    if !svc_commands.is_empty() {
+        if let Err(e) = run_elevated_service_batch(&svc_commands) {
+            errors.push(e);
+        }
+    }
+
+    let _ = app.emit("link-event", ());
+    let _ = app.emit("hub-status-changed", ());
+
+    let refreshed = collect_hub_status(app);
+    if errors.is_empty() {
+        Ok(refreshed)
+    } else {
+        Err(errors.join(" • "))
+    }
+}
+
+#[tauri::command]
+pub async fn get_remote_hub_status_cmd(app: AppHandle) -> Result<RemoteHubStatus, String> {
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || collect_hub_status(&app_clone))
+        .await
+        .map_err(|e| format!("Failed to check Remote Hub status: {e}"))
+}
+
+#[tauri::command]
+pub async fn set_remote_hub_enabled_cmd(
+    enabled: bool,
+    include: HubServiceSelection,
+    app: AppHandle,
+) -> Result<RemoteHubStatus, String> {
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        set_remote_hub_enabled_internal(&app_clone, enabled, include)
+    })
+    .await
+    .map_err(|e| format!("Remote Hub toggle task failed: {e}"))?
+}
+
+fn split_curl_body_and_status(stdout: &[u8]) -> (String, u16) {
+    let text = String::from_utf8_lossy(stdout).into_owned();
+    if let Some((body, code_str)) = text.rsplit_once('\n') {
+        let code = code_str.trim().parse::<u16>().unwrap_or(0);
+        (body.trim().to_string(), code)
+    } else {
+        let trimmed = text.trim();
+        let code = trimmed.parse::<u16>().unwrap_or(0);
+        if code > 0 {
+            (String::new(), code)
+        } else {
+            (trimmed.to_string(), 0)
+        }
+    }
+}
+
+fn format_sunshine_http_error(code: u16, body: &str, action: &str) -> String {
+    match code {
+        0 => "Could not reach Sunshine at https://localhost:47990. Start Sunshine first.".to_string(),
+        401 => "Sunshine rejected your username or password (HTTP 401).".to_string(),
+        403 => "Sunshine denied access (HTTP 403). Check credentials or CSRF policy.".to_string(),
+        _ if body.is_empty() => format!("Sunshine {action} failed (HTTP {code})."),
+        _ => format!("Sunshine {action} failed (HTTP {code}): {body}"),
+    }
+}
+
+fn sunshine_post_json(
+    url: &str,
+    user: &str,
+    password: &str,
+    payload: &serde_json::Value,
+) -> Result<(String, u16), String> {
+    let tmp_path = unique_temp_path("rustyzip-sunshine", "json");
+    let json_bytes = serde_json::to_vec(payload)
+        .map_err(|e| format!("Failed to serialize JSON payload: {e}"))?;
+    fs::write(&tmp_path, json_bytes)
+        .map_err(|e| format!("Failed to write temp request payload: {e}"))?;
+
+    let creds = format!("{user}:{password}");
+    let data_arg = format!("@{}", tmp_path.to_string_lossy());
+    let out = silent_cmd("curl.exe")
+        .args([
+            "-k",
+            "--ssl-no-revoke",
+            "-s",
+            "--connect-timeout",
+            "5",
+            "--max-time",
+            "15",
+            "-w",
+            "\n%{http_code}",
+            "-u",
+            &creds,
+            "-H",
+            "Content-Type: application/json",
+            "--data-binary",
+            &data_arg,
+            url,
+        ])
+        .output();
+
+    // Always remove temp JSON immediately after curl finishes
+    let _ = fs::remove_file(&tmp_path);
+
+    let out = out.map_err(|e| format!("Failed to run curl.exe: {e}"))?;
+    Ok(split_curl_body_and_status(&out.stdout))
+}
+
+#[tauri::command]
+pub async fn sunshine_pair_pin_cmd(
+    pin: String,
+    device_name: String,
+    username: String,
+    password: String,
+) -> Result<String, String> {
+    let clean_pin = pin.trim().to_string();
+    if clean_pin.len() != 4 || !clean_pin.chars().all(|c| c.is_ascii_digit()) {
+        return Err("Enter the exact 4-digit PIN shown in Moonlight.".to_string());
+    }
+    let clean_name = {
+        let t = device_name.trim();
+        if t.is_empty() {
+            "Moonlight".to_string()
+        } else {
+            t.to_string()
+        }
+    };
+    let clean_user = {
+        let t = username.trim();
+        if t.is_empty() {
+            "admin".to_string()
+        } else {
+            t.to_string()
+        }
+    };
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let payload = serde_json::json!({
+            "pin": clean_pin,
+            "name": clean_name,
+        });
+        let (body, code) = sunshine_post_json(
+            "https://localhost:47990/api/pin",
+            &clean_user,
+            &password,
+            &payload,
+        )?;
+        if code != 200 {
+            return Err(format_sunshine_http_error(code, &body, "PIN pairing"));
+        }
+        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&body) {
+            if parsed.get("status").and_then(|v| v.as_bool()) == Some(false) {
+                let reason = parsed
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("PIN pairing rejected — verify the PIN on Moonlight and try again.");
+                return Err(reason.to_string());
+            }
+        }
+        Ok(format!("Paired \"{clean_name}\" with Sunshine!"))
+    })
+    .await
+    .map_err(|e| format!("Sunshine PIN pairing task failed: {e}"))?
+}
+
+fn detect_gpu_vendor_label() -> String {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(out) = silent_cmd("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name",
+            ])
+            .output()
+        {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !text.is_empty() {
+                    return text;
+                }
+            }
+        }
+        if let Ok(out) = silent_cmd("wmic")
+            .args(["path", "win32_VideoController", "get", "name"])
+            .output()
+        {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !text.is_empty() {
+                    return text;
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+#[tauri::command]
+pub async fn sunshine_optimize_gpu_cmd(
+    username: String,
+    password: String,
+) -> Result<String, String> {
+    let clean_user = {
+        let t = username.trim();
+        if t.is_empty() {
+            "admin".to_string()
+        } else {
+            t.to_string()
+        }
+    };
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let raw_gpus = detect_gpu_vendor_label();
+        let lower = raw_gpus.to_ascii_lowercase();
+
+        let (label, updates): (&str, Vec<(&str, &str)>) = if lower.contains("nvidia") {
+            (
+                "NVIDIA (NVENC P2 + Low Latency)",
+                vec![
+                    ("encoder", "nvenc"),
+                    ("nvenc_preset", "2"),
+                    ("nvenc_twopass", "disabled"),
+                    ("nvenc_realtime_hags", "enabled"),
+                    ("hevc_mode", "2"),
+                    ("lan_encryption_mode", "0"),
+                ],
+            )
+        } else if lower.contains("amd") || lower.contains("radeon") {
+            (
+                "AMD (AMF + HEVC)",
+                vec![
+                    ("encoder", "amf"),
+                    ("hevc_mode", "2"),
+                    ("lan_encryption_mode", "0"),
+                ],
+            )
+        } else if lower.contains("intel") {
+            (
+                "Intel (QuickSync + HEVC)",
+                vec![
+                    ("encoder", "quicksync"),
+                    ("hevc_mode", "2"),
+                    ("lan_encryption_mode", "0"),
+                ],
+            )
+        } else {
+            return Err(format!(
+                "Could not detect a supported NVIDIA, AMD, or Intel GPU ({}).",
+                if raw_gpus.is_empty() {
+                    "none reported"
+                } else {
+                    raw_gpus.trim()
+                }
+            ));
+        };
+
+        // Read existing config first so user settings are preserved even on older Sunshine builds
+        let creds = format!("{clean_user}:{password}");
+        let get_out = silent_cmd("curl.exe")
+            .args([
+                "-k",
+                "--ssl-no-revoke",
+                "-s",
+                "--connect-timeout",
+                "5",
+                "--max-time",
+                "10",
+                "-w",
+                "\n%{http_code}",
+                "-u",
+                &creds,
+                "https://localhost:47990/api/config",
+            ])
+            .output()
+            .map_err(|e| format!("Failed to query Sunshine config: {e}"))?;
+        let (get_body, get_code) = split_curl_body_and_status(&get_out.stdout);
+        if get_code != 200 {
+            return Err(format_sunshine_http_error(get_code, &get_body, "config read"));
+        }
+
+        let mut cfg_obj = serde_json::from_str::<serde_json::Value>(&get_body)
+            .ok()
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        cfg_obj.remove("status");
+        for (k, v) in updates {
+            cfg_obj.insert(k.to_string(), serde_json::Value::String(v.to_string()));
+        }
+
+        let (post_body, post_code) = sunshine_post_json(
+            "https://localhost:47990/api/config",
+            &clean_user,
+            &password,
+            &serde_json::Value::Object(cfg_obj),
+        )?;
+        if post_code != 200 {
+            return Err(format_sunshine_http_error(post_code, &post_body, "config update"));
+        }
+
+        // Restart Sunshine; connection drops immediately during restart so ignore network error after config save
+        let _ = silent_cmd("curl.exe")
+            .args([
+                "-k",
+                "--ssl-no-revoke",
+                "-s",
+                "-X",
+                "POST",
+                "--connect-timeout",
+                "3",
+                "--max-time",
+                "6",
+                "-u",
+                &creds,
+                "https://localhost:47990/api/restart",
+            ])
+            .output();
+
+        Ok(format!("Optimized Sunshine for {label} & restarting service!"))
+    })
+    .await
+    .map_err(|e| format!("Sunshine GPU optimization task failed: {e}"))?
+}

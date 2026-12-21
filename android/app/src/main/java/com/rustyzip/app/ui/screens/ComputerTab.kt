@@ -1,7 +1,13 @@
 package com.rustyzip.app.ui.screens
 
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -29,21 +35,28 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.NetworkCheck
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -70,6 +83,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -79,6 +93,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -139,6 +154,9 @@ fun ComputerTab(
 
     var isDiscovering by remember { mutableStateOf(false) }
     var onlineStatus by remember { mutableStateOf<Boolean?>(null) }
+    var activeRoute by remember { mutableStateOf<String?>(null) }
+    var activeAddr by remember { mutableStateOf<String?>(null) }
+    var networkChangeTick by remember { mutableIntStateOf(0) }
     var isCheckingOnline by remember { mutableStateOf(false) }
     var serverRunning by remember { mutableStateOf(false) }
     var serverPort by remember { mutableIntStateOf(PcLinkManager.DEFAULT_PORT) }
@@ -147,6 +165,7 @@ fun ComputerTab(
 
     var showPairDialog by remember { mutableStateOf(false) }
     var pairPrefillAddr by remember { mutableStateOf("") }
+    var showTailscaleDialog by remember { mutableStateOf(false) }
     var showRemotePeekSheet by remember { mutableStateOf(false) }
     var showBackupFolderPicker by remember { mutableStateOf(false) }
     var showSaveDirPicker by remember { mutableStateOf(false) }
@@ -187,13 +206,59 @@ fun ComputerTab(
         }
     }
 
-    // Auto-ping active PC silently on open or when active PC / route changes
-    LaunchedEffect(activePc?.deviceId, settings.routeMode, settings.allowLan, settings.allowUsb, settings.allowP2p) {
+    // Watch OS network transitions (home Wi-Fi <-> 4G/5G / Tailscale VPN) and trigger silent re-probe
+    DisposableEffect(activePc?.deviceId) {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val callback = if (activePc != null && cm != null) {
+            object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    networkChangeTick++
+                }
+
+                override fun onLost(network: Network) {
+                    networkChangeTick++
+                }
+
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    networkChangeTick++
+                }
+            }
+        } else {
+            null
+        }
+        if (cm != null && callback != null) {
+            runCatching { cm.registerDefaultNetworkCallback(callback) }
+        }
+        onDispose {
+            if (cm != null && callback != null) {
+                runCatching { cm.unregisterNetworkCallback(callback) }
+            }
+        }
+    }
+
+    // Auto-ping active PC silently on open or when active PC / route / network changes
+    LaunchedEffect(
+        activePc?.deviceId,
+        activePc?.tailscaleAddr,
+        settings.routeMode,
+        settings.allowLan,
+        settings.allowUsb,
+        settings.allowP2p,
+        networkChangeTick
+    ) {
         val target = activePc ?: return@LaunchedEffect
+        if (networkChangeTick > 0) {
+            delay(250L)
+        }
         isCheckingOnline = true
-        val res = PcLinkManager.pingPc(target, settings)
+        val res = PcLinkManager.pingPc(target, settings, context)
         isCheckingOnline = false
         onlineStatus = res.ok
+        if (res.activeRoute.isNotBlank()) activeRoute = res.activeRoute
+        if (res.activeAddr.isNotBlank()) activeAddr = res.activeAddr
+        if (res.activeRoute == "lan" && res.activeAddr.isNotBlank() && res.activeAddr != target.lastAddr) {
+            pairedPcs = withContext(Dispatchers.IO) { PcLinkManager.getPairedPcs(context) }
+        }
     }
 
     // Watch phone receiver status for newly arrived files from Windows
@@ -232,6 +297,19 @@ fun ComputerTab(
         settings = newSettings
         scope.launch(Dispatchers.IO) {
             PcLinkManager.saveSettings(context, newSettings)
+        }
+    }
+
+    fun toggleReceiveServer(enabled: Boolean) {
+        val next = settings.copy(receiveServerEnabled = enabled)
+        updateSettings(next)
+        scope.launch {
+            val res = PcLinkManager.startOrStopPhoneReceiver(context, enabled, next)
+            serverRunning = res.running
+            serverPort = res.port
+            if (!res.ok && res.error != null) {
+                Toast.makeText(context, res.error, Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -307,9 +385,14 @@ fun ComputerTab(
     fun pingActivePc(target: PairedPc) {
         scope.launch {
             isCheckingOnline = true
-            val res = PcLinkManager.pingPc(target, settings)
+            val res = PcLinkManager.pingPc(target, settings, context)
             isCheckingOnline = false
             onlineStatus = res.ok
+            if (res.activeRoute.isNotBlank()) activeRoute = res.activeRoute
+            if (res.activeAddr.isNotBlank()) activeAddr = res.activeAddr
+            if (res.activeRoute == "lan" && res.activeAddr.isNotBlank() && res.activeAddr != target.lastAddr) {
+                pairedPcs = withContext(Dispatchers.IO) { PcLinkManager.getPairedPcs(context) }
+            }
             val msg = if (res.ok) {
                 context.getString(
                     R.string.pc_ping_ok,
@@ -433,12 +516,42 @@ fun ComputerTab(
                 }
             }
 
+            // 0b. PC Link Master Switch (ON/OFF)
+            item(key = "pc_master_switch") {
+                PcLinkMasterSwitchCard(
+                    serverRunning = serverRunning,
+                    serverPort = serverPort,
+                    onToggle = ::toggleReceiveServer
+                )
+            }
+
+            // 0c. Compact Control Center Quick Row (Tailscale, Moonlight, RustDesk, Copy TS IP)
+            item(key = "pc_control_center_row") {
+                ControlCenterQuickRow(
+                    activePc = activePc,
+                    onOpenTailscale = { launchAppOrPlayStore(context, PKG_TAILSCALE) },
+                    onOpenMoonlight = { launchAppOrPlayStore(context, PKG_MOONLIGHT) },
+                    onOpenRustDesk = { launchAppOrPlayStore(context, PKG_RUSTDESK) },
+                    onCopyTailscaleIp = { tsIp ->
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("Tailscale IP", tsIp))
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.pc_ts_ip_copied, tsIp),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                )
+            }
+
             // 1. PC Connection & Pairing Card
             item(key = "pc_connection_card") {
                 PcConnectionCard(
                     activePc = activePc,
                     settings = settings,
                     onlineStatus = onlineStatus,
+                    liveRoute = activeRoute,
+                    liveAddr = activeAddr,
                     isCheckingOnline = isCheckingOnline,
                     isDiscovering = isDiscovering,
                     discoveredPcs = discoveredPcs,
@@ -448,6 +561,7 @@ fun ComputerTab(
                         pairPrefillAddr = prefill
                         showPairDialog = true
                     },
+                    onEditTailscaleIp = { showTailscaleDialog = true },
                     onDiscover = {
                         scope.launch {
                             isDiscovering = true
@@ -466,6 +580,8 @@ fun ComputerTab(
                     onSelectPc = { pc ->
                         activePcId = pc.deviceId
                         onlineStatus = null
+                        activeRoute = null
+                        activeAddr = null
                         scope.launch(Dispatchers.IO) {
                             PcLinkManager.setActivePcId(context, pc.deviceId)
                         }
@@ -479,6 +595,8 @@ fun ComputerTab(
                             pairedPcs = updated
                             activePcId = updated.firstOrNull()?.deviceId
                             onlineStatus = null
+                            activeRoute = null
+                            activeAddr = null
                         }
                     }
                 )
@@ -555,18 +673,7 @@ fun ComputerTab(
                     settings = settings,
                     serverRunning = serverRunning,
                     serverPort = serverPort,
-                    onToggleReceiveServer = { enabled ->
-                        val next = settings.copy(receiveServerEnabled = enabled)
-                        updateSettings(next)
-                        scope.launch {
-                            val res = PcLinkManager.startOrStopPhoneReceiver(context, enabled, next)
-                            serverRunning = res.running
-                            serverPort = res.port
-                            if (!res.ok && res.error != null) {
-                                Toast.makeText(context, res.error, Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    },
+                    onToggleReceiveServer = ::toggleReceiveServer,
                     onSelectRoute = { mode ->
                         updateSettings(settings.copy(routeMode = mode))
                     },
@@ -579,6 +686,30 @@ fun ComputerTab(
                 )
             }
         }
+    }
+
+    if (showTailscaleDialog && activePc != null) {
+        SetTailscaleIpDialog(
+            pc = activePc,
+            onDismiss = { showTailscaleDialog = false },
+            onSave = { rawInput ->
+                showTailscaleDialog = false
+                scope.launch {
+                    val updated = withContext(Dispatchers.IO) {
+                        PcLinkManager.updatePcTailscaleAddr(context, activePc.deviceId, rawInput)
+                    }
+                    pairedPcs = updated
+                    Toast.makeText(
+                        context,
+                        context.getString(
+                            if (rawInput.isBlank()) R.string.pc_tailscale_cleared_toast
+                            else R.string.pc_tailscale_saved_toast
+                        ),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        )
     }
 
     if (showPairDialog) {
@@ -629,17 +760,209 @@ fun ComputerTab(
     }
 }
 
+private const val PKG_TAILSCALE = "com.tailscale.ipn"
+private const val PKG_MOONLIGHT = "com.limelight"
+private const val PKG_RUSTDESK = "com.carriez.flutter_hbb"
+
+private fun launchAppOrPlayStore(context: Context, packageName: String) {
+    val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName)
+    if (launchIntent != null) {
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(launchIntent) }
+        return
+    }
+    val marketIntent = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$packageName")).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    val openedMarket = runCatching { context.startActivity(marketIntent) }.isSuccess
+    if (!openedMarket) {
+        val webIntent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("https://play.google.com/store/apps/details?id=$packageName")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(webIntent) }
+    }
+}
+
+@Composable
+private fun PcLinkMasterSwitchCard(
+    serverRunning: Boolean,
+    serverPort: Int,
+    onToggle: (Boolean) -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = if (serverRunning) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerLow
+            }
+        ),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                color = if (serverRunning) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.size(38.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.PowerSettingsNew,
+                        contentDescription = null,
+                        tint = if (serverRunning) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.pc_master_switch_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = if (serverRunning) {
+                        stringResource(R.string.pc_master_switch_on, serverPort)
+                    } else {
+                        stringResource(R.string.pc_master_switch_off)
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Switch(
+                checked = serverRunning,
+                onCheckedChange = onToggle
+            )
+        }
+    }
+}
+
+@Composable
+private fun ControlCenterQuickRow(
+    activePc: PairedPc?,
+    onOpenTailscale: () -> Unit,
+    onOpenMoonlight: () -> Unit,
+    onOpenRustDesk: () -> Unit,
+    onCopyTailscaleIp: (String) -> Unit
+) {
+    val cleanTsIp = activePc?.tailscaleAddr?.trim()?.substringBefore(':').orEmpty()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        AssistChip(
+            onClick = onOpenTailscale,
+            leadingIcon = {
+                Icon(Icons.Default.Public, contentDescription = null, modifier = Modifier.size(16.dp))
+            },
+            label = { Text(stringResource(R.string.pc_shortcut_tailscale)) }
+        )
+        AssistChip(
+            onClick = onOpenMoonlight,
+            leadingIcon = {
+                Icon(Icons.Default.SportsEsports, contentDescription = null, modifier = Modifier.size(16.dp))
+            },
+            label = { Text(stringResource(R.string.pc_shortcut_moonlight)) }
+        )
+        AssistChip(
+            onClick = onOpenRustDesk,
+            leadingIcon = {
+                Icon(Icons.Default.DesktopWindows, contentDescription = null, modifier = Modifier.size(16.dp))
+            },
+            label = { Text(stringResource(R.string.pc_shortcut_rustdesk)) }
+        )
+        if (cleanTsIp.isNotBlank()) {
+            AssistChip(
+                onClick = { onCopyTailscaleIp(cleanTsIp) },
+                leadingIcon = {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                },
+                label = { Text(stringResource(R.string.pc_shortcut_copy_ts_ip)) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun SetTailscaleIpDialog(
+    pc: PairedPc,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit
+) {
+    var tsInput by remember(pc.deviceId, pc.tailscaleAddr) {
+        mutableStateOf(pc.tailscaleAddr.substringBefore(':'))
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.pc_tailscale_dialog_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = stringResource(R.string.pc_tailscale_dialog_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = tsInput,
+                    onValueChange = { tsInput = it },
+                    label = { Text(stringResource(R.string.pc_tailscale_dialog_hint)) },
+                    placeholder = { Text("100.64.0.1") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSave(tsInput.trim()) }) {
+                Text(stringResource(R.string.pc_tailscale_dialog_save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        }
+    )
+}
+
 @Composable
 private fun PcConnectionCard(
     activePc: PairedPc?,
     settings: PcLinkSettings,
     onlineStatus: Boolean?,
+    liveRoute: String?,
+    liveAddr: String?,
     isCheckingOnline: Boolean,
     isDiscovering: Boolean,
     discoveredPcs: List<DiscoveredPc>,
     pairedPcs: List<PairedPc>,
     onScanQr: () -> Unit,
     onOpenPairDialog: (String) -> Unit,
+    onEditTailscaleIp: () -> Unit,
     onDiscover: () -> Unit,
     onSelectPc: (PairedPc) -> Unit,
     onPingPc: (PairedPc) -> Unit,
@@ -688,13 +1011,28 @@ private fun PcConnectionCard(
                     }
                 }
             } else {
-                val (resolvedAddr, resolvedRoute) = remember(activePc, settings) {
+                val (fallbackAddr, fallbackRoute) = remember(activePc, settings) {
                     PcLinkManager.resolveTargetAddress(activePc, settings)
                 }
-                val routeBadgeText = when (resolvedRoute) {
-                    "usb" -> stringResource(R.string.pc_route_badge_usb)
+                val displayedRoute = liveRoute?.takeIf { it.isNotBlank() } ?: fallbackRoute
+                val displayedAddr = liveAddr?.takeIf { it.isNotBlank() } ?: fallbackAddr
+                val routeBadgeText = when (displayedRoute) {
+                    "usb" -> stringResource(R.string.pc_route_pill_usb)
+                    "tailscale" -> stringResource(R.string.pc_route_pill_tailscale)
                     "p2p" -> stringResource(R.string.pc_route_badge_p2p)
-                    else -> stringResource(R.string.pc_route_badge_lan)
+                    else -> stringResource(R.string.pc_route_pill_lan)
+                }
+                val routePillBg = when (displayedRoute) {
+                    "usb" -> Color(0xFF1565C0).copy(alpha = 0.16f)
+                    "tailscale" -> Color(0xFF7B1FA2).copy(alpha = 0.18f)
+                    "lan" -> Color(0xFF2E7D32).copy(alpha = 0.16f)
+                    else -> MaterialTheme.colorScheme.secondaryContainer
+                }
+                val routePillFg = when (displayedRoute) {
+                    "usb" -> Color(0xFF1E88E5)
+                    "tailscale" -> Color(0xFFAB47BC)
+                    "lan" -> Color(0xFF43A047)
+                    else -> MaterialTheme.colorScheme.onSecondaryContainer
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -727,15 +1065,15 @@ private fun PcConnectionCard(
                                 modifier = Modifier.weight(1f, fill = false)
                             )
                             Surface(
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                shape = RoundedCornerShape(6.dp)
+                                color = routePillBg,
+                                shape = RoundedCornerShape(8.dp)
                             ) {
                                 Text(
                                     text = routeBadgeText,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    color = routePillFg,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                 )
                             }
                         }
@@ -745,7 +1083,7 @@ private fun PcConnectionCard(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = resolvedAddr,
+                                text = displayedAddr,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -783,6 +1121,27 @@ private fun PcConnectionCard(
                         }
                     }
                 }
+                val tsHost = activePc.tailscaleAddr.trim().substringBefore(':')
+                AssistChip(
+                    onClick = onEditTailscaleIp,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.VpnKey,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = if (tsHost.isNotBlank()) {
+                                stringResource(R.string.pc_edit_tailscale_ip, tsHost)
+                            } else {
+                                stringResource(R.string.pc_set_tailscale_ip)
+                            },
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                )
             }
 
             Row(
@@ -1555,7 +1914,7 @@ private fun RemotePeekBottomSheet(
     LaunchedEffect(pc.deviceId) {
         isLoadingArchives = true
         errorMsg = null
-        val res = PcLinkManager.listRemoteArchives(pc, settings)
+        val res = PcLinkManager.listRemoteArchives(pc, settings, context)
         isLoadingArchives = false
         if (res.ok) {
             archives = res.archives
@@ -1569,7 +1928,7 @@ private fun RemotePeekBottomSheet(
         scope.launch {
             isLoadingEntries = true
             errorMsg = null
-            val res = PcLinkManager.peekRemoteArchive(pc, archive.path, pwd, settings)
+            val res = PcLinkManager.peekRemoteArchive(pc, archive.path, pwd, settings, context)
             isLoadingEntries = false
             if (res.ok) {
                 entries = res.entries
@@ -1806,7 +2165,8 @@ private fun RemotePeekBottomSheet(
                                                         entryPath = entry.path,
                                                         destDir = destDir,
                                                         password = password.ifBlank { null },
-                                                        settings = settings
+                                                        settings = settings,
+                                                        context = context
                                                     )
                                                     pullingEntryPath = null
                                                     if (res.ok) {

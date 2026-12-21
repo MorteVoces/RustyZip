@@ -3306,7 +3306,7 @@ checksum = "ad9c66b05aec672a8acb2ffef2c66f66331248902c833af7e78d92297c6ec79a"
 
 [[package]]
 name = "rustyzip-desktop"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "base64 0.22.1",
  "rpr_core",

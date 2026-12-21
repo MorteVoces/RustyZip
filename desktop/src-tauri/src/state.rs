@@ -23,11 +23,17 @@ pub struct AppState {
     pub cancel_flag: Arc<AtomicBool>,
     pub startup_action: Mutex<Option<StartupAction>>,
     pub frontend_ready: AtomicBool,
+    pub quitting: AtomicBool,
+    pub start_minimized: AtomicBool,
     pub mirror_child: Mutex<Option<std::process::Child>>,
 }
 
 impl AppState {
-    pub fn init(app_handle: AppHandle, startup_action: Option<StartupAction>) -> Self {
+    pub fn init(
+        app_handle: AppHandle,
+        startup_action: Option<StartupAction>,
+        start_minimized: bool,
+    ) -> Self {
         let config_dir = app_handle
             .path()
             .app_config_dir()
@@ -56,7 +62,28 @@ impl AppState {
             cancel_flag: Arc::new(AtomicBool::new(false)),
             startup_action: Mutex::new(startup_action),
             frontend_ready: AtomicBool::new(false),
+            quitting: AtomicBool::new(false),
+            start_minimized: AtomicBool::new(start_minimized),
             mirror_child: Mutex::new(None),
+        }
+    }
+
+    pub fn is_mirror_running_internal(&self) -> bool {
+        let mut guard = self.mirror_child.lock().unwrap();
+        if let Some(child) = guard.as_mut() {
+            match child.try_wait() {
+                Ok(Some(_)) => {
+                    *guard = None;
+                    false
+                }
+                Ok(None) => true,
+                Err(_) => {
+                    *guard = None;
+                    false
+                }
+            }
+        } else {
+            false
         }
     }
 
@@ -248,6 +275,7 @@ impl AppState {
                     device_name: cfg.device_name.clone(),
                     lan_addrs: rpr_core::link::get_local_lan_ips(),
                     usb_addr: format!("127.0.0.1:{}", DEFAULT_LINK_PORT),
+                    tailscale_ip: rpr_core::link::detect_tailscale_ip(),
                     port: DEFAULT_LINK_PORT,
                     pin: cfg.pin.clone(),
                     secret_hex: cfg.secret_hex.clone(),

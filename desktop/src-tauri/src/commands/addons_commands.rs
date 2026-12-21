@@ -27,7 +27,7 @@ pub struct AddonInfo {
     pub install_kind: String, // "portable" | "installer"
 }
 
-fn silent_cmd(program: &str) -> Command {
+pub(crate) fn silent_cmd(program: &str) -> Command {
     #[cfg(target_os = "windows")]
     use std::os::windows::process::CommandExt;
     let mut cmd = Command::new(program);
@@ -179,9 +179,10 @@ fn find_nested_exe(dir: &Path, exe_name: &str) -> Option<PathBuf> {
     None
 }
 
-fn resolve_addon_exe(app: &AppHandle, id: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_addon_exe(app: &AppHandle, id: &str) -> Option<PathBuf> {
     let local_app = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     let prog_files = std::env::var_os("ProgramFiles").map(PathBuf::from);
+    let prog_files_x86 = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from);
     let managed = addon_dir(app, id);
 
     let (exe_name, extra_dirs): (&str, Vec<PathBuf>) = match id {
@@ -213,16 +214,34 @@ fn resolve_addon_exe(app: &AppHandle, id: &str) -> Option<PathBuf> {
             }
             ("rustdesk.exe", v)
         }
+        "tailscale" => {
+            let mut v = Vec::new();
+            if let Some(ref pf) = prog_files {
+                v.push(pf.join("Tailscale"));
+            }
+            if let Some(ref pf86) = prog_files_x86 {
+                v.push(pf86.join("Tailscale"));
+            }
+            ("tailscale-ipn.exe", v)
+        }
         _ => return None,
     };
 
     if let Some(found) = find_nested_exe(&managed, exe_name) {
         return Some(found);
     }
-    for dir in extra_dirs {
+    for dir in &extra_dirs {
         let candidate = dir.join(exe_name);
         if candidate.is_file() {
             return Some(candidate);
+        }
+    }
+    if id == "tailscale" {
+        for dir in &extra_dirs {
+            let candidate = dir.join("tailscale.exe");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
         }
     }
     None
@@ -277,6 +296,17 @@ fn build_addon_info(app: &AppHandle, id: &str) -> Option<AddonInfo> {
             executable_path,
             install_kind: "portable".to_string(),
         },
+        "tailscale" => AddonInfo {
+            id: "tailscale".to_string(),
+            name: "Tailscale".to_string(),
+            direction: "PC ↔ Phone (Anywhere)".to_string(),
+            description: "Zero-config private WireGuard mesh VPN to reach your PC from anywhere.".to_string(),
+            license: "BSD-3-Clause".to_string(),
+            repo_url: "https://tailscale.com/download/windows".to_string(),
+            installed,
+            executable_path,
+            install_kind: "installer".to_string(),
+        },
         _ => return None,
     };
     Some(info)
@@ -284,7 +314,7 @@ fn build_addon_info(app: &AppHandle, id: &str) -> Option<AddonInfo> {
 
 #[tauri::command]
 pub fn list_addons_cmd(app: AppHandle) -> Vec<AddonInfo> {
-    ["scrcpy", "deskflow", "sunshine", "rustdesk"]
+    ["scrcpy", "deskflow", "sunshine", "rustdesk", "tailscale"]
         .iter()
         .filter_map(|id| build_addon_info(&app, id))
         .collect()
@@ -345,6 +375,30 @@ pub async fn install_addon_cmd(
     tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
         let dl_dir = std::env::temp_dir().join("RustyZip-Addons");
         fs::create_dir_all(&dl_dir).map_err(|e| format!("Failed to create temp dir: {e}"))?;
+
+        if id_clone == "tailscale" {
+            let dest_file = dl_dir.join("tailscale-setup-latest-amd64.msi");
+            download_file_resumable(
+                "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi",
+                &dest_file,
+                0,
+                &["https://pkgs.tailscale.com/"],
+                Some(&on_progress),
+            )?;
+            let _ = on_progress.send(ProgressPayload {
+                current: 1,
+                total: 1,
+                message: "Launching Tailscale installer...".to_string(),
+                phase: "install".to_string(),
+            });
+            #[cfg(target_os = "windows")]
+            Command::new("msiexec")
+                .args(["/i"])
+                .arg(&dest_file)
+                .spawn()
+                .map_err(|e| format!("Failed to launch Tailscale MSI installer: {e}"))?;
+            return Ok(());
+        }
 
         let (repo, allow_prefixes, asset_pred): (&str, &[&str], Box<dyn Fn(&str) -> bool>) =
             match id_clone.as_str() {
@@ -472,6 +526,17 @@ pub fn launch_addon_cmd(app: AppHandle, id: String) -> Result<(), String> {
             let _ = silent_cmd("cmd")
                 .args(["/C", "start", "", "https://localhost:47990"])
                 .spawn();
+            return Ok(());
+        }
+        if id == "tailscale" {
+            let gui_exe = exe
+                .parent()
+                .map(|p| p.join("tailscale-ipn.exe"))
+                .filter(|p| p.is_file())
+                .unwrap_or(exe);
+            Command::new(&gui_exe)
+                .spawn()
+                .map_err(|e| format!("Failed to launch Tailscale: {e}"))?;
             return Ok(());
         }
         Command::new(&exe)

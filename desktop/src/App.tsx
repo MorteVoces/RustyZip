@@ -63,6 +63,8 @@ const DEFAULT_SETTINGS: DesktopSettings = {
   defaultFormat: "rzx",
   defaultMode: 1,
   autoStartLink: true,
+  minimizeToTray: false,
+  startWithWindows: false,
   recentArchives: [],
 };
 
@@ -188,12 +190,27 @@ export function App() {
     }
   }, [settings.accent]);
 
-  // Reveal window after first dark frame to avoid startup white flash
+  // Reveal window after first dark frame unless launched with --minimized
   useEffect(() => {
+    let cancelled = false;
     const raf = requestAnimationFrame(() => {
-      void getCurrentWindow().show().catch(() => {});
+      void api
+        .takeStartMinimized()
+        .then((minimized) => {
+          if (!cancelled && !minimized) {
+            void getCurrentWindow().show().catch(() => {});
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            void getCurrentWindow().show().catch(() => {});
+          }
+        });
     });
-    return () => cancelAnimationFrame(raf);
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf);
+    };
   }, []);
 
   // Native desktop polish: suppress default WebView context menu & browser shortcuts in production
@@ -1421,6 +1438,7 @@ export function App() {
                   notify(String(err), true);
                 }
               }}
+              onNotify={notify}
             />
           )}
         </div>

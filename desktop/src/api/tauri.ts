@@ -12,12 +12,14 @@ import type {
   DuplicateScanResult,
   ExtractProResult,
   FsEntry,
+  HubServiceSelection,
   LinkConfig,
   LinkStatusResponse,
   ListArchiveResult,
   ProgressPayload,
   ReadEntryTextResult,
   RemoteArchiveItem,
+  RemoteHubStatus,
   RepairArchiveResult,
   SearchArchivesResult,
   ShredResult,
@@ -575,6 +577,13 @@ export const api = {
 
   getStartupAction: () => invoke<StartupAction | null>("get_startup_action_cmd"),
 
+  takeStartMinimized: () => invoke<boolean>("take_start_minimized_cmd"),
+
+  getStartWithWindows: () => invoke<boolean>("get_start_with_windows_cmd"),
+
+  setStartWithWindows: (enabled: boolean) =>
+    invoke<boolean>("set_start_with_windows_cmd", { enabled }),
+
   getDesktopSettings: () => invoke<DesktopSettings>("get_desktop_settings_cmd"),
 
   saveDesktopSettings: (settings: DesktopSettings) =>
@@ -642,6 +651,27 @@ export const api = {
 
   enableUsbDirectLink: (serial?: string | null) =>
     invoke<string>("enable_usb_direct_link_cmd", { serial: serial ?? null }),
+
+  getRemoteHubStatus: () => invoke<RemoteHubStatus>("get_remote_hub_status_cmd"),
+
+  setRemoteHubEnabled: (enabled: boolean, include: HubServiceSelection) =>
+    invoke<RemoteHubStatus>("set_remote_hub_enabled_cmd", { enabled, include }),
+
+  sunshinePairPin: (
+    pin: string,
+    deviceName: string,
+    username: string,
+    password: string
+  ) =>
+    invoke<string>("sunshine_pair_pin_cmd", {
+      pin,
+      deviceName,
+      username,
+      password,
+    }),
+
+  sunshineOptimizeGpu: (username: string, password: string) =>
+    invoke<string>("sunshine_optimize_gpu_cmd", { username, password }),
 };
 
 export interface AdbDevice {

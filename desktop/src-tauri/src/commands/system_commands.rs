@@ -26,6 +26,69 @@ pub fn get_startup_action_cmd(state: State<'_, AppState>) -> Option<StartupActio
 }
 
 #[tauri::command]
+pub fn take_start_minimized_cmd(state: State<'_, AppState>) -> bool {
+    state
+        .start_minimized
+        .swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
+#[tauri::command]
+pub fn get_start_with_windows_cmd() -> bool {
+    #[cfg(windows)]
+    {
+        use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
+        use winreg::RegKey;
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        if let Ok(key) = hkcu.open_subkey_with_flags(
+            r"Software\Microsoft\Windows\CurrentVersion\Run",
+            KEY_READ,
+        ) {
+            return key.get_value::<String, _>("RustyZip").is_ok();
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+#[tauri::command]
+pub fn set_start_with_windows_cmd(enabled: bool) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        use winreg::enums::{HKEY_CURRENT_USER, KEY_WRITE};
+        use winreg::RegKey;
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let (key, _) = hkcu
+            .create_subkey_with_flags(
+                r"Software\Microsoft\Windows\CurrentVersion\Run",
+                KEY_WRITE,
+            )
+            .map_err(|e| format!("Failed to open HKCU Run key: {e}"))?;
+        if enabled {
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("Failed to locate executable: {e}"))?;
+            let value = format!("\"{}\" --minimized", exe.to_string_lossy());
+            key.set_value("RustyZip", &value)
+                .map_err(|e| format!("Failed to enable Start with Windows: {e}"))?;
+            Ok(true)
+        } else {
+            match key.delete_value("RustyZip") {
+                Ok(()) => Ok(false),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(e) => Err(format!("Failed to disable Start with Windows: {e}")),
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+        Err("Start with Windows is only supported on Windows".to_string())
+    }
+}
+
+#[tauri::command]
 pub fn get_desktop_settings_cmd(state: State<'_, AppState>) -> DesktopSettings {
     state.settings.lock().unwrap().clone()
 }
