@@ -51,6 +51,10 @@ pub struct CompressProRequest {
     pub recovery_percent: i32,
     #[serde(default = "default_true")]
     pub auto_verify: bool,
+    #[serde(default)]
+    pub delete_source_after_verify: bool,
+    #[serde(default)]
+    pub shred_source_files: bool,
 }
 
 fn default_true() -> bool {
@@ -70,6 +74,8 @@ pub struct CompressProResult {
     pub recovery_embedded: Option<bool>,
     pub dedup_saved_bytes: Option<u64>,
     pub verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deleted_source_count: Option<usize>,
     pub error: Option<String>,
 }
 

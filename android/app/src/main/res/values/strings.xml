@@ -555,4 +555,46 @@
     <string name="doc_reader_sheet_truncated">Showing %1$d of %2$d rows</string>
     <string name="doc_reader_empty_sheet">This sheet is empty</string>
     <string name="doc_reader_open_failed">Unable to open document</string>
+
+    <!-- v2.8.0 Ultra-Fast PDF Reader, Stylus Markup, Laser Pointer & Overflow Menu -->
+    <string name="doc_reader_menu_send_to_pc">Send to PC</string>
+    <string name="doc_reader_menu_compress">Compress (.rzx / .zip)</string>
+    <string name="doc_reader_menu_move_to_folder">Move to Folder…</string>
+    <string name="doc_reader_menu_save_copy">Save Copy to Folder…</string>
+    <string name="doc_reader_menu_share">Share</string>
+    <string name="doc_reader_menu_info">Document Info</string>
+    <string name="doc_reader_night_mode">Night Mode</string>
+    <string name="doc_reader_markup">Markup</string>
+    <string name="doc_reader_markup_pen">Pen</string>
+    <string name="doc_reader_markup_highlighter">Highlighter</string>
+    <string name="doc_reader_markup_laser">Laser Pointer</string>
+    <string name="doc_reader_markup_eraser">Eraser</string>
+    <string name="doc_reader_markup_undo">Undo</string>
+    <string name="doc_reader_markup_redo">Redo</string>
+    <string name="doc_reader_markup_clear_page">Clear Page</string>
+    <string name="doc_reader_markup_export">Export PDF</string>
+    <string name="doc_reader_markup_stylus_only">Stylus Only</string>
+    <string name="doc_reader_markup_stylus_enabled">Stylus-only mode enabled — fingers scroll &amp; zoom</string>
+    <string name="doc_reader_markup_exporting">Exporting annotated PDF…</string>
+    <string name="doc_reader_markup_export_empty">Add markup strokes before exporting</string>
+    <string name="doc_reader_markup_export_saved">Saved %1$s</string>
+    <string name="doc_reader_markup_export_annotated_only">Saved %1$s (%2$d annotated pages)</string>
+    <string name="doc_reader_markup_export_failed">Failed to export PDF: %1$s</string>
+    <string name="doc_reader_thickness_thin">Thin</string>
+    <string name="doc_reader_thickness_medium">Medium</string>
+    <string name="doc_reader_thickness_thick">Thick</string>
+    <string name="doc_reader_info_title">Document Info</string>
+    <string name="doc_reader_info_name">Name</string>
+    <string name="doc_reader_info_size">Size</string>
+    <string name="doc_reader_info_pages">Pages</string>
+    <string name="doc_reader_info_sheets">Sheets</string>
+    <string name="doc_reader_info_slides">Slides</string>
+    <string name="doc_reader_info_source">Location</string>
+    <string name="doc_reader_info_source_content">External URI (%1$s)</string>
+    <string name="doc_reader_info_source_archive">Inside %1$s</string>
+    <string name="doc_reader_save_copy_title">Save Copy to Folder</string>
+    <string name="doc_reader_save_copy_confirm">Save Here</string>
+    <string name="doc_reader_save_copy_success">Saved %1$s to %2$s</string>
+    <string name="doc_reader_save_copy_failed">Failed to save copy</string>
+    <string name="doc_reader_preparing_file">Preparing document…</string>
 </resources>

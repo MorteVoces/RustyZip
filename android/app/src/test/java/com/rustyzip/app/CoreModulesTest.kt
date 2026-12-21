@@ -24,6 +24,12 @@ import com.rustyzip.app.core.StorageModule
 import com.rustyzip.app.core.VaultCodec
 import com.rustyzip.app.ui.screens.ArchiveEntryTreeHelper
 import com.rustyzip.app.ui.screens.ArchiveViewerSortBy
+import com.rustyzip.app.ui.screens.PdfMarkupHelper
+import com.rustyzip.app.ui.screens.PdfMarkupTool
+import com.rustyzip.app.ui.screens.PdfStroke
+import com.rustyzip.app.ui.screens.PdfStrokePoint
+import com.rustyzip.app.ui.screens.PdfStrokeThickness
+import com.rustyzip.app.ui.screens.PdfViewportHelper
 import com.rustyzip.app.ui.screens.RemotePcPathHelper
 import com.rustyzip.app.ui.theme.AppThemeOption
 import com.rustyzip.app.ui.theme.SurfaceMode
@@ -1199,5 +1205,142 @@ class CoreModulesTest {
         val badJson = NativeEngine.parseDocumentJson("not-valid-json")
         assertFalse(badJson.ok)
         assertTrue(!badJson.error.isNullOrBlank())
+    }
+
+    @Test
+    fun pdfViewportHelper_zoomClampingPanBoundsAndTileMatrixMath() {
+        // Zoom clamping & double-tap toggle
+        assertEquals(1.0f, PdfViewportHelper.clampZoom(0.2f), 0.001f)
+        assertEquals(8.0f, PdfViewportHelper.clampZoom(15.0f), 0.001f)
+        assertEquals(1.0f, PdfViewportHelper.clampZoom(Float.NaN), 0.001f)
+        assertEquals(2.5f, PdfViewportHelper.toggleDoubleTapZoom(1.0f), 0.001f)
+        assertEquals(1.0f, PdfViewportHelper.toggleDoubleTapZoom(2.5f), 0.001f)
+
+        // Pan clamping: zero overflow at 1x, exact half-overflow at 3x
+        assertEquals(0f, PdfViewportHelper.maxPanOffset(1080f, 1080f, 1.0f), 0.001f)
+        assertEquals(0f, PdfViewportHelper.clampPanOffset(250f, 1080f, 1080f, 1.0f), 0.001f)
+        assertEquals(1080f, PdfViewportHelper.maxPanOffset(1080f, 1080f, 3.0f), 0.001f)
+        assertEquals(1080f, PdfViewportHelper.clampPanOffset(2000f, 1080f, 1080f, 3.0f), 0.001f)
+        assertEquals(-1080f, PdfViewportHelper.clampPanOffset(-2000f, 1080f, 1080f, 3.0f), 0.001f)
+
+        // Tile Matrix math: 600x800pt PDF zoomed to 3600x4800px inside 1080x1920px viewport
+        // Centered page starts at (-1260, -1440)
+        val spec = PdfViewportHelper.computeTileSpec(
+            pageWidthPts = 600,
+            pageHeightPts = 800,
+            pageDisplayLeftPx = -1260f,
+            pageDisplayTopPx = -1440f,
+            pageDisplayWidthPx = 3600f,
+            pageDisplayHeightPx = 4800f,
+            viewportWidthPx = 1080f,
+            viewportHeightPx = 1920f,
+            maxTileWidth = 1440,
+            maxTileHeight = 2160
+        )!!
+        assertEquals(1080, spec.tileWidth)
+        assertEquals(1920, spec.tileHeight)
+        assertEquals(6.0f, spec.scaleX, 0.001f)
+        assertEquals(6.0f, spec.scaleY, 0.001f)
+        assertEquals(-1260f, spec.translateX, 0.01f)
+        assertEquals(-1440f, spec.translateY, 0.01f)
+        assertEquals(1260f / 3600f, spec.normLeft, 0.001f)
+        assertEquals(1440f / 4800f, spec.normTop, 0.001f)
+        assertEquals(2340f / 3600f, spec.normRight, 0.001f)
+        assertEquals(3360f / 4800f, spec.normBottom, 0.001f)
+
+        // Huge zoomed visible region is downscaled cleanly to stay within maxTile bounds
+        val capped = PdfViewportHelper.computeTileSpec(
+            pageWidthPts = 600,
+            pageHeightPts = 800,
+            pageDisplayLeftPx = 0f,
+            pageDisplayTopPx = 0f,
+            pageDisplayWidthPx = 4000f,
+            pageDisplayHeightPx = 6000f,
+            viewportWidthPx = 2880f,
+            viewportHeightPx = 4320f,
+            maxTileWidth = 1440,
+            maxTileHeight = 2160
+        )!!
+        assertTrue(capped.tileWidth <= 1440)
+        assertTrue(capped.tileHeight <= 2160)
+
+        // Off-screen page returns null
+        assertNull(
+            PdfViewportHelper.computeTileSpec(
+                pageWidthPts = 600,
+                pageHeightPts = 800,
+                pageDisplayLeftPx = 2000f,
+                pageDisplayTopPx = 0f,
+                pageDisplayWidthPx = 1000f,
+                pageDisplayHeightPx = 1400f,
+                viewportWidthPx = 1080f,
+                viewportHeightPx = 1920f
+            )
+        )
+
+        // Export page selection: <=25 exports all, >25 exports annotated pages only
+        assertEquals(listOf(0, 1, 2, 3, 4), PdfViewportHelper.selectPagesForExport(5, listOf(2)))
+        assertEquals(listOf(3, 19, 412), PdfViewportHelper.selectPagesForExport(500, listOf(412, 3, 19, 3, 999)))
+        assertTrue(PdfViewportHelper.selectPagesForExport(500, emptyList()).isEmpty())
+    }
+
+    @Test
+    fun pdfMarkupHelper_strokeHitTestingEraserPressureAndLaserFade() {
+        // Pressure clamping
+        assertEquals(1.0f, PdfMarkupHelper.clampPressure(0f), 0.001f)
+        assertEquals(1.0f, PdfMarkupHelper.clampPressure(Float.NaN), 0.001f)
+        assertEquals(0.3f, PdfMarkupHelper.clampPressure(0.05f), 0.001f)
+        assertEquals(1.5f, PdfMarkupHelper.clampPressure(2.4f), 0.001f)
+        assertEquals(0.85f, PdfMarkupHelper.clampPressure(0.85f), 0.001f)
+
+        // Point-to-segment distance
+        assertEquals(0.0f, PdfMarkupHelper.pointToSegmentDistance(0.5f, 0.5f, 0.0f, 0.5f, 1.0f, 0.5f), 0.0001f)
+        assertEquals(0.1f, PdfMarkupHelper.pointToSegmentDistance(0.5f, 0.6f, 0.0f, 0.5f, 1.0f, 0.5f), 0.0001f)
+        assertEquals(0.5f, PdfMarkupHelper.pointToSegmentDistance(0.0f, 0.0f, 0.5f, 0.0f, 1.0f, 0.0f), 0.0001f)
+
+        val horizontalPen = PdfStroke(
+            id = 1L,
+            tool = PdfMarkupTool.PEN,
+            colorArgb = PdfMarkupHelper.PALETTE_ARGB[0],
+            thickness = PdfStrokeThickness.MEDIUM,
+            points = listOf(PdfStrokePoint(0.2f, 0.3f, 1.0f), PdfStrokePoint(0.8f, 0.3f, 1.0f))
+        )
+        val singleDot = PdfStroke(
+            id = 2L,
+            tool = PdfMarkupTool.PEN,
+            colorArgb = PdfMarkupHelper.PALETTE_ARGB[2],
+            thickness = PdfStrokeThickness.THICK,
+            points = listOf(PdfStrokePoint(0.5f, 0.8f, 1.0f))
+        )
+        val highlighter = PdfStroke(
+            id = 3L,
+            tool = PdfMarkupTool.HIGHLIGHTER,
+            colorArgb = PdfMarkupHelper.PALETTE_ARGB[1],
+            thickness = PdfStrokeThickness.MEDIUM,
+            points = listOf(PdfStrokePoint(0.1f, 0.1f), PdfStrokePoint(0.4f, 0.1f))
+        )
+
+        // Hit-testing accurately hits near stroke & misses far points
+        assertTrue(PdfMarkupHelper.hitTestStroke(horizontalPen, 0.5f, 0.305f))
+        assertFalse(PdfMarkupHelper.hitTestStroke(horizontalPen, 0.5f, 0.45f))
+        assertTrue(PdfMarkupHelper.hitTestStroke(singleDot, 0.505f, 0.805f))
+        assertFalse(PdfMarkupHelper.hitTestStroke(singleDot, 0.2f, 0.8f))
+
+        // Eraser removes only hit strokes
+        val all = listOf(horizontalPen, singleDot, highlighter)
+        val afterErasePen = PdfMarkupHelper.eraseAt(all, 0.5f, 0.302f)
+        assertEquals(listOf(2L, 3L), afterErasePen.map { it.id })
+
+        val afterEraseHighlight = PdfMarkupHelper.eraseAt(afterErasePen, 0.25f, 0.11f)
+        assertEquals(listOf(2L), afterEraseHighlight.map { it.id })
+
+        val afterMiss = PdfMarkupHelper.eraseAt(afterEraseHighlight, 0.9f, 0.1f)
+        assertEquals(listOf(2L), afterMiss.map { it.id })
+
+        // Laser fade curve over 2 seconds
+        assertEquals(1.0f, PdfMarkupHelper.laserFadeAlpha(1000L, 1000L), 0.001f)
+        assertEquals(0.5f, PdfMarkupHelper.laserFadeAlpha(1000L, 2000L), 0.001f)
+        assertEquals(0.0f, PdfMarkupHelper.laserFadeAlpha(1000L, 3000L), 0.001f)
+        assertEquals(0.0f, PdfMarkupHelper.laserFadeAlpha(1000L, 4500L), 0.001f)
     }
 }

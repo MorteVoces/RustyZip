@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -9,6 +9,7 @@ use base64::Engine as _;
 use rpr_core::archive::{self, CANCELLED_ERR_MARKER};
 use rpr_core::models::CompressionMode;
 use rpr_core::recovery;
+use rpr_core::shred;
 use tauri::ipc::Channel;
 use tauri::State;
 
@@ -42,6 +43,41 @@ fn make_progress_cb<'a>(
     }
 }
 
+fn is_root_path(path: &Path) -> bool {
+    !path
+        .components()
+        .any(|c| matches!(c, Component::Normal(_)))
+}
+
+fn filter_safe_delete_paths(
+    inputs: &[PathBuf],
+    outcome_output: &Path,
+    requested_output: &Path,
+) -> Vec<PathBuf> {
+    let out_canon = fs::canonicalize(outcome_output).ok();
+    let req_out_canon = fs::canonicalize(requested_output).ok();
+
+    let mut safe = Vec::new();
+    for p in inputs {
+        if fs::symlink_metadata(p).is_err() || is_root_path(p) {
+            continue;
+        }
+        if let Ok(pc) = fs::canonicalize(p) {
+            if is_root_path(&pc) {
+                continue;
+            }
+            let overlaps_output = |out: &Path| out == pc || out.starts_with(&pc);
+            if out_canon.as_deref().is_some_and(overlaps_output)
+                || req_out_canon.as_deref().is_some_and(overlaps_output)
+            {
+                continue;
+            }
+        }
+        safe.push(p.clone());
+    }
+    safe
+}
+
 #[tauri::command]
 pub async fn compress_pro_cmd(
     request: CompressProRequest,
@@ -50,31 +86,76 @@ pub async fn compress_pro_cmd(
 ) -> Result<CompressProResult, String> {
     state.cancel_flag.store(false, Ordering::SeqCst);
     let cancel = Arc::clone(&state.cancel_flag);
-    let out_str_for_recent = request.output_path.clone();
 
     let res = tauri::async_runtime::spawn_blocking(move || {
         let inputs: Vec<PathBuf> = request.input_paths.into_iter().map(PathBuf::from).collect();
         let mode = CompressionMode::from(request.mode);
-        let mut last_emit = Instant::now() - Duration::from_millis(200);
-        let mut cb = make_progress_cb(&on_progress, &cancel, "compress", &mut last_emit);
+        let delete_after = request.delete_source_after_verify;
+        let shred_sources = request.shred_source_files;
+        // Never delete source files without integrity verification
+        let effective_auto_verify = request.auto_verify || delete_after;
+        let requested_output = PathBuf::from(&request.output_path);
 
-        archive::compress_pro(
-            &inputs,
-            Path::new(&request.output_path),
-            &request.format,
-            mode,
-            request.password.as_deref(),
-            request.split_size_bytes,
-            request.recovery_percent,
-            request.auto_verify,
-            Some(&mut cb),
-        )
+        let comp_res = {
+            let mut last_emit = Instant::now() - Duration::from_millis(200);
+            let mut cb = make_progress_cb(&on_progress, &cancel, "compress", &mut last_emit);
+
+            archive::compress_pro(
+                &inputs,
+                &requested_output,
+                &request.format,
+                mode,
+                request.password.as_deref(),
+                request.split_size_bytes,
+                request.recovery_percent,
+                effective_auto_verify,
+                Some(&mut cb),
+            )
+        };
+
+        comp_res.map(|outcome| {
+            let mut deleted_source_count: Option<usize> = None;
+            if delete_after && outcome.verified && !cancel.load(Ordering::Relaxed) {
+                let safe_paths =
+                    filter_safe_delete_paths(&inputs, &outcome.output_path, &requested_output);
+                if !safe_paths.is_empty() {
+                    if shred_sources {
+                        let _ = on_progress.send(ProgressPayload {
+                            current: 0,
+                            total: safe_paths.len() as u64,
+                            message: "Shredding source files...".to_string(),
+                            phase: "shred".to_string(),
+                        });
+                        let (shredded, _failed) = shred::shred_paths(&safe_paths);
+                        deleted_source_count = Some(shredded);
+                    } else {
+                        let mut deleted = 0usize;
+                        for p in &safe_paths {
+                            let removed = if let Ok(meta) = fs::symlink_metadata(p) {
+                                if meta.is_dir() {
+                                    fs::remove_dir_all(p).is_ok()
+                                } else {
+                                    fs::remove_file(p).is_ok()
+                                }
+                            } else {
+                                false
+                            };
+                            if removed {
+                                deleted += 1;
+                            }
+                        }
+                        deleted_source_count = Some(deleted);
+                    }
+                }
+            }
+            (outcome, deleted_source_count)
+        })
     })
     .await
     .map_err(|e| format!("Compression task failed: {}", e))?;
 
     match res {
-        Ok(outcome) => {
+        Ok((outcome, deleted_source_count)) => {
             let out_p = outcome.output_path.to_string_lossy().into_owned();
             state.add_recent_archive(&out_p);
             Ok(CompressProResult {
@@ -90,11 +171,11 @@ pub async fn compress_pro_cmd(
                 recovery_embedded: outcome.recovery_embedded,
                 dedup_saved_bytes: outcome.dedup_saved_bytes,
                 verified: outcome.verified,
+                deleted_source_count,
                 error: None,
             })
         }
         Err(e) => {
-            let _ = out_str_for_recent;
             let msg = e.to_string();
             let cancelled = msg.contains(CANCELLED_ERR_MARKER);
             Ok(CompressProResult {
@@ -108,6 +189,7 @@ pub async fn compress_pro_cmd(
                 recovery_embedded: None,
                 dedup_saved_bytes: None,
                 verified: false,
+                deleted_source_count: None,
                 error: Some(if cancelled {
                     "Operation cancelled by user".to_string()
                 } else {
@@ -540,6 +622,7 @@ pub async fn convert_to_rzx_cmd(
                 recovery_embedded: outcome.recovery_embedded,
                 dedup_saved_bytes: outcome.dedup_saved_bytes,
                 verified: outcome.verified,
+                deleted_source_count: None,
                 error: None,
             })
         }
@@ -557,6 +640,7 @@ pub async fn convert_to_rzx_cmd(
                 recovery_embedded: None,
                 dedup_saved_bytes: None,
                 verified: false,
+                deleted_source_count: None,
                 error: Some(if cancelled {
                     "Operation cancelled by user".to_string()
                 } else {
@@ -652,6 +736,7 @@ pub async fn convert_archive_cmd(
                 recovery_embedded: resp.recovery_embedded,
                 dedup_saved_bytes: resp.dedup_saved_bytes,
                 verified: resp.verified,
+                deleted_source_count: None,
                 error: resp.error,
             })
         }
@@ -668,6 +753,7 @@ pub async fn convert_archive_cmd(
                 recovery_embedded: None,
                 dedup_saved_bytes: None,
                 verified: false,
+                deleted_source_count: None,
                 error: Some(if cancelled {
                     "Operation cancelled by user".to_string()
                 } else {

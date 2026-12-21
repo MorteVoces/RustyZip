@@ -56,6 +56,38 @@ object ExternalLauncher {
         context.startActivity(Intent.createChooser(intent, "Buka ${file.name} dengan..."))
     }
 
+    fun openUriExternally(
+        context: Context,
+        uri: Uri,
+        mimeType: String,
+        displayName: String
+    ): Result<Unit> = runCatching {
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mimeType)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(Intent.createChooser(intent, "Buka $displayName dengan..."))
+    }
+
+    fun shareUri(
+        context: Context,
+        uri: Uri,
+        mimeType: String,
+        displayName: String
+    ): Result<Unit> = runCatching {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = mimeType
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newRawUri(displayName, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(intent, "Bagikan $displayName").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
+    }
+
     fun shareFile(context: Context, file: File): Result<Unit> = shareFiles(context, listOf(file))
 
     fun shareFiles(context: Context, files: List<File>): Result<Unit> = runCatching {

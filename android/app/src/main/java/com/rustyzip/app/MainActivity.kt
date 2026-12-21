@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -115,6 +116,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -317,6 +319,32 @@ class MainActivity : FragmentActivity() {
         }
         if (intent.action == Intent.ACTION_VIEW) {
             val uri: Uri = intent.data ?: return
+            val intentMime = intent.type?.lowercase(Locale.ROOT)
+            if (uri.scheme == "content") {
+                val displayName = runCatching {
+                    contentResolver.query(
+                        uri,
+                        arrayOf(OpenableColumns.DISPLAY_NAME),
+                        null,
+                        null,
+                        null
+                    )?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (idx >= 0) cursor.getString(idx)?.takeIf { it.isNotBlank() } else null
+                        } else null
+                    }
+                }.getOrNull()
+                    ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                    ?: if (intentMime == "application/pdf") "document.pdf" else "document"
+
+                val isPdf = intentMime == "application/pdf" || NativeEngine.isPdfName(displayName)
+                if (isPdf) {
+                    val normalizedName = if (NativeEngine.isPdfName(displayName)) displayName else "$displayName.pdf"
+                    openedDocumentSource = DocumentSource.ContentUri(uri = uri, displayName = normalizedName)
+                    return
+                }
+            }
             lifecycleScope.launch {
                 val resolved = CacheManager.resolveArchiveUriToFile(this@MainActivity, uri)
                 if (resolved != null) {
@@ -421,6 +449,7 @@ class MainActivity : FragmentActivity() {
 
         // Dialog & Sheet states
         var pendingMoveFiles by remember { mutableStateOf<List<File>?>(null) }
+        var pendingSaveCopy by remember { mutableStateOf<Triple<Uri?, File?, String>?>(null) }
         var pendingCopyFiles by remember { mutableStateOf<List<File>?>(null) }
         var pendingDeleteFiles by remember { mutableStateOf<List<File>?>(null) }
         var pendingDeleteInitialShred by remember { mutableStateOf(false) }
@@ -1105,7 +1134,7 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            // Full-screen Heavy-PDF & Universal Office Document Reader overlay (v2.7.0)
+            // Full-screen Heavy-PDF & Universal Office Document Reader overlay (v2.8.0)
             AnimatedVisibility(
                 visible = openedDocumentSource != null,
                 enter = fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 12 },
@@ -1116,7 +1145,21 @@ class MainActivity : FragmentActivity() {
                     DocumentReaderScreen(
                         source = docSource,
                         onClose = { openedDocumentSource = null },
-                        onOpenExternally = ::openExternallyWithToast
+                        onOpenExternally = ::openExternallyWithToast,
+                        onSendToPc = { file ->
+                            openedDocumentSource = null
+                            sendFilesToActivePc(listOf(file))
+                        },
+                        onCompressDocument = { file ->
+                            val destParent = file.parentFile ?: RprPrefs.getLastDestDir(this@MainActivity)
+                            pendingCompressInputs = listOf(file) to destParent
+                        },
+                        onMoveFile = { file ->
+                            pendingMoveFiles = listOf(file)
+                        },
+                        onSaveCopy = { uri, file, name ->
+                            pendingSaveCopy = Triple(uri, file, name)
+                        }
                     )
                 }
             }
@@ -1140,6 +1183,52 @@ class MainActivity : FragmentActivity() {
                             append("${res.moved} item dipindahkan ke ${dest.name}")
                             if (res.renamed > 0) append(" (${res.renamed} auto-rename)")
                             if (res.failed > 0) append(", ${res.failed} gagal")
+                        }
+                        Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                        val openLocal = (openedDocumentSource as? DocumentSource.LocalFile)?.file
+                        if (res.moved > 0 && openLocal != null && files.any { it.absolutePath == openLocal.absolutePath }) {
+                            openedDocumentSource = null
+                        }
+                        refreshAll()
+                    }
+                }
+            )
+        }
+
+        // Save copy of ContentUri or ArchiveEntrySource document to chosen folder
+        pendingSaveCopy?.let { (srcUri, srcFile, displayName) ->
+            FolderPickerDialog(
+                title = stringResource(R.string.doc_reader_save_copy_title),
+                initialDir = RprPrefs.getLastDestDir(this@MainActivity),
+                confirmLabel = stringResource(R.string.doc_reader_save_copy_confirm),
+                onDismiss = { pendingSaveCopy = null },
+                onConfirm = { dest ->
+                    pendingSaveCopy = null
+                    RprPrefs.setLastDestDir(this@MainActivity, dest)
+                    scope.launch {
+                        val saved = withContext(Dispatchers.IO) {
+                            runCatching {
+                                dest.mkdirs()
+                                val target = StorageModule.uniqueTarget(dest, displayName)
+                                when {
+                                    srcUri != null -> {
+                                        contentResolver.openInputStream(srcUri)?.use { input ->
+                                            FileOutputStream(target).use { output -> input.copyTo(output) }
+                                        } ?: error("Cannot open stream")
+                                    }
+                                    srcFile != null && srcFile.exists() -> {
+                                        srcFile.copyTo(target, overwrite = true)
+                                    }
+                                    else -> error("Source unavailable")
+                                }
+                                StorageModule.scanMediaFiles(this@MainActivity, listOf(target.absolutePath))
+                                target
+                            }.getOrNull()
+                        }
+                        val msg = if (saved != null) {
+                            getString(R.string.doc_reader_save_copy_success, saved.name, dest.name)
+                        } else {
+                            getString(R.string.doc_reader_save_copy_failed)
                         }
                         Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
                         refreshAll()

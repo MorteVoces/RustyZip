@@ -63,6 +63,8 @@ export interface CompressProRequest {
   splitSizeBytes: number;
   recoveryPercent: number;
   autoVerify: boolean;
+  deleteSourceAfterVerify?: boolean;
+  shredSourceFiles?: boolean;
 }
 
 export interface CompressProResult {
@@ -76,6 +78,7 @@ export interface CompressProResult {
   recoveryEmbedded?: boolean;
   dedupSavedBytes?: number;
   verified: boolean;
+  deletedSourceCount?: number | null;
   error?: string;
 }
 

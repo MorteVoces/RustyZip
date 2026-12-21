@@ -1,5 +1,15 @@
 import React, { useMemo, useState } from "react";
-import { Archive, FolderOpen, Lock, ShieldCheck, X } from "lucide-react";
+import {
+  Archive,
+  ChevronDown,
+  ChevronRight,
+  Flame,
+  FolderOpen,
+  Lock,
+  ShieldCheck,
+  Trash2,
+  X,
+} from "lucide-react";
 import { getBaseName, getParentDir, pickSaveArchivePath } from "../api/tauri";
 import type { CompressProRequest } from "../types/rustyzip";
 
@@ -71,6 +81,9 @@ export const CompressModal: React.FC<CompressModalProps> = ({
   const [splitBytes, setSplitBytes] = useState(0);
   const [recoveryPercent, setRecoveryPercent] = useState(-1);
   const [autoVerify, setAutoVerify] = useState(true);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [deleteSourceAfterVerify, setDeleteSourceAfterVerify] = useState(false);
+  const [shredSourceFiles, setShredSourceFiles] = useState(false);
 
   const handleFormatChange = (nextFmt: string) => {
     setFormat(nextFmt);
@@ -98,7 +111,9 @@ export const CompressModal: React.FC<CompressModalProps> = ({
       password: password.trim() ? password : null,
       splitSizeBytes: splitBytes,
       recoveryPercent,
-      autoVerify,
+      autoVerify: autoVerify || deleteSourceAfterVerify,
+      deleteSourceAfterVerify,
+      shredSourceFiles: deleteSourceAfterVerify && shredSourceFiles,
     });
   };
 
@@ -106,9 +121,9 @@ export const CompressModal: React.FC<CompressModalProps> = ({
     <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-[2px] flex items-center justify-center p-4">
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-lg bg-[#1B1D22] border border-[#2A2D36] rounded-2xl shadow-2xl overflow-hidden"
+        className="w-full max-w-lg bg-[#1B1D22] border border-[#2A2D36] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
       >
-        <div className="px-5 py-4 border-b border-[#2A2D36] flex items-center justify-between">
+        <div className="px-5 py-4 border-b border-[#2A2D36] flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-[var(--accent-soft)] flex items-center justify-center">
               <Archive className="w-4 h-4 text-[var(--accent)]" />
@@ -131,7 +146,7 @@ export const CompressModal: React.FC<CompressModalProps> = ({
           </button>
         </div>
 
-        <div className="p-5 space-y-4">
+        <div className="p-5 space-y-4 overflow-y-auto">
           {/* Format Selector */}
           <div>
             <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#8B93A4] mb-2">
@@ -260,9 +275,10 @@ export const CompressModal: React.FC<CompressModalProps> = ({
             <label className="flex items-center gap-2.5 pt-5 cursor-pointer select-none">
               <input
                 type="checkbox"
-                checked={autoVerify}
+                checked={autoVerify || deleteSourceAfterVerify}
+                disabled={deleteSourceAfterVerify}
                 onChange={(e) => setAutoVerify(e.target.checked)}
-                className="accent-[var(--accent)] w-4 h-4 rounded"
+                className="accent-[var(--accent)] w-4 h-4 rounded disabled:opacity-70"
               />
               <span className="text-[12px] text-[#D1D5DB] flex items-center gap-1.5">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
@@ -270,9 +286,77 @@ export const CompressModal: React.FC<CompressModalProps> = ({
               </span>
             </label>
           </div>
+
+          {/* Collapsible Advanced Section */}
+          <div className="pt-1 border-t border-[#2A2D36]/70">
+            <button
+              type="button"
+              onClick={() => setShowAdvanced((v) => !v)}
+              className="flex items-center justify-between w-full py-1.5 text-[11.5px] font-semibold uppercase tracking-wider text-[#8B93A4] hover:text-[#E5E7EB] transition-colors cursor-pointer select-none"
+            >
+              <span className="flex items-center gap-1.5">
+                {showAdvanced ? (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5" />
+                )}
+                Advanced
+              </span>
+              {deleteSourceAfterVerify && !showAdvanced && (
+                <span className="text-[10.5px] font-medium normal-case tracking-normal text-amber-400/90">
+                  {shredSourceFiles ? "Delete + Shred enabled" : "Delete source enabled"}
+                </span>
+              )}
+            </button>
+
+            {showAdvanced && (
+              <div className="mt-2 p-3 rounded-xl bg-[#151619] border border-[#2A2D36] space-y-2.5">
+                <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={deleteSourceAfterVerify}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setDeleteSourceAfterVerify(checked);
+                      if (checked) {
+                        setAutoVerify(true);
+                      } else {
+                        setShredSourceFiles(false);
+                      }
+                    }}
+                    className="accent-amber-500 w-4 h-4 rounded mt-0.5 shrink-0"
+                  />
+                  <div>
+                    <span className="text-[12.5px] font-medium text-[#E5E7EB] flex items-center gap-1.5">
+                      <Trash2 className="w-3.5 h-3.5 text-amber-400" />
+                      Delete source files after verified
+                    </span>
+                    <span className="block text-[11px] text-amber-400/80 mt-0.5">
+                      Only removes originals after archive passes integrity verification.
+                    </span>
+                  </div>
+                </label>
+
+                {deleteSourceAfterVerify && (
+                  <label className="flex items-start gap-2.5 pl-6 pt-1 cursor-pointer select-none border-t border-[#2A2D36]/60">
+                    <input
+                      type="checkbox"
+                      checked={shredSourceFiles}
+                      onChange={(e) => setShredSourceFiles(e.target.checked)}
+                      className="accent-red-500 w-4 h-4 rounded mt-0.5 shrink-0"
+                    />
+                    <span className="text-[12px] text-[#D1D5DB] flex items-center gap-1.5">
+                      <Flame className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                      Secure Shred (overwrite with random bytes before deleting)
+                    </span>
+                  </label>
+                )}
+              </div>
+            )}
+          </div>
         </div>
 
-        <div className="px-5 py-3.5 bg-[#151619]/60 border-t border-[#2A2D36] flex items-center justify-end gap-2">
+        <div className="px-5 py-3.5 bg-[#151619]/60 border-t border-[#2A2D36] flex items-center justify-end gap-2 shrink-0">
           <button
             type="button"
             onClick={onClose}

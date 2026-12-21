@@ -555,4 +555,46 @@
     <string name="doc_reader_sheet_truncated">Menampilkan %1$d dari %2$d baris</string>
     <string name="doc_reader_empty_sheet">Sheet ini kosong</string>
     <string name="doc_reader_open_failed">Tidak dapat membuka dokumen</string>
+
+    <!-- v2.8.0 Ultra-Fast PDF Reader, Stylus Markup, Laser Pointer & Overflow Menu -->
+    <string name="doc_reader_menu_send_to_pc">Kirim ke PC</string>
+    <string name="doc_reader_menu_compress">Kompres (.rzx / .zip)</string>
+    <string name="doc_reader_menu_move_to_folder">Pindahkan ke Folder…</string>
+    <string name="doc_reader_menu_save_copy">Simpan Salinan ke Folder…</string>
+    <string name="doc_reader_menu_share">Bagikan</string>
+    <string name="doc_reader_menu_info">Info Dokumen</string>
+    <string name="doc_reader_night_mode">Mode Malam</string>
+    <string name="doc_reader_markup">Coretan</string>
+    <string name="doc_reader_markup_pen">Pena</string>
+    <string name="doc_reader_markup_highlighter">Stabilo</string>
+    <string name="doc_reader_markup_laser">Pointer Laser</string>
+    <string name="doc_reader_markup_eraser">Penghapus</string>
+    <string name="doc_reader_markup_undo">Urungkan</string>
+    <string name="doc_reader_markup_redo">Ulangi</string>
+    <string name="doc_reader_markup_clear_page">Bersihkan Halaman</string>
+    <string name="doc_reader_markup_export">Ekspor PDF</string>
+    <string name="doc_reader_markup_stylus_only">Khusus Stylus</string>
+    <string name="doc_reader_markup_stylus_enabled">Mode khusus stylus aktif — jari untuk geser &amp; zoom</string>
+    <string name="doc_reader_markup_exporting">Mengekspor PDF beranotasi…</string>
+    <string name="doc_reader_markup_export_empty">Tambahkan coretan sebelum mengekspor</string>
+    <string name="doc_reader_markup_export_saved">Tersimpan %1$s</string>
+    <string name="doc_reader_markup_export_annotated_only">Tersimpan %1$s (%2$d halaman bercoretan)</string>
+    <string name="doc_reader_markup_export_failed">Gagal mengekspor PDF: %1$s</string>
+    <string name="doc_reader_thickness_thin">Tipis</string>
+    <string name="doc_reader_thickness_medium">Sedang</string>
+    <string name="doc_reader_thickness_thick">Tebal</string>
+    <string name="doc_reader_info_title">Info Dokumen</string>
+    <string name="doc_reader_info_name">Nama</string>
+    <string name="doc_reader_info_size">Ukuran</string>
+    <string name="doc_reader_info_pages">Halaman</string>
+    <string name="doc_reader_info_sheets">Sheet</string>
+    <string name="doc_reader_info_slides">Slide</string>
+    <string name="doc_reader_info_source">Lokasi</string>
+    <string name="doc_reader_info_source_content">URI Eksternal (%1$s)</string>
+    <string name="doc_reader_info_source_archive">Di dalam %1$s</string>
+    <string name="doc_reader_save_copy_title">Simpan Salinan ke Folder</string>
+    <string name="doc_reader_save_copy_confirm">Simpan di Sini</string>
+    <string name="doc_reader_save_copy_success">Tersimpan %1$s ke %2$s</string>
+    <string name="doc_reader_save_copy_failed">Gagal menyimpan salinan</string>
+    <string name="doc_reader_preparing_file">Menyiapkan dokumen…</string>
 </resources>

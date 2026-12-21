@@ -1,6 +1,6 @@
 [package]
 name = "rustyzip-desktop"
-version = "2.7.0"
+version = "2.8.0"
 description = "RustyZip Desktop — Modern archive manager & Phone Link"
 authors = ["RustyZip"]
 edition = "2021"

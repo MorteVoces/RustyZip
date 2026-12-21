@@ -91,7 +91,7 @@ export function App() {
   const [drives, setDrives] = useState<DriveInfo[]>([]);
   const [defaultPaths, setDefaultPaths] = useState<DefaultPathsInfo | null>(null);
   const [settings, setSettings] = useState<DesktopSettings>(DEFAULT_SETTINGS);
-  const [appVersion, setAppVersion] = useState<string>("2.7.0");
+  const [appVersion, setAppVersion] = useState<string>("2.8.0");
   const [remoteHubActive, setRemoteHubActive] = useState<boolean>(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState<boolean>(false);
   const [contextMenuEnabled, setContextMenuEnabled] = useState(false);
@@ -540,7 +540,7 @@ export function App() {
         api.getDesktopSettings(),
         api.getContextMenuStatus(),
         api.getLinkStatus(),
-        api.getAppVersion().catch(() => "2.7.0"),
+        api.getAppVersion().catch(() => "2.8.0"),
       ]);
       setDrives(drv);
       setDefaultPaths(paths);
@@ -969,18 +969,29 @@ export function App() {
       );
       if (res.ok) {
         const outPath = res.outputPath ?? req.outputPath;
+        const deletedCount = res.deletedSourceCount ?? 0;
+        const deletedSuffix =
+          deletedCount > 0
+            ? ` • ${deletedCount} source item(s) ${req.shredSourceFiles ? "shredded" : "deleted"}`
+            : "";
         notify(
           `Created ${getBaseName(outPath)} (${
             res.fileCount ?? 0
           } files · ${formatBytes(res.outputSize ?? 0)}${
             res.verified ? " · Verified" : ""
-          })`,
+          })${deletedSuffix}`,
           false,
           [
             { label: "Open in App", onClick: () => openPathInApp(outPath) },
             { label: "Open Folder", onClick: () => void api.openInExplorer(outPath) },
           ]
         );
+        if (deletedCount > 0) {
+          const deletedSet = new Set(req.inputPaths.map((p) => p.toLowerCase()));
+          setSelectedFileItems((prev) =>
+            prev.filter((it) => !deletedSet.has(it.path.toLowerCase()))
+          );
+        }
         filesViewRef.current?.refresh();
         await refreshSettings();
       } else {
