@@ -4,7 +4,7 @@
 
 # RustyZip
 
-**Blazing-fast, 100% lossless archive manager, self-healing `.rzx` compressor, and encrypted PC ↔ Phone Link — for Android & Windows.**
+**Blazing-fast, 100% lossless archive manager, self-healing `.rzx` compressor, universal offline document reader, and zero-setup P2P PC ↔ Phone Link — for Android & Windows.**
 
 [![Release](https://img.shields.io/github/v/release/MorteVoces/RustyZip?color=C44D1B&label=Release)](https://github.com/MorteVoces/RustyZip/releases/latest)
 [![Build Release](https://github.com/MorteVoces/RustyZip/actions/workflows/build-apk.yml/badge.svg)](https://github.com/MorteVoces/RustyZip/actions/workflows/build-apk.yml)
@@ -14,7 +14,7 @@
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011%20(Tauri%20v2)-0078D4.svg?logo=windows)](desktop/)
 [![Support](https://img.shields.io/badge/Support-SociaBuzz%20TRIBE-FF5E5B.svg?logo=heart)](https://sociabuzz.com/mortevoces/tribe)
 
-[Download](#-download) · [Why RustyZip?](#why-rustyzip) · [.rzx Format](#-the-rzx-format) · [Features](#-features) · [PC ↔ Phone Link](#-pc--phone-link--mirroring) · [Benchmarks](#-verified-benchmarks) · [Architecture](#-architecture) · [Build](#-building-from-source) · [Support](#-support-rustyzip)
+[Download](#-download) · [Why RustyZip?](#why-rustyzip) · [.rzx Format](#-the-rzx-format) · [PC ↔ Phone Link & P2P](#-pc--phone-link-p2p--remote-control) · [Document Reader](#-universal-document--pdf-reader) · [Features](#-features) · [Benchmarks](#-verified-benchmarks) · [Architecture](#-architecture) · [Build](#-building-from-source) · [Support](#-support-rustyzip)
 
 </div>
 
@@ -26,8 +26,8 @@ Pre-built, signed releases for **Android** and **Windows** are published togethe
 
 | Platform | Package | Notes |
 | --- | --- | --- |
-| **Android 8.0+ (API 26)** | [`RustyZip-v*.apk`](https://github.com/MorteVoces/RustyZip/releases/latest) | Signed Release APK (R8 minified), `arm64-v8a` & `x86_64`, resumable in-app updater |
-| **Windows 10 / 11 (x64)** | [`RustyZip-v*-windows-setup.exe`](https://github.com/MorteVoces/RustyZip/releases/latest) | Native NSIS Installer, silent resumable in-app updater |
+| **Android 8.0+ (API 26)** | [`RustyZip-v*.apk`](https://github.com/MorteVoces/RustyZip/releases/latest) | Signed Release APK (R8 minified), `arm64-v8a` & `x86_64`, unified in-app updater (App + Artemis & RustDesk) |
+| **Windows 10 / 11 (x64)** | [`RustyZip-v*-windows-setup.exe`](https://github.com/MorteVoces/RustyZip/releases/latest) | Native NSIS Installer, silent resumable updater + unified Add-on Manager |
 
 👉 [**View Latest Release & Downloads**](https://github.com/MorteVoces/RustyZip/releases/latest) · [**Full Changelog**](CHANGELOG.md)
 
@@ -35,9 +35,9 @@ Pre-built, signed releases for **Android** and **Windows** are published togethe
 
 ## Why RustyZip?
 
-Most archive apps feel stuck in 2013—cluttered with ads, slow single-threaded loops, zero protection against corrupted downloads, and disconnected between phone and PC.
+Most archive apps feel stuck in 2013—cluttered with ads, slow single-threaded loops, zero protection against corrupted downloads, and completely disconnected between phone and PC.
 
-**RustyZip** shares one **native Rust core engine** (`rpr_core`) across **Android (Jetpack Compose / Material 3)** and **Windows Desktop (Tauri v2)**—giving you clean 1-tap defaults, pro-grade compression hidden neatly under **Advanced (`Lanjutan ▾`)**, and direct encrypted transfers between your devices with zero cloud dependency.
+**RustyZip** shares one **native Rust core engine** (`rpr_core`) across **Android (Jetpack Compose / Material 3)** and **Windows Desktop (Tauri v2)**—combining pro-grade lossless archiving, an offline Office/PDF reader, and **zero-setup encrypted P2P PC ↔ Phone connectivity** that works over USB, Wi-Fi LAN, Tailscale, and **4G/5G Mobile Data** with zero paid cloud.
 
 | Capability | RustyZip | Traditional Archivers |
 | --- | :---: | :---: |
@@ -45,7 +45,9 @@ Most archive apps feel stuck in 2013—cluttered with ads, slow single-threaded 
 | **100% Lossless Engine** (`RZX`, `ZIP`, `7Z`, `TAR.ZST`, `TAR.GZ`, `RAR`, `ISO`, `XAPK`) | ✅ | Partial |
 | **Exclusive `.rzx` Deduplication** (FastCDC + BLAKE3, up to 2.79× smaller) | ✅ | ❌ |
 | **Self-Healing Recovery** (Striped Reed-Solomon `RZXR` / `.rprrec` + BLAKE3) | ✅ Auto-Heal | Proprietary / None |
-| **Encrypted PC ↔ Phone Link + `scrcpy` Mirroring** (`XChaCha20-Poly1305`) | ✅ Built-in | ❌ |
+| **True In-App P2P (`iroh 1.7` QUIC)** — Works Over 4G/5G Mobile Data, Zero VPN | ✅ Built-in | ❌ |
+| **Remote PC File Explorer, Trackpad/KB Control, Phone Mode & `scrcpy` Mirror** | ✅ Built-in | ❌ |
+| **Offline Office & HD PDF Reader + Stylus Markup** (`.pdf`, `.docx`, `.xlsx`, `.pptx`, `.md`) | ✅ Built-in | ❌ |
 | **In-App Android Gallery** (Zero 100/200 system picker limit, drag-to-select) | ✅ | ❌ |
 | **App Backup & Direct-Stream APK/APKS/XAPK Installer** | ✅ | ❌ |
 | **Privacy Suite** (Biometric Vault, EXIF/GPS Stripper, `oxipng`, Secure Shredder) | ✅ | ❌ |
@@ -61,7 +63,45 @@ Most archive apps feel stuck in 2013—cluttered with ads, slow single-threaded 
 - **4 MB Solid Blocks + `< 50 ms` Random Access:** Compact Footer Index enables instant listing, in-app preview, and single-entry extraction without decompressing the entire archive.
 - **Zero-Metadata-Leak Authenticated Encryption:** `Argon2id` (`32 MiB`, `t=3`, `p=2`, 16-byte CSPRNG salt) + in-place **`XChaCha20-Poly1305`** (`192-bit XNonce` + per-block AAD) encrypts both solid blocks and the entire file index — filenames, paths, and sizes remain invisible without the password.
 - **Embedded Striped Reed-Solomon Self-Healing (`RZXR`):** Built-in corruption recovery inside the `.rzx` file itself (no external `.rprrec` sidecar needed).
-- **Split Volumes & Verified Resume:** Supports byte-level split volumes (`.rzx.001`, `.rzx.002`, …) including full **Reed-Solomon repair across split parts**, plus BLAKE3-verified resume when an extraction is interrupted.
+- **Split Volumes & Verified Resume:** Byte-level split volumes (`.rzx.001`, `.rzx.002`, …) including full **Reed-Solomon repair across split parts**, plus BLAKE3-verified resume when an extraction is interrupted.
+
+---
+
+## 🔗 PC ↔ Phone Link, P2P & Remote Control
+
+Connect your Android phone and Windows PC directly with **zero paid cloud, zero port forwarding, and zero VPN setup**:
+
+### True In-App P2P (`iroh 1.7` Pure-Rust QUIC) & Smart Auto-Route
+- **Works Everywhere (4G/5G Mobile Data, External Wi-Fi, LAN & USB):** Pure-Rust `iroh 1.7` QUIC with persistent connection pooling, 0-RTT stream multiplexing (`< 50 ms` on 4G/5G), and 60s auto-idle shutdown (`0 KB` background quota & `0%` battery when idle).
+- **Double-Lock Security:** Permanent deterministic Ed25519 `p2pNodeId` (rotates on PIN/Key reset), exclusive ALPN `rustyzip/link/1`, QUIC TLS 1.3, and end-to-end **`XChaCha20-Poly1305`** encryption.
+- **Smart Parallel Multi-Route Auto-Switch:** Automatically picks the fastest verified route — **USB Direct (`47823`) > Wi-Fi LAN (`UDP 47822`) > Tailscale *(if active)* > Built-in P2P (`iroh`)** — with live Camera QR pairing, Auto-ON Android receiver, and precision offline diagnostics.
+- **Resumable & Background-Safe Transfers (`*.rprpart`):** Byte-level resume with auto-retry & backoff, backed by Android `ForegroundService` (`PARTIAL_WAKE_LOCK` + `WifiLock`) so turning off the screen (including Xiaomi/HyperOS) won't drop transfers.
+
+### Remote PC File Explorer, Built-in Control PC & Phone Desktop Mode
+- **Browse PC Files from Android (`Computer → Browse PC Files`):** Lazily browse `C:\`, `D:\`, `F:\` and shortcuts (`< 30 ms`), multi-select **Resumable Download**, **Upload Here**, **Peek Inside** PC archives to pull 1 file, **Remote Compress** using PC CPU/SSD, and **Open on PC (`Buka di PC`)** via native Win32 `ShellExecuteW`.
+- **Built-in Android → Windows `Control PC`:** Full-screen encrypted Trackpad & Keyboard (`RemoteInput` over `XChaCha20-Poly1305` → native Win32 `SendInput`) with 1/2-finger gestures, haptics, inline Unicode typing, media controls, Windows shortcut strip (`Win`, `Alt+Tab`, `Copy`/`Paste`, arrows), and 1-tap **Live Screen** launcher (**Artemis** default / Moonlight / RustDesk).
+- **Seamless Phone Desktop Mode (`Phone Mode` ↔ `Desktop Mode`):** 100% native Rust Win32 display switcher (`< 15 ms`, auto highest refresh rate, `CDS_TEST` black-screen guard, 3-layer crash-proof auto-restore) plus **Safe Remote PC Power Controls** (graceful Shutdown / Restart PC — Smart Plug friendly).
+- **Windows Remote Hub & Unified Add-on Manager:** 1-click **Remote Hub Master Switch** (`ON` / `Partial` / `OFF`) in Phone Link & System Tray, in-app 4-digit PIN pairing & **1-Click GPU Optimize** (NVENC/AMF/QuickSync), plus on-demand resumable install/update/uninstall for **Apollo** (default GPU host, Virtual Display 20:9 + Clipboard Sync) / **Sunshine**, **`scrcpy`**, **Deskflow** (KVM), **RustDesk**, and **Tailscale**.
+
+### Phone Mirror & Remote Control on Windows (`scrcpy`)
+1-click official `Genymobile/scrcpy` auto-download with **4 Smart Mirror Modes**, resolution/FPS/audio options, **turn phone screen off & stay awake (`-Sw`)**, and Android 11+ wireless pairing:
+
+| Mode | What it does |
+| --- | --- |
+| **Mirror (USB)** | 60–120 FPS low-latency mirroring with automatic `adb reverse` USB Direct tunnel |
+| **Auto Wi-Fi (`--tcpip`)** | Switches a USB-connected phone to wireless mirroring so you can unplug the cable |
+| **Virtual Display (`--new-display`)** | Opens an independent virtual Android display (e.g. `1920×1080`) while keeping the physical screen free |
+| **KB / Mouse Only (`-MK` / UHID)** | Control and type on your phone with your PC keyboard & mouse without streaming video |
+
+---
+
+## 📄 Universal Document & PDF Reader
+
+Read documents instantly and offline—from local storage, **directly inside archives without manual extraction**, from **Remote PC Files**, or via **"Open with RustyZip"** (WhatsApp, Telegram, Chrome):
+
+- **Pure-Rust Office & Markdown Parser (`doc_reader.rs` + `calamine`):** Instant `< 50 ms` offline rendering for **`.docx`** (headings, bullets, bordered tables), **`.xlsx` / `.xls` / `.xlsm` / `.xlsb` / `.ods` / `.csv` / `.tsv`** (multi-sheet tabs + spreadsheet grids), **`.pptx`** (slide cards), and **`.md`** (rendered Markdown + text search & copy).
+- **Ultra-Fast HD PDF Reader & Stylus Markup (Android):** Zero-copy `ContentUri` open (`< 50 ms` even for 100–200 MB+ PDFs), continuous **`1×–8×` pinch-to-zoom** with viewport tile vector re-rendering (razor-sharp text & CAD lines, `< 4 MB` RAM), **Smart Night Mode**, auto-resume last page, Jump-to-Page, plus **Pen (pressure-sensitive), Highlighter, Laser Pointer, Eraser, Stylus Palm Rejection**, and **Export Annotated Copy** (`*_annotated.pdf`).
+- **Native WebView2 PDF Viewer (Windows Desktop):** Embedded Edge PDF rendering for local and archived `.pdf` files with zoom, `Ctrl+F` search, and print.
 
 ---
 
@@ -69,47 +109,22 @@ Most archive apps feel stuck in 2013—cluttered with ads, slow single-threaded 
 
 ### Core Engine (`rust-core/`)
 - **Wide Format Support:** Read, extract, and verify `.rzx`, `.rar` (incl. RAR5 & `.part1.rar`), `.zip`, `.7z`, `.tar`, `.tar.gz`/`.tgz`, `.tar.bz2`, `.tar.xz`, `.tar.zst`/`.zst`, `.gz`, `.bz2`, `.xz`, `.apk`/`.xapk`/`.apks`, `.iso` (ISO-9660 + Joliet + Rock Ridge), and split volumes (`.001`, `.rzx.001`).
-- **100% Lossless Smart Compression:** Compress to `RZX`, `ZIP` (**Smart Lossless** auto-stores already-compressed media like `.jpg`/`.mp4`/`.pdf` at full flash speed while compressing documents maximally), `7Z` (LZMA2 Ultra), `TAR.ZST` (Zstandard), and `TAR.GZ`, with optional **AES-256** / **XChaCha20-Poly1305** encryption.
-- **Anti-Corrupt & Self-Healing:** Atomic writes (`.rprtmp` + `sync_all`), constant-memory striped Reed-Solomon recovery (`RZXR` / `.rprrec`, `< 16 MB` RAM), **ZIP Central Directory Salvage**, and **RAR Keep-Broken**.
-- **Built for Large Files (10–100 GB Ready):** Single-pass `SplittingWriter`, automatic **ZIP64**, memory-mapped I/O (`memmap2`, `< 10 ms` random-access on large `.zip`/`.iso`), adaptive buffers with `posix_fadvise`, and thermal-safe parallel ZIP extraction (`rayon`).
-- **Global Parallel Archive Search:** Search filenames across all `.zip`, `.rar`, `.7z`, `.tar`, `.tar.zst`, `.rzx`, and `.iso` archives simultaneously (`rayon` + `memchr`).
-- **Privacy & Media Optimization:** Pure-Rust **lossless EXIF/GPS/XMP/IPTC metadata stripper** (JPEG & PNG), multi-core **`oxipng`** lossless PNG optimizer (15–40% smaller), and **Secure File Shredder** (`getrandom` overwrite + `sync_all` + filename obfuscation).
+- **100% Lossless Smart Compression:** Compress to `RZX`, `ZIP` (**Smart Lossless** auto-stores already-compressed media like `.jpg`/`.mp4`/`.pdf` at full flash speed), `7Z` (LZMA2 Ultra), `TAR.ZST` (Zstandard), and `TAR.GZ`, with optional **AES-256** / **XChaCha20-Poly1305** encryption.
+- **Anti-Corrupt & Large Files (10–100 GB Ready):** Atomic writes (`.rprtmp` + `sync_all`), constant-memory striped Reed-Solomon (`RZXR` / `.rprrec`, `< 16 MB` RAM), **ZIP Central Directory Salvage**, **RAR Keep-Broken**, single-pass `SplittingWriter`, automatic **ZIP64**, memory-mapped I/O (`memmap2`), and parallel multi-core ZIP extraction (`rayon`).
+- **Global Parallel Search & Privacy Tools:** Search filenames across all archives simultaneously (`rayon` + `memchr`), pure-Rust **lossless EXIF/GPS/XMP/IPTC stripper** (JPEG & PNG), multi-core **`oxipng`** lossless PNG optimizer (15–40% smaller), and **Secure File Shredder** (`getrandom` overwrite + `sync_all` + filename obfuscation).
 
 ### Android App (`android/` — Jetpack Compose & Material 3)
 - **Instant 5-Tab Navigation (`< 16 ms` / 60–120 fps):** **Home (`Beranda`)**, **Archives (`Folders | List`)**, **Gallery**, **Computer (`Komputer`)**, and **File Manager** — backed by indexed `MediaStore` queries (`< 50 ms` scan) with zero main-thread disk I/O.
-- **In-App Media Gallery:** Browse and select hundreds or thousands of photos & videos with **zero 100/200 system picker limit**, 4-column thumbnail grid (`LruCache`), `All / Photos / Videos` filters, album chips, **drag-to-select**, **long-press range selection**, and direct **Compress** / **Send PC** actions.
-- **Quick-Zip & Multi-Zip Batch Builder:** Zip directly from the Android Share Sheet, or create multiple separate archives across different folders in one queued session.
-- **In-App Preview & In-Place ZIP Editing:** Swipeable image gallery (`HorizontalPager`), instant monospace text/code viewer, in-place `.zip` editing (add, rename, delete), Batch Extract Queue, and BLAKE3 Duplicate Archive Cleaner.
-- **App Backup & Direct-Stream APK Installer:** Back up installed apps (including **Split APKs**) to `.zip`/`.apks` in `< 1 s` (`STORE` mode), and install `.apk`, `.apks`, `.xapk`, or APK-containing `.zip` directly via zero-disk-extract streaming into `PackageInstaller.Session`.
-- **Security, Updates & Personalization:** **Biometric Password Vault** (Android Keystore `AES-256-GCM`), resumable in-app updater with changelog viewer, **5 curated themes** (*Rusty Copper*, *Material You*, *Midnight Ocean*, *Emerald Forest*, *Royal Violet*), and automatic **English / Indonesian** localization.
+- **In-App Media Gallery:** Select hundreds or thousands of photos & videos with **zero 100/200 system picker limit**, 4-column thumbnail grid (`LruCache`), `All / Photos / Videos` filters, album chips, **drag-to-select**, **long-press range selection**, and direct **Compress** / **Send PC** actions.
+- **Quick-Zip, Multi-Zip Batch & In-Place ZIP Editing:** Zip from Android Share Sheet, queue multiple packs across folders, edit `.zip` files in-place, run Batch Extract Queues, and clean duplicates via BLAKE3.
+- **App Backup & Direct-Stream APK Installer:** Back up installed apps (including **Split APKs**) to `.zip`/`.apks` in `< 1 s`, and install `.apk`/`.apks`/`.xapk`/`.zip` directly via zero-disk-extract streaming into `PackageInstaller.Session`.
+- **Security, Unified Updater & Personalization:** **Biometric Password Vault** (Android Keystore `AES-256-GCM`), **Unified Check for Updates** (RustyZip + Artemis & RustDesk), **Surface Modes (`System` / `Light` / `Dark` / `AMOLED Black`)**, **8 Curated Accent Palettes**, collapsible Settings accordions, and automatic **English / Indonesian** localization.
 
 ### Windows Desktop (`desktop/` — Tauri v2 + React 19)
-- **Native Modern Dark UI:** Lightweight 3-panel layout with **Rusty Copper** accent, 6-tab sidebar, visual Drive (`C:/D:/F:`) capacity bars, contextual right action inspector, zero white-flash startup, **single-instance window** with multi-file batch debounce, and Windows **taskbar progress** mirroring.
-- **Drag & Drop Everywhere:** Drop files to compress/extract, or drop directly onto Phone Link cards / the persistent **Mini Phone Pill** in the sidebar to send straight to your phone.
-- **1-Click Windows Explorer Integration (HKCU, zero UAC):** *"Compress with RustyZip"*, *"Extract with RustyZip"*, and *"Send to Phone (RustyZip)"*.
+- **Native Modern UI:** Frameless custom title bar, **Surface Modes (`Dark` / `Light` / `Translucent` Windows 11 Mica/Acrylic)**, **8 Curated Accent Palettes**, **`Ctrl+K` Command Palette**, 3-panel layout with visual Drive capacity bars, single-instance window with multi-file batch debounce, and Windows **taskbar progress** mirroring.
+- **Drag & Drop + Windows Explorer Integration (HKCU, zero UAC):** *"Compress with RustyZip"*, *"Extract Here (RustyZip)"*, *"Extract with RustyZip"*, and *"Send to Phone (RustyZip)"*, plus **Delete source files after verified (+ Secure Shred)** in Compress.
 - **Built-In Toolkit:** Auto-Heal & Repair, Global Archive Search, BLAKE3 Duplicate Finder, Secure Shredder, and Convert to `.rzx`.
-- **Resilient Background Jobs & Silent Updates:** Automatic Windows sleep prevention during active transfers/jobs, persistent multi-archive batch extract queue across restarts, cache cleanup controls, and seamless **silent resumable in-app updates**.
-
----
-
-## 🔗 PC ↔ Phone Link & Mirroring
-
-Transfer files and mirror your Android phone directly with **zero paid cloud**:
-
-- **End-to-End Encrypted Protocol (`rust-core/src/link.rs`):** All transfers use **`XChaCha20-Poly1305`** over TCP (`512 KB` chunks, `SO_KEEPALIVE`, BLAKE3 pre-hashing).
-- **Zero-Friction Pairing & Routing:** Live **camera QR scanner** on Android (with 6-digit PIN fallback), automatic Wi-Fi LAN discovery (`UDP 47822`), **USB Direct** (`127.0.0.1:47821`), Smart Auto-Route, and an **Auto-ON** Android receiver server.
-- **Resumable & Background-Safe Transfers (`*.rprpart`):** Byte-level resume with up to 6 automatic retries & exponential backoff, wrapped in Android's `ForegroundService` (`PARTIAL_WAKE_LOCK` + `WifiLock`) so turning off the screen or switching apps (including on Xiaomi/HyperOS) won't kill transfers.
-- **Remote Peek & 1-Tap Send:** Browse archives stored on your PC from your phone and pull **one single file** without downloading the whole archive, or share any photo/file from Android via **"Send to PC"**.
-- **Phone Mirror & Remote Control (`scrcpy`):** Integrated on Windows Desktop with 1-click official `Genymobile/scrcpy` (Apache 2.0) auto-download (keeping the main installer tiny) and **4 Smart Mirror Modes**:
-
-| Mode | What it does |
-| --- | --- |
-| **Mirror (USB)** | 60–120 FPS low-latency mirroring with automatic `adb reverse tcp:47821` USB Direct tunnel |
-| **Auto Wi-Fi (`--tcpip`)** | Switches a USB-connected phone to wireless mirroring so you can unplug the cable |
-| **Virtual Display (`--new-display`)** | Opens an independent virtual Android display (e.g. `1920x1080`) while keeping the physical screen free |
-| **KB / Mouse Only (`-MK` / UHID)** | Control and type on your phone with your PC keyboard & mouse without streaming video |
-
-Includes collapsible options for max resolution (`Native` / `1440p` / `1080p` / `720p`), FPS (`30` / `60` / `120`), audio (`Forward` / `Duplicate A13+` / `Off`), **turn phone screen off & stay awake (`-Sw`)**, always-on-top, and Android 11+ cable-free pairing (`adb pair` / `adb connect`).
+- **System Tray, Resilience & Unified Updates:** Minimize to System Tray, Start with Windows (HKCU, zero UAC), automatic sleep prevention during active jobs, persistent batch extract queue, and **Unified Check for Updates** (silent resumable app update + 1-click **Update All Add-ons**).
 
 ---
 
@@ -132,10 +147,10 @@ Measured directly via `cargo test --no-default-features --release --test stress_
 
 ```mermaid
 flowchart TB
-    Android["Android App (Jetpack Compose / Material 3)<br/>Home · Archives · Gallery · Computer · File Manager · QuickZip · SendToPc"]
-    Desktop["Windows Desktop (Tauri v2 + React 19)<br/>3-Panel UI · Explorer Integration · Toolkit · Phone Link · scrcpy Mirror"]
-    Link["Encrypted PC ↔ Phone Link<br/>XChaCha20-Poly1305 · QR/PIN · LAN/USB Direct · *.rprpart Resume"]
-    Core["Shared Rust Core Engine (rpr_core)<br/>RZX (FastCDC + BLAKE3 + Argon2id + RZXR) · SplittingWriter · memmap2<br/>Rayon Parallel ZIP/Search · Zstd · 7z LZMA2 · UnRAR · ISO-9660 · oxipng · Shredder"]
+    Android["Android App (Jetpack Compose / Material 3)<br/>Home · Archives · Gallery · Computer · File Manager · Control PC · PDF/Office Reader"]
+    Desktop["Windows Desktop (Tauri v2 + React 19)<br/>Mica/Dark/Light UI · Ctrl+K · Remote Hub · Add-on Manager · scrcpy · Toolkit"]
+    Link["Unified LinkStream (PC ↔ Phone)<br/>iroh 1.7 QUIC P2P (4G/5G) · LAN/USB Direct · Tailscale · XChaCha20-Poly1305"]
+    Core["Shared Rust Core Engine (rpr_core)<br/>RZX (FastCDC + BLAKE3 + Argon2id + RZXR) · doc_reader (calamine) · Win32 Display/Input<br/>SplittingWriter · memmap2 · Rayon ZIP/Search · Zstd · 7z · UnRAR · ISO-9660 · oxipng · Shredder"]
 
     Android -->|JNI| Core
     Desktop -->|Native Rust| Core
@@ -200,6 +215,6 @@ npm run tauri build
 ## 📄 License & Notices
 
 - **RustyZip** is released under the [MIT License](LICENSE).
-- Optional on-demand phone mirroring downloads official [**scrcpy**](https://github.com/Genymobile/scrcpy) (Apache-2.0).
+- Optional on-demand add-ons are downloaded directly from their official open-source GitHub Releases: [**scrcpy**](https://github.com/Genymobile/scrcpy) (Apache-2.0), [**Apollo**](https://github.com/ClassicOldSong/Apollo) / [**Sunshine**](https://github.com/SunshineStream/Sunshine) (GPL-3.0), [**Deskflow**](https://github.com/deskflow/deskflow) (GPL-2.0), [**RustDesk**](https://github.com/rustdesk/rustdesk) (AGPL-3.0), and [**Tailscale**](https://tailscale.com/).
 - Third-party components—including the **UnRAR License** (used strictly for `.rar` extraction, never for `.rar` compression)—are documented in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 - *RustyZip is an independent open-source project and is not affiliated with RARLAB / WinRAR.*
