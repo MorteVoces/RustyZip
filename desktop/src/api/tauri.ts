@@ -8,6 +8,7 @@ import type {
   DesktopSettings,
   DiscoveredArchiveItem,
   DiscoveredDevice,
+  DocumentContent,
   DriveInfo,
   DuplicateScanResult,
   ExtractProResult,
@@ -24,6 +25,7 @@ import type {
   SearchArchivesResult,
   ShredResult,
   StartupAction,
+  SurfaceMode,
   TestArchiveResult,
   TransferRecord,
   TrustedPeer,
@@ -160,6 +162,28 @@ export function buildConvertedOutputPath(
     candidate = joinWinPath(dir, `${stem}_converted.${fmt}`);
   }
   return candidate;
+}
+
+export function isPdfPath(p: string): boolean {
+  return p.toLowerCase().trim().endsWith(".pdf");
+}
+
+export function isDocumentPath(p: string): boolean {
+  const lower = p.toLowerCase().trim();
+  return [
+    ".pdf",
+    ".docx",
+    ".xlsx",
+    ".xls",
+    ".xlsm",
+    ".xlsb",
+    ".ods",
+    ".csv",
+    ".tsv",
+    ".pptx",
+    ".md",
+    ".markdown",
+  ].some((ext) => lower.endsWith(ext));
 }
 
 export function isImagePreviewable(name: string): boolean {
@@ -465,6 +489,47 @@ export const api = {
 
   cancelActiveJob: () => invoke<void>("cancel_active_job_cmd"),
 
+  parseDocument: (path: string) =>
+    invoke<DocumentContent>("parse_document_cmd", { path }),
+
+  parseArchiveDocument: (
+    archivePath: string,
+    entryPath: string,
+    password: string | null = null
+  ) =>
+    invoke<DocumentContent>("parse_archive_document_cmd", {
+      archivePath,
+      entryPath,
+      password,
+    }),
+
+  readPdfBytes: (path: string) =>
+    invoke<number[]>("read_pdf_bytes_cmd", { path }),
+
+  readArchivePdfBytes: (
+    archivePath: string,
+    entryPath: string,
+    password: string | null = null
+  ) =>
+    invoke<number[]>("read_archive_pdf_bytes_cmd", {
+      archivePath,
+      entryPath,
+      password,
+    }),
+
+  openDocumentDefaultApp: (opts: {
+    path?: string;
+    archivePath?: string;
+    entryPath?: string;
+    password?: string | null;
+  }) =>
+    invoke<void>("open_document_default_app_cmd", {
+      path: opts.path ?? null,
+      archivePath: opts.archivePath ?? null,
+      entryPath: opts.entryPath ?? null,
+      password: opts.password ?? null,
+    }),
+
   searchArchives: (roots: string[], query: string, maxResults = 250) =>
     invoke<SearchArchivesResult>("search_archives_cmd", {
       roots,
@@ -588,6 +653,9 @@ export const api = {
 
   saveDesktopSettings: (settings: DesktopSettings) =>
     invoke<DesktopSettings>("save_desktop_settings_cmd", { settings }),
+
+  applyWindowSurface: (surface: SurfaceMode) =>
+    invoke<void>("apply_window_surface_cmd", { surface }),
 
   getDefaultPaths: () => invoke<DefaultPathsInfo>("get_default_paths_cmd"),
 

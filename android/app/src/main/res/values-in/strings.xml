@@ -83,13 +83,23 @@
 
     <!-- Settings & About -->
     <string name="settings_title">Pengaturan</string>
-    <string name="settings_theme_title">Tema Aplikasi</string>
-    <string name="settings_theme_subtitle">Gelap/Terang mengikuti sistem HP</string>
+    <string name="settings_theme_title">Palet Warna Aksen</string>
+    <string name="settings_theme_subtitle">Pilih warna aksen favoritmu</string>
+    <string name="settings_surface_mode_title">Mode Permukaan</string>
+    <string name="surface_mode_system">Sistem</string>
+    <string name="surface_mode_light">Terang</string>
+    <string name="surface_mode_dark">Gelap</string>
+    <string name="surface_mode_amoled">AMOLED</string>
     <string name="theme_dynamic">Material You</string>
     <string name="theme_rusty">Rusty Copper</string>
+    <string name="theme_warm_amber">Warm Amber</string>
+    <string name="theme_steel_cyan">Steel Cyan</string>
     <string name="theme_ocean">Midnight Ocean</string>
     <string name="theme_emerald">Emerald Forest</string>
     <string name="theme_violet">Royal Violet</string>
+    <string name="theme_rose_quartz">Rose Quartz</string>
+    <string name="theme_slate_mono">Slate Mono</string>
+    <string name="settings_summary_tools">Brankas · Duplikat · Backup App</string>
 
     <string name="settings_cache_title">Cache Pratinjau Arsip</string>
     <string name="settings_cache_used">Terpakai: %1$s / 200 MB (LRU otomatis)</string>
@@ -475,4 +485,74 @@
     <string name="pc_tailscale_dialog_save">Simpan</string>
     <string name="pc_tailscale_saved_toast">IP Tailscale diperbarui</string>
     <string name="pc_tailscale_cleared_toast">IP Tailscale dihapus</string>
+
+    <!-- v2.6.0 Remote PC File Explorer & Transfer History Polish -->
+    <string name="pc_quick_browse_files">Jelajah File PC</string>
+    <string name="pc_quick_browse_files_sub">Buka drive, unduh &amp; unggah</string>
+    <string name="pc_transfer_open_in_app">Buka di App</string>
+    <string name="pc_transfer_open_folder">Buka Folder</string>
+
+    <string name="remote_browser_title">Penjelajah File PC</string>
+    <string name="remote_browser_root_label">PC</string>
+    <string name="remote_browser_shortcuts">Pintasan</string>
+    <string name="remote_browser_drives">Drive PC</string>
+    <string name="remote_browser_loading">Memuat file PC…</string>
+    <string name="remote_browser_empty_drives">Tidak ada drive atau pintasan tersedia</string>
+    <string name="remote_browser_empty_folder">Folder ini kosong</string>
+    <string name="remote_browser_search_hint">Filter di folder ini…</string>
+    <string name="remote_browser_upload_here">Unggah ke Sini</string>
+    <string name="remote_browser_new_folder">Folder Baru</string>
+    <string name="remote_browser_download">Unduh ke HP</string>
+    <string name="remote_browser_download_archive">Unduh Arsip</string>
+    <string name="remote_browser_peek_inside">Intip Isi Arsip</string>
+    <string name="remote_browser_download_selected">Unduh (%1$d)</string>
+    <string name="remote_browser_compress_on_pc">Kompres di PC</string>
+    <string name="remote_browser_downloading">Mengunduh %1$s…</string>
+    <string name="remote_browser_downloading_batch">Mengunduh %1$d/%2$d: %3$s</string>
+    <string name="remote_browser_download_done">Berhasil mengunduh %1$s</string>
+    <string name="remote_browser_download_done_batch">Berhasil mengunduh %1$d file</string>
+    <string name="remote_browser_download_cancelled">Unduhan dibatalkan</string>
+    <string name="remote_browser_download_failed">Unduhan gagal: %1$s</string>
+    <string name="remote_browser_new_folder_title">Folder Baru di PC</string>
+    <string name="remote_browser_new_folder_hint">Nama folder</string>
+    <string name="remote_browser_create">Buat</string>
+    <string name="remote_browser_rename_title">Ubah Nama di PC</string>
+    <string name="remote_browser_rename_hint">Nama baru</string>
+    <string name="remote_browser_delete_title">Hapus di PC?</string>
+    <string name="remote_browser_delete_message">Hapus "%1$s" dari PC? Membutuhkan izin Hapus Jarak Jauh aktif di RustyZip Desktop.</string>
+    <string name="remote_browser_compress_title">Kompres di PC</string>
+    <string name="remote_browser_compress_name_hint">Nama arsip</string>
+    <string name="remote_browser_compress_format">Format</string>
+    <string name="remote_browser_compress_start">Kompres</string>
+    <string name="remote_browser_compressing">Mengompres di PC…</string>
+    <string name="remote_browser_op_success">Selesai: %1$s</string>
+    <string name="remote_browser_op_failed">Operasi PC gagal: %1$s</string>
+    <string name="remote_browser_sort_name">Nama</string>
+    <string name="remote_browser_sort_size">Ukuran</string>
+    <string name="remote_browser_sort_date">Tanggal</string>
+    <string name="remote_browser_retry">Coba Lagi</string>
+
+    <!-- v2.7.0 Heavy-PDF & Universal Office Document Reader -->
+    <string name="doc_reader_loading">Memuat dokumen…</string>
+    <string name="doc_reader_extracting_from_archive">Mengekstrak dokumen dari arsip…</string>
+    <string name="doc_reader_open_external">Buka di App Lain</string>
+    <string name="doc_reader_search_hint">Cari di dokumen…</string>
+    <string name="doc_reader_search_matches">%1$d cocok</string>
+    <string name="doc_reader_no_matches">Tidak ada hasil yang cocok</string>
+    <string name="doc_reader_empty_document">Dokumen kosong</string>
+    <string name="doc_reader_error_title">Tidak dapat membuka dokumen</string>
+    <string name="doc_reader_pdf_protected_error">PDF ini dilindungi kata sandi atau dibatasi. Buka menggunakan aplikasi pembaca PDF eksternal.</string>
+    <string name="doc_reader_pdf_open_error">Gagal merender PDF: %1$s</string>
+    <string name="doc_reader_page_indicator">%1$d / %2$d</string>
+    <string name="doc_reader_jump_title">Lompat ke Halaman</string>
+    <string name="doc_reader_jump_hint">Halaman (1 – %1$d)</string>
+    <string name="doc_reader_jump_go">Buka</string>
+    <string name="doc_reader_zoom_in">Perbesar</string>
+    <string name="doc_reader_zoom_out">Perkecil</string>
+    <string name="doc_reader_zoom_reset">Reset zoom</string>
+    <string name="doc_reader_slide_label">Slide %1$d</string>
+    <string name="doc_reader_sheet_rows">%1$d baris</string>
+    <string name="doc_reader_sheet_truncated">Menampilkan %1$d dari %2$d baris</string>
+    <string name="doc_reader_empty_sheet">Sheet ini kosong</string>
+    <string name="doc_reader_open_failed">Tidak dapat membuka dokumen</string>
 </resources>

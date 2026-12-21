@@ -8,8 +8,8 @@ use std::path::Path;
 use tauri::{Emitter, Manager, RunEvent};
 
 use crate::commands::{
-    addons_commands, archive_commands, fs_commands, hub_commands, link_commands, mirror_commands,
-    system_commands, toolkit_commands,
+    addons_commands, archive_commands, doc_commands, fs_commands, hub_commands, link_commands,
+    mirror_commands, system_commands, toolkit_commands,
 };
 use crate::models::StartupAction;
 use crate::state::AppState;
@@ -30,6 +30,7 @@ where
         match arg.as_str() {
             "--compress" => action = Some("compress"),
             "--extract" => action = Some("extract"),
+            "--extract-here" => action = Some("extract_here"),
             "--send-to-phone" => action = Some("send_to_phone"),
             "--inspect" => action = Some("inspect"),
             other if !other.starts_with('-') => paths.push(other.to_string()),
@@ -98,7 +99,10 @@ pub fn run() {
         .setup(move |app| {
             let state = AppState::init(app.handle().clone(), startup_action, start_minimized);
             let auto_start = state.settings.lock().unwrap().auto_start_link;
+            let initial_surface = state.settings.lock().unwrap().surface.clone();
             app.manage(state);
+
+            let _ = system_commands::apply_window_surface(app.handle(), &initial_surface);
 
             if start_minimized {
                 if let Some(win) = app.get_webview_window("main") {
@@ -229,6 +233,11 @@ pub fn run() {
             archive_commands::convert_to_rzx_cmd,
             archive_commands::convert_archive_cmd,
             archive_commands::cancel_active_job_cmd,
+            doc_commands::parse_document_cmd,
+            doc_commands::parse_archive_document_cmd,
+            doc_commands::read_pdf_bytes_cmd,
+            doc_commands::read_archive_pdf_bytes_cmd,
+            doc_commands::open_document_default_app_cmd,
             toolkit_commands::search_archives_cmd,
             toolkit_commands::find_duplicates_cmd,
             toolkit_commands::shred_paths_cmd,
@@ -257,6 +266,7 @@ pub fn run() {
             system_commands::set_start_with_windows_cmd,
             system_commands::get_desktop_settings_cmd,
             system_commands::save_desktop_settings_cmd,
+            system_commands::apply_window_surface_cmd,
             system_commands::get_default_paths_cmd,
             system_commands::get_app_version_cmd,
             system_commands::get_changelog_cmd,

@@ -90,6 +90,7 @@ import com.rustyzip.app.core.CacheManager
 import com.rustyzip.app.core.ExternalLauncher
 import com.rustyzip.app.core.Formatters
 import com.rustyzip.app.core.JniArchiveEngine
+import com.rustyzip.app.core.NativeEngine
 import com.rustyzip.app.core.StorageModule
 import com.rustyzip.app.ui.components.ConfirmDeleteDialog
 import com.rustyzip.app.ui.components.ExtractConfig
@@ -213,7 +214,8 @@ fun ArchiveViewerScreen(
     engine: ArchiveEngine = JniArchiveEngine,
     jobRunner: ArchiveJobRunner = AppArchiveJobRunner,
     onClose: () -> Unit,
-    onExtracted: () -> Unit
+    onExtracted: () -> Unit,
+    onOpenDocument: ((DocumentSource) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
@@ -239,6 +241,7 @@ fun ArchiveViewerScreen(
     // In-app preview state
     var previewImageEntry by remember { mutableStateOf<ArchiveEntry?>(null) }
     var previewTextEntry by remember { mutableStateOf<ArchiveEntry?>(null) }
+    var previewDocumentEntry by remember { mutableStateOf<ArchiveEntry?>(null) }
 
     // In-place ZIP & RZX editing state
     val isEditableArchive = remember(archiveFile.name) {
@@ -407,6 +410,19 @@ fun ArchiveViewerScreen(
         }
         when {
             PreviewHelper.isImageEntry(entry.name) -> previewImageEntry = entry
+            NativeEngine.isSupportedDocumentName(entry.name) -> {
+                val docSource = DocumentSource.ArchiveEntrySource(
+                    archivePath = archiveFile.absolutePath,
+                    entryPath = entry.path,
+                    entryName = entry.name,
+                    password = password
+                )
+                if (onOpenDocument != null) {
+                    onOpenDocument(docSource)
+                } else {
+                    previewDocumentEntry = entry
+                }
+            }
             PreviewHelper.isTextEntry(entry.name) -> previewTextEntry = entry
             else -> openSingleEntryExternally(entry)
         }
@@ -1190,6 +1206,29 @@ fun ArchiveViewerScreen(
             onOpenExternal = { openSingleEntryExternally(activeText) },
             onDismiss = { previewTextEntry = null }
         )
+    }
+
+    // Fallback In-App Document Reader dialog when caller does not host top-level overlay
+    previewDocumentEntry?.let { activeDoc ->
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { previewDocumentEntry = null },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            DocumentReaderScreen(
+                source = DocumentSource.ArchiveEntrySource(
+                    archivePath = archiveFile.absolutePath,
+                    entryPath = activeDoc.path,
+                    entryName = activeDoc.name,
+                    password = password
+                ),
+                onClose = { previewDocumentEntry = null },
+                onOpenExternally = { file ->
+                    ExternalLauncher.openFileExternally(context, file).onFailure {
+                        Toast.makeText(context, "Tidak ada aplikasi untuk membuka ${file.name}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            )
+        }
     }
 
     // In-Place ZIP / RZX Entry Rename Dialog

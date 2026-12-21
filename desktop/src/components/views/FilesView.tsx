@@ -16,6 +16,7 @@ import {
   Edit3,
   File,
   FileArchive,
+  FileText,
   Folder,
   FolderOpen,
   FolderOutput,
@@ -32,9 +33,15 @@ import {
   formatBytes,
   formatTimeAgo,
   getParentDir,
+  isDocumentPath,
   RUSTYZIP_DRAG_MIME,
 } from "../../api/tauri";
-import type { DefaultPathsInfo, DriveInfo, FsEntry } from "../../types/rustyzip";
+import type {
+  DefaultPathsInfo,
+  DocumentViewerTarget,
+  DriveInfo,
+  FsEntry,
+} from "../../types/rustyzip";
 import {
   ConfirmDeleteModal,
   ContextMenu,
@@ -66,6 +73,7 @@ interface FilesViewProps {
   onSelectDrive: (drive: DriveInfo) => void;
   onSelectFiles: (items: FsEntry[]) => void;
   onOpenArchive: (archivePath: string) => void;
+  onOpenDocument: (target: DocumentViewerTarget) => void;
   onCompressPaths: (paths: string[], format?: string) => void;
   onExtractHere: (archivePath: string) => void;
   onConvertArchives: (archivePaths: string[]) => void;
@@ -88,6 +96,7 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
       onSelectDrive,
       onSelectFiles,
       onOpenArchive,
+      onOpenDocument,
       onCompressPaths,
       onExtractHere,
       onConvertArchives,
@@ -246,11 +255,13 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
           onNavigatePath(entry.path);
         } else if (entry.isArchive) {
           onOpenArchive(entry.path);
+        } else if (isDocumentPath(entry.path)) {
+          onOpenDocument({ mode: "local", path: entry.path, name: entry.name });
         } else {
           void api.openInExplorer(entry.path);
         }
       },
-      [onNavigatePath, onOpenArchive, onSelectFiles]
+      [onNavigatePath, onOpenArchive, onOpenDocument, onSelectFiles]
     );
 
     const handleGoUp = useCallback(() => {
@@ -526,9 +537,31 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
         : [];
     const contextTargetPaths = contextTargets.map((t) => t.path);
     const contextArchiveTargets = contextTargets.filter((t) => !t.isDir && t.isArchive);
+    const singleDocTarget =
+      contextTargets.length === 1 &&
+      !contextTargets[0].isDir &&
+      !contextTargets[0].isArchive &&
+      isDocumentPath(contextTargets[0].path)
+        ? contextTargets[0]
+        : null;
 
     const contextMenuItems: ContextMenuItem[] = contextMenu
       ? [
+          ...(singleDocTarget
+            ? [
+                {
+                  id: "read-document",
+                  label: "Read Document",
+                  icon: FileText,
+                  onClick: () =>
+                    onOpenDocument({
+                      mode: "local",
+                      path: singleDocTarget.path,
+                      name: singleDocTarget.name,
+                    }),
+                } satisfies ContextMenuItem,
+              ]
+            : []),
           {
             id: "open",
             label:
@@ -543,7 +576,12 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
                 : FolderOpen,
             disabled: contextTargets.length !== 1,
             onClick: () => {
-              if (contextTargets[0]) openEntry(contextTargets[0]);
+              if (!contextTargets[0]) return;
+              if (singleDocTarget) {
+                void api.openInExplorer(singleDocTarget.path);
+              } else {
+                openEntry(contextTargets[0]);
+              }
             },
           },
           {
@@ -727,6 +765,25 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
             </div>
 
             <div className="flex items-center gap-1.5 flex-wrap">
+              {selectedEntries.length === 1 &&
+                !selectedEntries[0].isDir &&
+                !selectedEntries[0].isArchive &&
+                isDocumentPath(selectedEntries[0].path) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenDocument({
+                        mode: "local",
+                        path: selectedEntries[0].path,
+                        name: selectedEntries[0].name,
+                      })
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-[var(--accent-soft)] hover:bg-[var(--accent)]/25 border border-[var(--accent)]/40 text-[var(--accent)] text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    Read Document
+                  </button>
+                )}
               <button
                 type="button"
                 onClick={() => onCompressPaths(selectedPaths, "rzx")}
@@ -894,6 +951,8 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
                           <Folder className="w-5 h-5 text-[var(--accent)]" />
                         ) : entry.isArchive ? (
                           <FileArchive className="w-5 h-5 text-amber-400" />
+                        ) : isDocumentPath(entry.path) ? (
+                          <FileText className="w-5 h-5 text-sky-400" />
                         ) : (
                           <File className="w-5 h-5 text-[#8B93A4]" />
                         )}
@@ -960,6 +1019,8 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
                           <Folder className="w-4 h-4 text-[var(--accent)] shrink-0" />
                         ) : entry.isArchive ? (
                           <FileArchive className="w-4 h-4 text-amber-400 shrink-0" />
+                        ) : isDocumentPath(entry.path) ? (
+                          <FileText className="w-4 h-4 text-sky-400 shrink-0" />
                         ) : (
                           <File className="w-4 h-4 text-[#8B93A4] shrink-0" />
                         )}

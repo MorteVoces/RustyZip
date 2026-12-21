@@ -145,19 +145,25 @@ pub fn open_in_explorer_cmd(path: String) -> Result<(), String> {
         return Err("Path is empty".to_string());
     }
     let clean = trimmed.strip_prefix(r"\\?\").unwrap_or(trimmed);
-    let p = Path::new(clean);
 
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+
+        let normalized = clean.replace('/', "\\");
+        let p_norm = Path::new(&normalized);
         let mut cmd = std::process::Command::new("explorer.exe");
-        if p.is_dir() {
-            cmd.arg(clean);
-        } else if p.exists() {
-            cmd.arg(format!("/select,{}", clean));
-        } else if let Some(parent) = p.parent() {
+        if p_norm.is_dir() {
+            cmd.arg(&normalized);
+        } else if p_norm.exists() {
+            // explorer.exe rejects `"/select,C:\path with spaces"` (quotes before /select,)
+            // and falls back to Documents. Quotes must wrap ONLY the path after `/select,`.
+            let escaped = normalized.replace('"', "");
+            cmd.raw_arg(format!("/select,\"{}\"", escaped));
+        } else if let Some(parent) = p_norm.parent().filter(|par| par.exists()) {
             cmd.arg(parent);
         } else {
-            return Err(format!("Path does not exist: {}", clean));
+            return Err(format!("Path does not exist: {}", normalized));
         }
         cmd.spawn()
             .map_err(|e| format!("Failed to open Windows Explorer: {}", e))?;
@@ -166,7 +172,7 @@ pub fn open_in_explorer_cmd(path: String) -> Result<(), String> {
 
     #[cfg(not(windows))]
     {
-        let _ = p;
+        let _ = clean;
         Err("open_in_explorer_cmd is supported on Windows".to_string())
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "rustyzip-desktop"
-version = "2.5.0"
+version = "2.7.0"
 description = "RustyZip Desktop — Modern archive manager & Phone Link"
 authors = ["RustyZip"]
 edition = "2021"
@@ -28,6 +28,7 @@ tauri-plugin-single-instance = "2"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
+window-vibrancy = "0.8.1"
 
 [profile.release]
 opt-level = 3

@@ -42,6 +42,7 @@ import {
   formatTimeAgo,
   getBaseName,
   getParentDir,
+  isDocumentPath,
   isEditableArchivePath,
   isImagePreviewable,
   isTextPreviewable,
@@ -54,6 +55,7 @@ import type {
   ArchiveEntry,
   ArchiveInfo,
   DiscoveredArchiveItem,
+  DocumentViewerTarget,
   SelectedArchiveEntrySummary,
 } from "../../types/rustyzip";
 import {
@@ -84,6 +86,7 @@ interface ArchivesViewProps {
   defaultScanRoots: string[];
   isNativeDropHovering?: boolean;
   onOpenArchivePath: (path: string | null) => void;
+  onOpenDocument: (target: DocumentViewerTarget) => void;
   onSelectArchiveForInspector: (item: {
     path: string;
     name: string;
@@ -124,6 +127,7 @@ export const ArchivesView = forwardRef<ArchivesViewHandle, ArchivesViewProps>(
       defaultScanRoots,
       isNativeDropHovering = false,
       onOpenArchivePath,
+      onOpenDocument,
       onSelectArchiveForInspector,
       onSelectedEntriesChange,
       onExtractAllPrompt,
@@ -157,7 +161,9 @@ export const ArchivesView = forwardRef<ArchivesViewHandle, ArchivesViewProps>(
 
     // Preview state
     const [previewEntry, setPreviewEntry] = useState<DisplayedArchiveItem | null>(null);
-    const [previewKind, setPreviewKind] = useState<"none" | "text" | "image" | "binary">("none");
+    const [previewKind, setPreviewKind] = useState<
+      "none" | "text" | "image" | "document" | "binary"
+    >("none");
     const [previewText, setPreviewText] = useState("");
     const [previewTruncated, setPreviewTruncated] = useState(false);
     const [previewImageUri, setPreviewImageUri] = useState("");
@@ -425,6 +431,20 @@ export const ArchivesView = forwardRef<ArchivesViewHandle, ArchivesViewProps>(
       return out;
     }, [currentSubPath]);
 
+    const openItemInDocumentViewer = useCallback(
+      (item: DisplayedArchiveItem) => {
+        if (!openedArchivePath || item.isDir) return;
+        onOpenDocument({
+          mode: "archive",
+          archivePath: openedArchivePath,
+          entryPath: item.path,
+          name: item.displayName,
+          password: password || null,
+        });
+      },
+      [onOpenDocument, openedArchivePath, password]
+    );
+
     const loadPreviewForEntry = useCallback(
       async (item: DisplayedArchiveItem) => {
         setPreviewEntry(item);
@@ -435,6 +455,13 @@ export const ArchivesView = forwardRef<ArchivesViewHandle, ArchivesViewProps>(
 
         setPreviewError(null);
         const fileName = getBaseName(item.path);
+        const lowerName = fileName.toLowerCase();
+        const isTextReadableDoc =
+          lowerName.endsWith(".md") ||
+          lowerName.endsWith(".markdown") ||
+          lowerName.endsWith(".csv") ||
+          lowerName.endsWith(".tsv");
+
         if (isImagePreviewable(fileName)) {
           setPreviewKind("image");
           setPreviewImageUri("");
@@ -451,7 +478,10 @@ export const ArchivesView = forwardRef<ArchivesViewHandle, ArchivesViewProps>(
           } finally {
             setPreviewLoading(false);
           }
-        } else if (isTextPreviewable(fileName) || item.size <= 64 * 1024) {
+        } else if (isDocumentPath(fileName) && !isTextReadableDoc) {
+          setPreviewKind("document");
+          setPreviewLoading(false);
+        } else if (isTextPreviewable(fileName) || isTextReadableDoc || item.size <= 64 * 1024) {
           setPreviewKind("text");
           setPreviewText("");
           setPreviewLoading(true);
@@ -528,6 +558,8 @@ export const ArchivesView = forwardRef<ArchivesViewHandle, ArchivesViewProps>(
         setLayoutMode("folder");
         setSelectedPaths([]);
         setLastClickedIdx(null);
+      } else if (isDocumentPath(item.displayName)) {
+        openItemInDocumentViewer(item);
       } else {
         void loadPreviewForEntry(item);
       }
@@ -844,11 +876,19 @@ export const ArchivesView = forwardRef<ArchivesViewHandle, ArchivesViewProps>(
             },
             {
               id: "preview",
-              label: "Preview",
+              label:
+                contextTargets.length === 1 &&
+                !contextTargets[0].isDir &&
+                isDocumentPath(contextTargets[0].displayName)
+                  ? "Preview Document"
+                  : "Preview",
               icon: Eye,
               disabled: contextTargets.length !== 1 || contextTargets[0].isDir,
               onClick: () => {
-                if (contextTargets[0] && !contextTargets[0].isDir) {
+                if (!contextTargets[0] || contextTargets[0].isDir) return;
+                if (isDocumentPath(contextTargets[0].displayName)) {
+                  openItemInDocumentViewer(contextTargets[0]);
+                } else {
                   void loadPreviewForEntry(contextTargets[0]);
                 }
               },
@@ -1289,6 +1329,8 @@ export const ArchivesView = forwardRef<ArchivesViewHandle, ArchivesViewProps>(
                               <Folder className="w-4 h-4 text-[var(--accent)] shrink-0" />
                             ) : isImagePreviewable(item.displayName) ? (
                               <ImageIcon className="w-4 h-4 text-sky-400 shrink-0" />
+                            ) : isDocumentPath(item.displayName) ? (
+                              <FileText className="w-4 h-4 text-[var(--accent)] shrink-0" />
                             ) : (
                               <FileCode2 className="w-4 h-4 text-[#8B93A4] shrink-0" />
                             )}
@@ -1360,13 +1402,24 @@ export const ArchivesView = forwardRef<ArchivesViewHandle, ArchivesViewProps>(
                     Entry Preview
                   </span>
                   {previewEntry && !previewEntry.isDir && (
-                    <button
-                      type="button"
-                      onClick={() => void handleExtractTargets([previewEntry])}
-                      className="text-[11px] text-[var(--accent)] hover:underline cursor-pointer"
-                    >
-                      Extract Entry
-                    </button>
+                    <div className="flex items-center gap-3">
+                      {isDocumentPath(previewEntry.displayName) && (
+                        <button
+                          type="button"
+                          onClick={() => openItemInDocumentViewer(previewEntry)}
+                          className="text-[11px] font-semibold text-[var(--accent)] hover:underline cursor-pointer"
+                        >
+                          Read Document
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleExtractTargets([previewEntry])}
+                        className="text-[11px] text-[#9CA3AF] hover:text-white cursor-pointer"
+                      >
+                        Extract Entry
+                      </button>
+                    </div>
                   )}
                 </div>
 
@@ -1395,6 +1448,28 @@ export const ArchivesView = forwardRef<ArchivesViewHandle, ArchivesViewProps>(
                       <span className="text-[11px] text-[#8B93A4]">
                         {previewEntry.displayName} · {formatBytes(previewEntry.size)}
                       </span>
+                    </div>
+                  ) : previewKind === "document" ? (
+                    <div className="h-full flex flex-col items-center justify-center text-center gap-3 p-4">
+                      <div className="w-12 h-12 rounded-2xl bg-[var(--accent-soft)] border border-[var(--accent)]/30 flex items-center justify-center">
+                        <FileText className="w-6 h-6 text-[var(--accent)]" />
+                      </div>
+                      <div className="space-y-1">
+                        <div className="text-[13px] font-semibold text-[#F1F3F5] break-all">
+                          {previewEntry.displayName}
+                        </div>
+                        <div className="text-[11px] text-[#8B93A4] tabular-nums">
+                          {formatBytes(previewEntry.size)} uncompressed · Ready for in-app reader
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openItemInDocumentViewer(previewEntry)}
+                        className="px-4 py-2 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[#151619] text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        Open Document Reader
+                      </button>
                     </div>
                   ) : previewKind === "text" ? (
                     <div>

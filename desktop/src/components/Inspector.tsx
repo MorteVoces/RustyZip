@@ -6,6 +6,7 @@ import {
   Edit3,
   Eye,
   FileArchive,
+  FileText,
   Flame,
   FolderOpen,
   FolderOutput,
@@ -29,7 +30,7 @@ import type {
   LinkStatusResponse,
   NavTab,
 } from "../types/rustyzip";
-import { formatBytes, getBaseName } from "../api/tauri";
+import { formatBytes, getBaseName, isDocumentPath } from "../api/tauri";
 
 interface InspectorProps {
   activeTab: NavTab;
@@ -41,6 +42,7 @@ interface InspectorProps {
   onVerifyHeal: (archivePath: string) => void;
   onConvertArchives: (archivePaths: string[]) => void;
   onOpenCompressModal: (paths: string[], format?: string) => void;
+  onReadDocument: (path: string) => void;
   onDeleteLocalPaths: (paths: string[]) => void;
   onRenameLocalPath: () => void;
   onExtractSelectedArchiveEntries: () => void;
@@ -114,6 +116,7 @@ export const Inspector: React.FC<InspectorProps> = ({
   onVerifyHeal,
   onConvertArchives,
   onOpenCompressModal,
+  onReadDocument,
   onDeleteLocalPaths,
   onRenameLocalPath,
   onExtractSelectedArchiveEntries,
@@ -163,6 +166,8 @@ export const Inspector: React.FC<InspectorProps> = ({
           <div className="w-10 h-10 rounded-xl bg-[#242731] border border-[#2A2D36] flex items-center justify-center shrink-0">
             {count === 1 && first.isDir ? (
               <FolderOpen className="w-5 h-5 text-[var(--accent)]" />
+            ) : count === 1 && !first.isArchive && isDocumentPath(first.path) ? (
+              <FileText className="w-5 h-5 text-sky-400" />
             ) : (
               <Archive className="w-5 h-5 text-[var(--accent)]" />
             )}
@@ -346,14 +351,30 @@ export const Inspector: React.FC<InspectorProps> = ({
     if (context.kind === "files" && context.items.length > 0) {
       const paths = context.items.map((i) => i.path);
       const archiveItems = context.items.filter((i) => !i.isDir && i.isArchive);
+      const singleDocItem =
+        context.items.length === 1 &&
+        !context.items[0].isDir &&
+        !context.items[0].isArchive &&
+        isDocumentPath(context.items[0].path)
+          ? context.items[0]
+          : null;
       return (
         <div className="space-y-2">
+          {singleDocItem && (
+            <ActionButton
+              icon={FileText}
+              label="Read Document"
+              subtitle="Open in Universal Reader"
+              onClick={() => onReadDocument(singleDocItem.path)}
+              primary
+            />
+          )}
           <ActionButton
             icon={Archive}
             label="Compress to .rzx"
             subtitle="Zstd + Dedup + Recovery"
             onClick={() => onOpenCompressModal(paths, "rzx")}
-            primary
+            primary={!singleDocItem}
           />
           <ActionButton
             icon={FileArchive}

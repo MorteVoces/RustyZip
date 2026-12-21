@@ -17,7 +17,9 @@ import {
   getBaseName,
   getParentDir,
   isArchivePath,
+  isDocumentPath,
   pickArchiveFile,
+  pickArchiveFiles,
   pickFiles,
   stripArchiveExtension,
 } from "./api/tauri";
@@ -28,8 +30,10 @@ import type {
   DefaultPathsInfo,
   DesktopSettings,
   DiscoveredDevice,
+  DocumentViewerTarget,
   DriveInfo,
   FsEntry,
+  HubServiceSelection,
   InspectorContext,
   LinkConfig,
   LinkStatusResponse,
@@ -37,13 +41,17 @@ import type {
   ProgressPayload,
   SelectedArchiveEntrySummary,
   StartupAction,
+  SurfaceMode,
   TrustedPeer,
 } from "./types/rustyzip";
+import { TitleBar } from "./components/TitleBar";
+import { CommandPalette } from "./components/CommandPalette";
 import { Sidebar } from "./components/Sidebar";
 import { Inspector } from "./components/Inspector";
 import { CompressModal } from "./components/CompressModal";
 import { ExtractModal } from "./components/ExtractModal";
 import { ConvertModal } from "./components/ConvertModal";
+import { DocumentViewerModal } from "./components/DocumentViewerModal";
 import { ConfirmDeleteModal } from "./components/ActionOverlays";
 import { HomeView } from "./components/views/HomeView";
 import { ArchivesView, type ArchivesViewHandle } from "./components/views/ArchivesView";
@@ -52,13 +60,20 @@ import { PhoneLinkView } from "./components/views/PhoneLinkView";
 import { ToolkitView, type ToolkitToolId } from "./components/views/ToolkitView";
 import { SettingsView } from "./components/views/SettingsView";
 
+interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 interface ToastMessage {
   id: number;
   text: string;
   isError: boolean;
+  actions?: ToastAction[];
 }
 
 const DEFAULT_SETTINGS: DesktopSettings = {
+  surface: "dark",
   accent: "copper",
   defaultFormat: "rzx",
   defaultMode: 1,
@@ -76,6 +91,9 @@ export function App() {
   const [drives, setDrives] = useState<DriveInfo[]>([]);
   const [defaultPaths, setDefaultPaths] = useState<DefaultPathsInfo | null>(null);
   const [settings, setSettings] = useState<DesktopSettings>(DEFAULT_SETTINGS);
+  const [appVersion, setAppVersion] = useState<string>("2.7.0");
+  const [remoteHubActive, setRemoteHubActive] = useState<boolean>(false);
+  const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState<boolean>(false);
   const [contextMenuEnabled, setContextMenuEnabled] = useState(false);
   const [linkStatus, setLinkStatus] = useState<LinkStatusResponse | null>(null);
   const [discoveredDevices, setDiscoveredDevices] = useState<DiscoveredDevice[]>([]);
@@ -111,6 +129,8 @@ export function App() {
   const [deleteConfirmPaths, setDeleteConfirmPaths] = useState<string[] | null>(null);
   const [deletingLocal, setDeletingLocal] = useState(false);
   const [showPairModal, setShowPairModal] = useState(false);
+  const [documentViewerTarget, setDocumentViewerTarget] =
+    useState<DocumentViewerTarget | null>(null);
 
   const [isNativeDropHovering, setIsNativeDropHovering] = useState(false);
   const [isPhonePillDropHovered, setIsPhonePillDropHovered] = useState(false);
@@ -141,13 +161,31 @@ export function App() {
   >(async () => {});
   const handleExtractHereRef = useRef<(archivePath: string) => Promise<void>>(async () => {});
   const [toast, setToast] = useState<ToastMessage | null>(null);
+  const seenIncomingToastIdsRef = useRef<Set<string>>(new Set());
 
-  const notify = useCallback((text: string, isError = false) => {
-    const id = Date.now();
-    setToast({ id, text, isError });
-    setTimeout(() => {
-      setToast((curr) => (curr?.id === id ? null : curr));
-    }, 4500);
+  const notify = useCallback(
+    (text: string, isError = false, actions?: ToastAction[]) => {
+      const id = Date.now() + Math.floor(Math.random() * 1000);
+      setToast({ id, text, isError, actions });
+      const timeoutMs = actions && actions.length > 0 ? 6500 : 4500;
+      setTimeout(() => {
+        setToast((curr) => (curr?.id === id ? null : curr));
+      }, timeoutMs);
+    },
+    []
+  );
+
+  const openPathInApp = useCallback((p: string) => {
+    if (isArchivePath(p)) {
+      setInspectorArchive({ path: p, name: getBaseName(p) });
+      setOpenedArchivePath(p);
+      setActiveTab("archives");
+    } else if (isDocumentPath(p)) {
+      setDocumentViewerTarget({ mode: "local", path: p, name: getBaseName(p) });
+    } else {
+      setFilesCurrentPath(getParentDir(p));
+      setActiveTab("files");
+    }
   }, []);
 
   const refreshDrives = useCallback(async () => {
@@ -181,7 +219,12 @@ export function App() {
     }
   }, []);
 
-  // Theme attribute sync
+  // Theme surface & accent attribute sync
+  useEffect(() => {
+    const surface = settings.surface || "dark";
+    document.documentElement.setAttribute("data-surface", surface);
+  }, [settings.surface]);
+
   useEffect(() => {
     if (settings.accent === "copper") {
       document.documentElement.removeAttribute("data-accent");
@@ -189,6 +232,83 @@ export function App() {
       document.documentElement.setAttribute("data-accent", settings.accent);
     }
   }, [settings.accent]);
+
+  const handleSelectSurface = useCallback(
+    async (surface: SurfaceMode) => {
+      const next: DesktopSettings = { ...settingsRef.current, surface };
+      setSettings(next);
+      document.documentElement.setAttribute("data-surface", surface);
+      try {
+        await api.applyWindowSurface(surface);
+      } catch {
+        // Ignore on unsupported platforms
+      }
+      try {
+        const saved = await api.saveDesktopSettings(next);
+        setSettings(saved);
+      } catch (err) {
+        notify(String(err), true);
+      }
+    },
+    [notify]
+  );
+
+  const refreshHubActive = useCallback(async () => {
+    try {
+      const st = await api.getRemoteHubStatus();
+      setRemoteHubActive(
+        Boolean(
+          st.linkServerRunning ||
+            st.tailscaleConnected ||
+            st.sunshineRunning ||
+            st.rustdeskRunning
+        )
+      );
+    } catch {
+      // ignore initial probe error
+    }
+  }, []);
+
+  const handleToggleRemoteHubFromPalette = useCallback(async () => {
+    const target = !remoteHubActive;
+    try {
+      let selection: HubServiceSelection = {
+        linkServer: true,
+        tailscale: true,
+        sunshine: true,
+        rustdesk: true,
+        mirror: true,
+      };
+      try {
+        const raw = localStorage.getItem("rustyzip.hubSelection");
+        if (raw) {
+          const parsed = JSON.parse(raw) as Partial<HubServiceSelection>;
+          selection = {
+            linkServer: parsed.linkServer ?? true,
+            tailscale: parsed.tailscale ?? true,
+            sunshine: parsed.sunshine ?? true,
+            rustdesk: parsed.rustdesk ?? true,
+            mirror: parsed.mirror ?? true,
+          };
+        }
+      } catch {
+        // ignore invalid storage
+      }
+      const st = await api.setRemoteHubEnabled(target, selection);
+      setRemoteHubActive(
+        Boolean(
+          st.linkServerRunning ||
+            st.tailscaleConnected ||
+            st.sunshineRunning ||
+            st.rustdeskRunning
+        )
+      );
+      await refreshLinkStatus();
+      notify(target ? "Remote Hub enabled" : "Remote Hub disabled");
+    } catch (err) {
+      notify(String(err), true);
+    }
+  }, [notify, refreshLinkStatus, remoteHubActive]);
 
   // Reveal window after first dark frame unless launched with --minimized
   useEffect(() => {
@@ -304,6 +424,10 @@ export function App() {
       if (incoming.action === "compress") {
         setCompressModalFormat(sett.defaultFormat || "rzx");
         setCompressModalPaths(incoming.paths);
+      } else if (incoming.action === "extract_here") {
+        for (const p of incoming.paths) {
+          await handleExtractHere(p);
+        }
       } else if (incoming.action === "extract") {
         if (incoming.paths.length === 1) {
           setExtractModalPath(incoming.paths[0]);
@@ -410,18 +534,22 @@ export function App() {
     });
 
     void (async () => {
-      const [drv, paths, sett, cm, link] = await Promise.all([
+      const [drv, paths, sett, cm, link, ver] = await Promise.all([
         api.listDrives(),
         api.getDefaultPaths(),
         api.getDesktopSettings(),
         api.getContextMenuStatus(),
         api.getLinkStatus(),
+        api.getAppVersion().catch(() => "2.7.0"),
       ]);
       setDrives(drv);
       setDefaultPaths(paths);
       setSettings(sett);
       setContextMenuEnabled(cm);
       setLinkStatus(link);
+      setAppVersion(ver);
+      void api.applyWindowSurface(sett.surface || "dark").catch(() => {});
+      void refreshHubActive();
 
       await unlistenSingleInstance;
       const startup = await api.getStartupAction();
@@ -461,17 +589,42 @@ export function App() {
       if (batchTimer) clearTimeout(batchTimer);
       void unlistenSingleInstance.then((u) => u());
     };
-  }, [dispatchIncomingAction]);
+  }, [dispatchIncomingAction, refreshHubActive]);
 
   // Listen to LinkEvents emitted from Rust LinkServer
   useEffect(() => {
-    const unlistenPromise = listen("link-event", () => {
+    const unlistenPromise = listen<Record<string, unknown> | null>("link-event", (event) => {
       void refreshLinkStatus();
+      const payload = event.payload;
+      if (
+        payload &&
+        typeof payload === "object" &&
+        payload.type === "transferCompleted" &&
+        payload.direction === "incoming" &&
+        typeof payload.savedPath === "string" &&
+        payload.savedPath.length > 0
+      ) {
+        const txId = typeof payload.id === "string" ? payload.id : payload.savedPath;
+        if (!seenIncomingToastIdsRef.current.has(txId)) {
+          seenIncomingToastIdsRef.current.add(txId);
+          const savedPath = payload.savedPath;
+          const fileName =
+            typeof payload.fileName === "string" ? payload.fileName : getBaseName(savedPath);
+          notify(`Received ${fileName} from phone`, false, [
+            { label: "Open in App", onClick: () => openPathInApp(savedPath) },
+            { label: "Open Folder", onClick: () => void api.openInExplorer(savedPath) },
+          ]);
+        }
+      }
+    });
+    const unlistenHub = listen("hub-status-changed", () => {
+      void refreshHubActive();
     });
     return () => {
       void unlistenPromise.then((u) => u());
+      void unlistenHub.then((u) => u());
     };
-  }, [refreshLinkStatus]);
+  }, [notify, openPathInApp, refreshHubActive, refreshLinkStatus]);
 
   const handleJobProgress = useCallback((title: string, p: ProgressPayload) => {
     setActiveJob({
@@ -621,6 +774,15 @@ export function App() {
   // Global Windows keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const isCtrlOrMeta = e.ctrlKey || e.metaKey;
+      const lowerKey = e.key.toLowerCase();
+
+      if (isCtrlOrMeta && lowerKey === "k") {
+        e.preventDefault();
+        setIsCommandPaletteOpen((prev) => !prev);
+        return;
+      }
+
       const target = e.target as HTMLElement | null;
       const inInput =
         Boolean(target) &&
@@ -628,6 +790,16 @@ export function App() {
           target!.isContentEditable);
 
       if (e.key === "Escape") {
+        if (documentViewerTarget) {
+          e.preventDefault();
+          setDocumentViewerTarget(null);
+          return;
+        }
+        if (isCommandPaletteOpen) {
+          e.preventDefault();
+          setIsCommandPaletteOpen(false);
+          return;
+        }
         if (deleteConfirmPaths) {
           e.preventDefault();
           setDeleteConfirmPaths(null);
@@ -674,7 +846,9 @@ export function App() {
       if (inInput) return;
 
       const hasModalOpen = Boolean(
-        compressModalPaths ||
+        documentViewerTarget ||
+          isCommandPaletteOpen ||
+          compressModalPaths ||
           extractModalPath ||
           convertModalPaths ||
           deleteConfirmPaths ||
@@ -683,9 +857,6 @@ export function App() {
           archivesViewRef.current?.hasOpenOverlay()
       );
       if (hasModalOpen) return;
-
-      const isCtrlOrMeta = e.ctrlKey || e.metaKey;
-      const lowerKey = e.key.toLowerCase();
 
       if (isCtrlOrMeta && lowerKey === "a") {
         if (activeTab === "files" && filesCurrentPath) {
@@ -771,8 +942,10 @@ export function App() {
     compressModalPaths,
     convertModalPaths,
     deleteConfirmPaths,
+    documentViewerTarget,
     extractModalPath,
     filesCurrentPath,
+    isCommandPaletteOpen,
     openedArchivePath,
     selectedArchiveEntries.length,
     selectedFileItems.length,
@@ -795,12 +968,18 @@ export function App() {
         handleJobProgress(`Compressing to ${req.format.toUpperCase()}`, p)
       );
       if (res.ok) {
+        const outPath = res.outputPath ?? req.outputPath;
         notify(
-          `Created ${getBaseName(res.outputPath ?? req.outputPath)} (${
+          `Created ${getBaseName(outPath)} (${
             res.fileCount ?? 0
           } files · ${formatBytes(res.outputSize ?? 0)}${
             res.verified ? " · Verified" : ""
-          })`
+          })`,
+          false,
+          [
+            { label: "Open in App", onClick: () => openPathInApp(outPath) },
+            { label: "Open Folder", onClick: () => void api.openInExplorer(outPath) },
+          ]
         );
         filesViewRef.current?.refresh();
         await refreshSettings();
@@ -855,10 +1034,13 @@ export function App() {
         (p) => handleJobProgress(`Extracting ${getBaseName(opts.archivePath)}`, p)
       );
       if (res.ok) {
+        const destTarget = res.extractedPath ?? opts.destDir;
         notify(
           `Extracted ${res.extractedCount ?? 0} file(s)${
             res.healed && res.healMessage ? ` (${res.healMessage})` : ""
-          }`
+          }`,
+          false,
+          [{ label: "Open Folder", onClick: () => void api.openInExplorer(destTarget) }]
         );
         filesViewRef.current?.refresh();
         await refreshSettings();
@@ -949,15 +1131,30 @@ export function App() {
       if (cancelled) {
         notify(`Conversion cancelled (${succeeded} completed)`);
       } else if (req.srcPaths.length === 1 && succeeded === 1) {
+        const finalOut = lastOut;
         notify(
-          `Converted to ${getBaseName(lastOut)} (.${req.targetFormat}) · Verified`
+          `Converted to ${getBaseName(finalOut)} (.${req.targetFormat}) · Verified`,
+          false,
+          finalOut
+            ? [
+                { label: "Open in App", onClick: () => openPathInApp(finalOut) },
+                { label: "Open Folder", onClick: () => void api.openInExplorer(finalOut) },
+              ]
+            : undefined
         );
       } else if (failed > 0 && succeeded > 0) {
         notify(`Converted ${succeeded} archive(s), ${failed} failed`, true);
       } else if (failed > 0 && req.srcPaths.length > 1) {
         notify(`All ${failed} conversions failed`, true);
       } else if (succeeded > 0) {
-        notify(`Converted ${succeeded} archive(s) to .${req.targetFormat}`);
+        const finalOut = lastOut;
+        notify(
+          `Converted ${succeeded} archive(s) to .${req.targetFormat}`,
+          false,
+          finalOut
+            ? [{ label: "Open Folder", onClick: () => void api.openInExplorer(finalOut) }]
+            : undefined
+        );
       }
 
       filesViewRef.current?.refresh();
@@ -1148,20 +1345,34 @@ export function App() {
       : 0;
 
   return (
-    <div className="h-screen w-screen bg-[#151619] text-[#F1F3F5] flex overflow-hidden">
-      {/* Left Navigation Sidebar (216px) */}
-      <Sidebar
-        activeTab={activeTab}
-        onSelectTab={setActiveTab}
-        linkStatus={linkStatus}
-        phonePillRef={phonePillRef}
-        isPhoneDropHovered={isPhonePillDropHovered}
-        onPhoneDropHoverChange={setIsPhonePillDropHovered}
-        onDropPathsToPhone={(paths) => void handleSendPathsToDefaultPhone(paths)}
+    <div
+      data-rz-shell="true"
+      className="h-screen w-screen bg-[var(--bg-app)] text-[#F1F3F5] flex flex-col overflow-hidden transition-colors duration-150"
+    >
+      {/* Custom Frameless Title Bar (38px) */}
+      <TitleBar
+        appVersion={appVersion}
+        onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
       />
 
-      {/* Center Main Canvas */}
-      <main className="flex-1 min-w-0 flex flex-col bg-[#151619]">
+      {/* Main 3-Pane Workspace */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        {/* Left Navigation Sidebar (216px) */}
+        <Sidebar
+          activeTab={activeTab}
+          onSelectTab={setActiveTab}
+          linkStatus={linkStatus}
+          phonePillRef={phonePillRef}
+          isPhoneDropHovered={isPhonePillDropHovered}
+          onPhoneDropHoverChange={setIsPhonePillDropHovered}
+          onDropPathsToPhone={(paths) => void handleSendPathsToDefaultPhone(paths)}
+        />
+
+        {/* Center Main Canvas */}
+        <main
+          data-rz-main-canvas="true"
+          className="flex-1 min-w-0 flex flex-col bg-[var(--bg-app)] transition-colors duration-150"
+        >
         {/* Header */}
         <header className="h-14 shrink-0 px-5 border-b border-[#2A2D36] flex items-center justify-between gap-4 select-none">
           <div className="min-w-0">
@@ -1305,6 +1516,7 @@ export function App() {
                 setOpenedArchivePath(p);
                 if (p) setInspectorArchive({ path: p, name: getBaseName(p) });
               }}
+              onOpenDocument={(target) => setDocumentViewerTarget(target)}
               onSelectArchiveForInspector={(item) => setInspectorArchive(item)}
               onSelectedEntriesChange={(entries, editable) => {
                 setSelectedArchiveEntries(entries);
@@ -1344,6 +1556,7 @@ export function App() {
                 setOpenedArchivePath(p);
                 setActiveTab("archives");
               }}
+              onOpenDocument={(target) => setDocumentViewerTarget(target)}
               onCompressPaths={(paths, fmt) => {
                 setCompressModalFormat(fmt || settings.defaultFormat || "rzx");
                 setCompressModalPaths(paths);
@@ -1390,6 +1603,7 @@ export function App() {
                 );
               }}
               onSelectPeerForInspector={(peer) => setInspectorPeer(peer)}
+              onOpenInApp={openPathInApp}
               onNotify={notify}
             />
           )}
@@ -1415,11 +1629,13 @@ export function App() {
               settings={settings}
               linkConfig={linkStatus?.config ?? null}
               contextMenuEnabled={contextMenuEnabled}
+              appVersion={appVersion}
               onSaveSettings={async (next) => {
                 const saved = await api.saveDesktopSettings(next);
                 setSettings(saved);
                 notify("Settings saved");
               }}
+              onSelectSurface={handleSelectSurface}
               onUpdateLinkConfig={async (nextCfg) => {
                 const st = await api.updateLinkConfig(nextCfg);
                 setLinkStatus(st);
@@ -1461,6 +1677,9 @@ export function App() {
           setCompressModalFormat(fmt || settings.defaultFormat || "rzx");
           setCompressModalPaths(paths);
         }}
+        onReadDocument={(p) =>
+          setDocumentViewerTarget({ mode: "local", path: p, name: getBaseName(p) })
+        }
         onDeleteLocalPaths={(paths) => setDeleteConfirmPaths(paths)}
         onRenameLocalPath={() => filesViewRef.current?.triggerRename()}
         onExtractSelectedArchiveEntries={() =>
@@ -1524,6 +1743,32 @@ export function App() {
       />
 
       {/* Modals */}
+      <CommandPalette
+        open={isCommandPaletteOpen}
+        activeTab={activeTab}
+        currentSurface={settings.surface || "dark"}
+        remoteHubActive={remoteHubActive}
+        recentArchives={settings.recentArchives}
+        onClose={() => setIsCommandPaletteOpen(false)}
+        onNavigateTab={setActiveTab}
+        onToggleRemoteHub={() => void handleToggleRemoteHubFromPalette()}
+        onSelectSurface={(surf) => void handleSelectSurface(surf)}
+        onOpenArchive={(p) => openPathInApp(p)}
+        onCompressFiles={async () => {
+          const paths = await pickFiles(true);
+          if (paths.length > 0) {
+            setCompressModalFormat(settings.defaultFormat || "rzx");
+            setCompressModalPaths(paths);
+          }
+        }}
+        onConvertArchive={async () => {
+          const paths = await pickArchiveFiles(true);
+          if (paths.length > 0) {
+            setConvertModalPaths(paths);
+          }
+        }}
+      />
+
       {compressModalPaths && (
         <CompressModal
           inputPaths={compressModalPaths}
@@ -1565,25 +1810,51 @@ export function App() {
         />
       )}
 
+      {documentViewerTarget && (
+        <DocumentViewerModal
+          target={documentViewerTarget}
+          onClose={() => setDocumentViewerTarget(null)}
+          onNotify={notify}
+        />
+      )}
+
       {/* Toast Notification */}
       {toast && (
         <div
-          className={`fixed bottom-4 right-[272px] z-50 max-w-sm px-4 py-2.5 rounded-xl border shadow-xl flex items-center gap-2.5 text-[12px] font-medium ${
+          className={`fixed bottom-4 right-[272px] z-50 max-w-md px-4 py-2.5 rounded-xl border shadow-xl flex flex-wrap items-center gap-2.5 text-[12px] font-medium rz-toast-in ${
             toast.isError
               ? "bg-[#27181B] border-red-500/40 text-red-200"
               : "bg-[#1E2026] border-[#2A2D36] text-[#F1F3F5]"
           }`}
         >
-          <span className="flex-1">{toast.text}</span>
+          <span className="flex-1 min-w-[160px]">{toast.text}</span>
+          {toast.actions && toast.actions.length > 0 && (
+            <div className="flex items-center gap-1.5 shrink-0">
+              {toast.actions.map((action) => (
+                <button
+                  key={action.label}
+                  type="button"
+                  onClick={() => {
+                    setToast(null);
+                    action.onClick();
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-[var(--accent-soft)] hover:bg-[var(--accent)]/25 border border-[var(--accent)]/35 text-[var(--accent)] text-[11px] font-semibold cursor-pointer transition-colors duration-150"
+                >
+                  {action.label}
+                </button>
+              ))}
+            </div>
+          )}
           <button
             type="button"
             onClick={() => setToast(null)}
-            className="text-[#8B93A4] hover:text-white cursor-pointer"
+            className="text-[#8B93A4] hover:text-white cursor-pointer shrink-0 transition-colors duration-150"
           >
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
       )}
+      </div>
     </div>
   );
 }

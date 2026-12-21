@@ -15,6 +15,7 @@ import com.rustyzip.app.core.DefaultArchiveJobRunner
 import com.rustyzip.app.core.FakeArchiveEngine
 import com.rustyzip.app.core.Formatters
 import com.rustyzip.app.core.LinkRouteMode
+import com.rustyzip.app.core.NativeEngine
 import com.rustyzip.app.core.PairedPc
 import com.rustyzip.app.core.PcLinkManager
 import com.rustyzip.app.core.PcLinkSettings
@@ -23,6 +24,9 @@ import com.rustyzip.app.core.StorageModule
 import com.rustyzip.app.core.VaultCodec
 import com.rustyzip.app.ui.screens.ArchiveEntryTreeHelper
 import com.rustyzip.app.ui.screens.ArchiveViewerSortBy
+import com.rustyzip.app.ui.screens.RemotePcPathHelper
+import com.rustyzip.app.ui.theme.AppThemeOption
+import com.rustyzip.app.ui.theme.SurfaceMode
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1020,5 +1024,180 @@ class CoreModulesTest {
             lanRediscover = { "192.168.1.99:47821" }
         )
         assertEquals("192.168.1.99:47821" to "lan", rediscoveredWinner)
+    }
+
+    @Test
+    fun themeAndSurfaceMode_backwardsCompatibleParsingAndAllPalettes() {
+        // 4 SurfaceModes
+        assertEquals(4, SurfaceMode.entries.size)
+        assertEquals(SurfaceMode.SYSTEM, SurfaceMode.fromId(null))
+        assertEquals(SurfaceMode.SYSTEM, SurfaceMode.fromId("unknown"))
+        assertEquals(SurfaceMode.LIGHT, SurfaceMode.fromId("light"))
+        assertEquals(SurfaceMode.DARK, SurfaceMode.fromId("DARK"))
+        assertEquals(SurfaceMode.AMOLED, SurfaceMode.fromId("amoled"))
+        assertEquals(SurfaceMode.AMOLED, SurfaceMode.fromId("AMOLED_BLACK"))
+
+        // 8 curated AppThemeOptions
+        assertEquals(8, AppThemeOption.entries.size)
+        assertEquals(AppThemeOption.RUSTY_COPPER, AppThemeOption.fromId(null))
+        assertEquals(AppThemeOption.RUSTY_COPPER, AppThemeOption.fromId("nonexistent"))
+        assertEquals(AppThemeOption.WARM_AMBER, AppThemeOption.fromId("warm_amber"))
+        assertEquals(AppThemeOption.STEEL_CYAN, AppThemeOption.fromId("steel_cyan"))
+        assertEquals(AppThemeOption.ROSE_QUARTZ, AppThemeOption.fromId("ROSE_QUARTZ"))
+        assertEquals(AppThemeOption.SLATE_MONO, AppThemeOption.fromId("slate_mono"))
+        assertEquals(AppThemeOption.MATERIAL_YOU, AppThemeOption.fromId("material_you"))
+
+        // Legacy saved enum IDs remain backwards compatible
+        assertEquals(AppThemeOption.STEEL_CYAN, AppThemeOption.fromId("midnight_ocean"))
+        assertEquals(AppThemeOption.STEEL_CYAN, AppThemeOption.fromId("MIDNIGHT_OCEAN"))
+        assertEquals(AppThemeOption.MATERIAL_YOU, AppThemeOption.fromId("dynamic"))
+        assertEquals(AppThemeOption.MATERIAL_YOU, AppThemeOption.fromId("DYNAMIC"))
+    }
+
+    @Test
+    fun remotePcPathHelper_breadcrumbsParentPathAndJoin() {
+        // Windows nested path breadcrumbs
+        val winCrumbs = RemotePcPathHelper.parseBreadcrumbs("C:\\Users\\Putra\\Downloads")
+        assertEquals(listOf("C:", "Users", "Putra", "Downloads"), winCrumbs.map { it.label })
+        assertEquals(
+            listOf("C:\\", "C:\\Users", "C:\\Users\\Putra", "C:\\Users\\Putra\\Downloads"),
+            winCrumbs.map { it.path }
+        )
+
+        // Stepping up parent path -> drive root -> null (back to PC drives root)
+        assertEquals("C:\\Users\\Putra", RemotePcPathHelper.parentPath("C:\\Users\\Putra\\Downloads"))
+        assertEquals("C:\\Users", RemotePcPathHelper.parentPath("C:\\Users\\Putra"))
+        assertEquals("C:\\", RemotePcPathHelper.parentPath("C:\\Users"))
+        assertNull(RemotePcPathHelper.parentPath("C:\\"))
+        assertNull(RemotePcPathHelper.parentPath("D:"))
+
+        // Join child path respects Windows vs Unix separators
+        assertEquals("C:\\archive.rzx", RemotePcPathHelper.joinChildPath("C:\\", "archive.rzx"))
+        assertEquals("C:\\Users\\Putra\\notes.zip", RemotePcPathHelper.joinChildPath("C:\\Users\\Putra", "notes.zip"))
+        assertEquals("/home/user/data.rzx", RemotePcPathHelper.joinChildPath("/home/user", "data.rzx"))
+
+        // Unix breadcrumbs & parent
+        val unixCrumbs = RemotePcPathHelper.parseBreadcrumbs("/home/putra/docs")
+        assertEquals(listOf("/", "home", "putra", "docs"), unixCrumbs.map { it.label })
+        assertEquals("/home/putra", RemotePcPathHelper.parentPath("/home/putra/docs"))
+        assertNull(RemotePcPathHelper.parentPath("/"))
+    }
+
+    @Test
+    fun documentReader_detectsSupportedDocumentsAndPdfNames() {
+        val supported = listOf(
+            "manual.pdf", "REPORT.PDF", "docs/contract.docx", "C:\\Work\\budget.xlsx",
+            "legacy.xls", "macros.xlsm", "binary.xlsb", "calc.ods", "export.csv",
+            "data.tsv", "slides.pptx", "README.md", "notes.markdown"
+        )
+        supported.forEach { name ->
+            assertTrue("Expected supported: $name", NativeEngine.isSupportedDocumentName(name))
+        }
+
+        val unsupported = listOf(
+            "archive.zip", "vault.rzx", "photo.jpg", "video.mp4", "app.apk",
+            "no_extension", ".hidden", "trailing."
+        )
+        unsupported.forEach { name ->
+            assertFalse("Expected unsupported: $name", NativeEngine.isSupportedDocumentName(name))
+        }
+
+        assertTrue(NativeEngine.isPdfName("book.pdf"))
+        assertTrue(NativeEngine.isPdfName("folder/SCAN_2026.PDF"))
+        assertFalse(NativeEngine.isPdfName("book.docx"))
+        assertFalse(NativeEngine.isPdfName("pdf"))
+    }
+
+    @Test
+    fun documentReader_parseDocumentJson_handlesDocxSpreadsheetPptxMarkdownAndErrors() {
+        // 1. DOCX with headings, paragraph, bullet, and table
+        val docxJson = """
+            {
+              "ok": true,
+              "kind": "docx",
+              "title": "Q4 Proposal",
+              "blocks": [
+                {"kind": "h1", "text": "Executive Summary"},
+                {"kind": "p", "text": "Revenue grew 42% year over year."},
+                {"kind": "bullet", "text": "Zero-OOM PDF engine"},
+                {"kind": "table", "rows": [["Metric", "Value"], ["Users", "120K"]]}
+              ]
+            }
+        """.trimIndent()
+        val docx = NativeEngine.parseDocumentJson(docxJson)
+        assertTrue(docx.ok)
+        assertEquals("docx", docx.kind)
+        assertEquals("Q4 Proposal", docx.title)
+        assertEquals(4, docx.blocks.size)
+        assertEquals("h1", docx.blocks[0].kind)
+        assertEquals("Executive Summary", docx.blocks[0].text)
+        assertEquals("table", docx.blocks[3].kind)
+        assertEquals(listOf(listOf("Metric", "Value"), listOf("Users", "120K")), docx.blocks[3].rows)
+
+        // 2. Spreadsheet with multiple sheets & truncation flag
+        val sheetJson = """
+            {
+              "ok": true,
+              "kind": "spreadsheet",
+              "title": "Finance.xlsx",
+              "sheets": [
+                {"name": "Summary", "rows": [["Item", "Cost"], ["Cloud", "150"]], "totalRows": 2, "truncated": false},
+                {"name": "RawLog", "rows": [["ID"], ["1"]], "totalRows": 50000, "truncated": true}
+              ]
+            }
+        """.trimIndent()
+        val sheet = NativeEngine.parseDocumentJson(sheetJson)
+        assertTrue(sheet.ok)
+        assertEquals("spreadsheet", sheet.kind)
+        assertEquals(2, sheet.sheets.size)
+        assertEquals("Summary", sheet.sheets[0].name)
+        assertFalse(sheet.sheets[0].truncated)
+        assertEquals("RawLog", sheet.sheets[1].name)
+        assertEquals(50000, sheet.sheets[1].totalRows)
+        assertTrue(sheet.sheets[1].truncated)
+
+        // 3. PPTX slides
+        val pptxJson = """
+            {
+              "ok": true,
+              "kind": "pptx",
+              "title": "Deck.pptx",
+              "slides": [
+                {"number": 1, "title": "Welcome", "lines": ["RustyZip v2.7.0", "Universal Reader"]},
+                {"number": 2, "title": "Roadmap", "lines": ["Fast", "Offline"]}
+              ]
+            }
+        """.trimIndent()
+        val pptx = NativeEngine.parseDocumentJson(pptxJson)
+        assertTrue(pptx.ok)
+        assertEquals("pptx", pptx.kind)
+        assertEquals(2, pptx.slides.size)
+        assertEquals(1, pptx.slides[0].number)
+        assertEquals("Welcome", pptx.slides[0].title)
+        assertEquals(listOf("RustyZip v2.7.0", "Universal Reader"), pptx.slides[0].lines)
+
+        // 4. Markdown
+        val mdJson = """
+            {
+              "ok": true,
+              "kind": "markdown",
+              "title": "README.md",
+              "text": "# Hello\n\n- Item 1\n- Item 2"
+            }
+        """.trimIndent()
+        val md = NativeEngine.parseDocumentJson(mdJson)
+        assertTrue(md.ok)
+        assertEquals("markdown", md.kind)
+        assertEquals("README.md", md.title)
+        assertEquals("# Hello\n\n- Item 1\n- Item 2", md.text)
+
+        // 5. Error & malformed JSON
+        val errDoc = NativeEngine.parseDocumentJson("""{"ok": false, "error": "Encrypted workbook"}""")
+        assertFalse(errDoc.ok)
+        assertEquals("Encrypted workbook", errDoc.error)
+
+        val badJson = NativeEngine.parseDocumentJson("not-valid-json")
+        assertFalse(badJson.ok)
+        assertTrue(!badJson.error.isNullOrBlank())
     }
 }

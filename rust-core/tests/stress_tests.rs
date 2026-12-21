@@ -11,10 +11,13 @@ use rpr_core::archive::{
     extract_selected_entries, extract_single_entry, hash_file_fast, list_archive, modify_archive,
     modify_zip, read_entry_text, repair_archive, test_archive, CANCELLED_ERR_MARKER,
 };
+use rpr_core::doc_reader::{is_supported_document, parse_document_file, parse_document_in_archive};
 use rpr_core::format::ArchiveFormat;
 use rpr_core::link::{
-    get_local_lan_ips, list_remote_archives, pair_with_peer, peek_remote_archive, ping_peer,
-    pull_remote_entry, resolve_best_route, send_files_to_peer, LinkConfig, LinkEvent, LinkServer,
+    download_remote_file, get_local_lan_ips, list_remote_archives, list_remote_dir,
+    list_remote_drives, pair_with_peer, peek_remote_archive, ping_peer, pull_remote_entry,
+    remote_compress, remote_delete, remote_mkdir, remote_rename, resolve_best_route,
+    send_files_to_peer, send_files_to_peer_dir, LinkConfig, LinkEvent, LinkServer,
 };
 use rpr_core::media_opt::optimize_and_strip_media;
 use rpr_core::models::CompressionMode;
@@ -1540,6 +1543,8 @@ fn scenario_16_encrypted_pc_phone_link_protocol_and_security() {
         allow_lan: true,
         allow_usb: true,
         allow_p2p: false,
+        allow_full_browse: false,
+        allow_remote_delete: false,
         pin: "482913".to_string(),
         secret_hex: String::new(), // auto-generate 32-byte secret
     };
@@ -1737,6 +1742,192 @@ fn scenario_16_encrypted_pc_phone_link_protocol_and_security() {
         .is_err(),
         "pull_remote_entry outside shared_archive_dirs MUST be rejected"
     );
+
+    // 16f2. Restricted mode (allow_full_browse = false): drives return shared_archive_dirs only, outside dir & delete blocked
+    let restricted_drives = list_remote_drives(&addr, &info.secret_hex)
+        .expect("list_remote_drives restricted");
+    assert_eq!(restricted_drives.len(), 1);
+    assert_eq!(restricted_drives[0].kind, "shortcut");
+
+    let shared_entries = list_remote_dir(&addr, &info.secret_hex, &shared_dir.to_string_lossy())
+        .expect("list_remote_dir inside shared_dir");
+    assert!(shared_entries
+        .iter()
+        .any(|e| e.name == "pc_backup.rzx" && e.is_archive && !e.is_dir));
+    assert!(
+        list_remote_dir(&addr, &info.secret_hex, &outside_dir.to_string_lossy()).is_err(),
+        "list_remote_dir outside shared_archive_dirs MUST be rejected when allow_full_browse = false"
+    );
+    assert!(
+        send_files_to_peer_dir(
+            &addr,
+            &info.secret_hex,
+            "Pixel Test",
+            &[single_file.to_string_lossy().to_string()],
+            false,
+            "usb",
+            Some(&outside_dir.to_string_lossy()),
+            None,
+            None,
+        )
+        .is_err(),
+        "upload to dest_dir outside shared_archive_dirs MUST be rejected when allow_full_browse = false"
+    );
+
+    // 16f3. Full browse mode (allow_full_browse = true, allow_remote_delete = false)
+    let mut full_cfg = LinkConfig {
+        device_name: "TestPC-Desktop".to_string(),
+        save_dir: save_dir.to_string_lossy().to_string(),
+        shared_archive_dirs: vec![shared_dir.to_string_lossy().to_string()],
+        auto_accept: true,
+        auto_pack_rzx: true,
+        allow_lan: true,
+        allow_usb: true,
+        allow_p2p: false,
+        allow_full_browse: true,
+        allow_remote_delete: false,
+        pin: "482913".to_string(),
+        secret_hex: info.secret_hex.clone(),
+    };
+    server.update_config(full_cfg.clone());
+
+    let full_drives = list_remote_drives(&addr, &info.secret_hex)
+        .expect("list_remote_drives full browse");
+    assert!(
+        full_drives.iter().any(|d| d.kind == "drive"),
+        "Expected at least one drive in full browse mode, got {:?}",
+        full_drives
+    );
+
+    // list_remote_dir sorts directories first then case-insensitive alphabetical, marks archives
+    let ws_entries = list_remote_dir(&addr, &info.secret_hex, &ws.path().to_string_lossy())
+        .expect("list_remote_dir workspace");
+    let first_file_idx = ws_entries
+        .iter()
+        .position(|e| !e.is_dir)
+        .unwrap_or(ws_entries.len());
+    assert!(
+        ws_entries[..first_file_idx].iter().all(|e| e.is_dir),
+        "Directories must be sorted before files"
+    );
+    assert!(
+        ws_entries[first_file_idx..].iter().all(|e| !e.is_dir),
+        "Files must appear after directories"
+    );
+
+    // Peek outside archive now succeeds when allow_full_browse = true
+    let outside_entries = peek_remote_archive(&addr, &info.secret_hex, &outside_rzx.to_string_lossy(), None)
+        .expect("peek_remote_archive should succeed when allow_full_browse = true");
+    assert_eq!(outside_entries.iter().filter(|e| !e.is_dir).count(), 1);
+
+    // download_remote_file with progress & 100% SHA-256 verification
+    let dl_src = outside_dir.join("large_download.bin");
+    write_incompressible_file(&dl_src, 1200 * 1024, 9090); // > 2 x 512KB chunks
+    let h_dl_src = sha256_file(&dl_src);
+    let dl_progress_hits = std::sync::atomic::AtomicUsize::new(0);
+    let dl_cb = |_cur: u64, _tot: u64, _name: &str| {
+        dl_progress_hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    };
+    let downloaded_path = download_remote_file(
+        &addr,
+        &info.secret_hex,
+        &dl_src.to_string_lossy(),
+        &pull_dest.to_string_lossy(),
+        Some(&dl_cb),
+        None,
+    )
+    .expect("download_remote_file");
+    assert!(dl_progress_hits.load(std::sync::atomic::Ordering::Relaxed) >= 2);
+    assert_eq!(sha256_file(Path::new(&downloaded_path)), h_dl_src);
+
+    // Upload directly into a browsed custom dest_dir
+    let custom_dest = ws.path().join("custom_upload_dir");
+    fs::create_dir_all(&custom_dest).unwrap();
+    let tx_custom = send_files_to_peer_dir(
+        &addr,
+        &info.secret_hex,
+        "Pixel Test",
+        &[single_file.to_string_lossy().to_string()],
+        false,
+        "usb",
+        Some(&custom_dest.to_string_lossy()),
+        None,
+        None,
+    )
+    .expect("upload to specific dest_dir");
+    assert_eq!(tx_custom.len(), 1);
+    let custom_uploaded = custom_dest.join("camera_shot.bin");
+    assert!(custom_uploaded.exists());
+    assert_eq!(sha256_file(&custom_uploaded), h_single);
+
+    // remote_mkdir + clean name validation
+    assert!(remote_mkdir(&addr, &info.secret_hex, &custom_dest.to_string_lossy(), "../bad").is_err());
+    assert!(remote_mkdir(&addr, &info.secret_hex, &custom_dest.to_string_lossy(), "a/b").is_err());
+    let created_dir_str = remote_mkdir(
+        &addr,
+        &info.secret_hex,
+        &custom_dest.to_string_lossy(),
+        "new_folder",
+    )
+    .expect("remote_mkdir");
+    assert!(Path::new(&created_dir_str).is_dir());
+
+    // remote_rename + clean name validation
+    assert!(remote_rename(&addr, &info.secret_hex, &created_dir_str, "bad\\name").is_err());
+    let renamed_dir_str = remote_rename(&addr, &info.secret_hex, &created_dir_str, "renamed_folder")
+        .expect("remote_rename");
+    assert!(!Path::new(&created_dir_str).exists());
+    assert!(Path::new(&renamed_dir_str).is_dir());
+
+    // remote_compress (.rzx) with auto_verify = true on PC
+    let compressed_out = custom_dest.join("pc_made.rzx");
+    let compressed_res = remote_compress(
+        &addr,
+        &info.secret_hex,
+        &[custom_uploaded.to_string_lossy().to_string()],
+        &compressed_out.to_string_lossy(),
+        "rzx",
+        1,
+    )
+    .expect("remote_compress rzx");
+    assert!(Path::new(&compressed_res).is_file());
+    assert_eq!(test_rzx(Path::new(&compressed_res), None).expect("test remote compressed rzx"), 1);
+
+    // remote_delete MUST be rejected when allow_remote_delete = false
+    assert!(
+        remote_delete(&addr, &info.secret_hex, &compressed_res).is_err(),
+        "remote_delete MUST fail when allow_remote_delete = false"
+    );
+    assert!(Path::new(&compressed_res).exists());
+
+    // Enable allow_remote_delete = true: root drive ALWAYS rejected, normal file & folder succeed
+    full_cfg.allow_remote_delete = true;
+    server.update_config(full_cfg);
+
+    let root_path = if cfg!(windows) { r"C:\" } else { "/" };
+    assert!(
+        remote_delete(&addr, &info.secret_hex, root_path).is_err(),
+        "remote_delete on root drive MUST ALWAYS be rejected"
+    );
+    let _ = remote_delete(&addr, &info.secret_hex, &compressed_res)
+        .expect("remote_delete file when allow_remote_delete = true");
+    assert!(!Path::new(&compressed_res).exists());
+    let _ = remote_delete(&addr, &info.secret_hex, &renamed_dir_str)
+        .expect("remote_delete folder when allow_remote_delete = true");
+    assert!(!Path::new(&renamed_dir_str).exists());
+
+    // Verify cancel flag aborts download_remote_file immediately
+    let dl_cancel = AtomicBool::new(true);
+    let dl_cancel_err = download_remote_file(
+        &addr,
+        &info.secret_hex,
+        &dl_src.to_string_lossy(),
+        &pull_dest.to_string_lossy(),
+        None,
+        Some(&dl_cancel),
+    )
+    .expect_err("cancelled download must fail");
+    assert!(dl_cancel_err.to_string().contains(CANCELLED_ERR_MARKER));
 
     // Verify LinkServer status snapshot & LinkEvent::TransferCompleted
     let snap = server.status();
@@ -2062,5 +2253,258 @@ fn scenario_17_rzx_edit_selective_extract_and_convert() {
     println!(
         "[Scenario 17 Edit/Select/Convert] modify_rzx + extract_selected + zip->rzx->7z->zip SHA-256 100% OK ({}ms)",
         conv_ms
+    );
+}
+
+#[test]
+fn scenario_18_universal_document_reader() {
+    let ws = TempWorkspace::new("doc_reader");
+
+    // 18a. Build minimal valid .docx with headings, bullets, paragraph, entities, and table
+    let docx_path = ws.path().join("report.docx");
+    {
+        let file = File::create(&docx_path).expect("create docx");
+        let mut zw = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+
+        zw.start_file("[Content_Types].xml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="xml" ContentType="application/xml"/>
+</Types>"#,
+        )
+        .unwrap();
+
+        zw.start_file("word/document.xml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p>
+      <w:pPr><w:pStyle w:val="Heading1"/></w:pPr>
+      <w:r><w:t>RustyZip Q4 Report &amp; Plan</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:pPr><w:pStyle w:val="Heading2"/></w:pPr>
+      <w:r><w:t>Highlights</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:r><w:t>Zero C dependencies &lt;fast&gt; &#x2713;</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>
+      <w:r><w:t>Pure-Rust DOCX parser</w:t></w:r>
+    </w:p>
+    <w:tbl>
+      <w:tr>
+        <w:tc><w:p><w:r><w:t>Metric</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>Value</w:t></w:r></w:p></w:tc>
+      </w:tr>
+      <w:tr>
+        <w:tc><w:p><w:r><w:t>Throughput</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>450 MB/s</w:t></w:r></w:p></w:tc>
+      </w:tr>
+    </w:tbl>
+    <w:p>
+      <w:pPr><w:pStyle w:val="Heading3"/></w:pPr>
+      <w:r><w:t>Appendix</w:t></w:r>
+    </w:p>
+  </w:body>
+</w:document>"#,
+        )
+        .unwrap();
+        zw.finish().unwrap();
+    }
+
+    // 18b. Build minimal valid .pptx with slides out of lexical order (slide1, slide2, slide10)
+    let pptx_path = ws.path().join("deck.pptx");
+    {
+        let file = File::create(&pptx_path).expect("create pptx");
+        let mut zw = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+
+        zw.start_file("ppt/slides/slide10.xml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+       xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld><p:spTree><p:sp><p:txBody>
+    <a:p><a:r><a:t>Summary Slide</a:t></a:r></a:p>
+    <a:p><a:r><a:t>Sorted numerically after slide 2</a:t></a:r></a:p>
+  </p:txBody></p:sp></p:spTree></p:cSld>
+</p:sld>"#,
+        )
+        .unwrap();
+
+        zw.start_file("ppt/slides/slide1.xml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+       xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld><p:spTree><p:sp><p:txBody>
+    <a:p><a:r><a:t>Welcome &amp; Vision</a:t></a:r></a:p>
+    <a:p><a:r><a:t>Built with </a:t></a:r><a:r><a:t>Rust</a:t></a:r></a:p>
+    <a:p><a:r><a:t>Cross-platform core</a:t></a:r></a:p>
+  </p:txBody></p:sp></p:spTree></p:cSld>
+</p:sld>"#,
+        )
+        .unwrap();
+
+        zw.start_file("ppt/slides/slide2.xml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+       xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld><p:spTree><p:sp><p:txBody>
+    <a:p><a:r><a:t>Architecture</a:t></a:r></a:p>
+    <a:p><a:r><a:t>RZX + Calamine</a:t></a:r></a:p>
+  </p:txBody></p:sp></p:spTree></p:cSld>
+</p:sld>"#,
+        )
+        .unwrap();
+        zw.finish().unwrap();
+    }
+
+    // 18c. Build RFC-4180 CSV with UTF-8 BOM, quoted commas, escaped quotes, and multiline cell
+    let csv_path = ws.path().join("metrics.csv");
+    fs::write(
+        &csv_path,
+        "\u{feff}Name,Notes,Score\r\n\"Alpha, Inc.\",\"Says \"\"hi\"\"\nline2\",99\r\nBeta,Plain,42\r\n\r\n",
+    )
+    .expect("create csv");
+
+    // 18d. Markdown + text sanity check
+    let md_path = ws.path().join("notes.md");
+    fs::write(&md_path, "# Hello\n\nBody text\n").expect("create md");
+
+    assert!(is_supported_document(&docx_path));
+    assert!(is_supported_document(&pptx_path));
+    assert!(is_supported_document(&csv_path));
+    assert!(is_supported_document(&md_path));
+    assert!(is_supported_document(Path::new("book.xlsx")));
+    assert!(!is_supported_document(Path::new("photo.png")));
+
+    let verify_docx = |doc: &rpr_core::doc_reader::DocumentContent| {
+        assert!(doc.ok);
+        assert_eq!(doc.kind, "docx");
+        assert_eq!(doc.title, "RustyZip Q4 Report & Plan");
+        assert_eq!(doc.blocks.len(), 6);
+        assert_eq!(doc.blocks[0].kind, "h1");
+        assert_eq!(doc.blocks[0].text.as_deref(), Some("RustyZip Q4 Report & Plan"));
+        assert_eq!(doc.blocks[1].kind, "h2");
+        assert_eq!(doc.blocks[2].kind, "p");
+        assert_eq!(
+            doc.blocks[2].text.as_deref(),
+            Some("Zero C dependencies <fast> ✓")
+        );
+        assert_eq!(doc.blocks[3].kind, "bullet");
+        assert_eq!(doc.blocks[3].text.as_deref(), Some("Pure-Rust DOCX parser"));
+        assert_eq!(doc.blocks[4].kind, "table");
+        assert_eq!(
+            doc.blocks[4].rows.as_ref().unwrap(),
+            &vec![
+                vec!["Metric".to_string(), "Value".to_string()],
+                vec!["Throughput".to_string(), "450 MB/s".to_string()],
+            ]
+        );
+        assert_eq!(doc.blocks[5].kind, "h3");
+        assert_eq!(doc.blocks[5].text.as_deref(), Some("Appendix"));
+    };
+
+    let verify_pptx = |doc: &rpr_core::doc_reader::DocumentContent| {
+        assert!(doc.ok);
+        assert_eq!(doc.kind, "pptx");
+        assert_eq!(doc.slides.len(), 3);
+        assert_eq!(doc.slides[0].number, 1);
+        assert_eq!(doc.slides[0].title, "Welcome & Vision");
+        assert_eq!(
+            doc.slides[0].lines,
+            vec!["Built with Rust".to_string(), "Cross-platform core".to_string()]
+        );
+        assert_eq!(doc.slides[1].number, 2);
+        assert_eq!(doc.slides[1].title, "Architecture");
+        assert_eq!(doc.slides[2].number, 10);
+        assert_eq!(doc.slides[2].title, "Summary Slide");
+    };
+
+    let verify_csv = |doc: &rpr_core::doc_reader::DocumentContent| {
+        assert!(doc.ok);
+        assert_eq!(doc.kind, "spreadsheet");
+        assert_eq!(doc.sheets.len(), 1);
+        let sheet = &doc.sheets[0];
+        assert_eq!(sheet.name, "metrics");
+        assert_eq!(sheet.total_rows, 3);
+        assert!(!sheet.truncated);
+        assert_eq!(
+            sheet.rows,
+            vec![
+                vec!["Name".to_string(), "Notes".to_string(), "Score".to_string()],
+                vec![
+                    "Alpha, Inc.".to_string(),
+                    "Says \"hi\"\nline2".to_string(),
+                    "99".to_string(),
+                ],
+                vec!["Beta".to_string(), "Plain".to_string(), "42".to_string()],
+            ]
+        );
+    };
+
+    // Direct file parsing
+    let docx_doc = parse_document_file(&docx_path).expect("parse docx file");
+    verify_docx(&docx_doc);
+
+    let pptx_doc = parse_document_file(&pptx_path).expect("parse pptx file");
+    verify_pptx(&pptx_doc);
+
+    let csv_doc = parse_document_file(&csv_path).expect("parse csv file");
+    verify_csv(&csv_doc);
+
+    let md_doc = parse_document_file(&md_path).expect("parse md file");
+    assert!(md_doc.ok);
+    assert_eq!(md_doc.kind, "markdown");
+    assert_eq!(md_doc.text.as_deref(), Some("# Hello\n\nBody text\n"));
+
+    // Pack all documents into an encrypted .rzx archive and read them straight from inside!
+    let rzx_path = ws.path().join("docs_bundle.rzx");
+    let pw = "DocSecret2026!";
+    create_rzx(
+        &[docx_path, pptx_path, csv_path, md_path],
+        &rzx_path,
+        CompressionMode::Balanced,
+        Some(pw),
+        0,
+        None,
+        None,
+    )
+    .expect("pack docs into rzx");
+
+    let arch_docx =
+        parse_document_in_archive(&rzx_path, "report.docx", Some(pw)).expect("docx from rzx");
+    verify_docx(&arch_docx);
+
+    let arch_pptx =
+        parse_document_in_archive(&rzx_path, "deck.pptx", Some(pw)).expect("pptx from rzx");
+    verify_pptx(&arch_pptx);
+
+    let arch_csv =
+        parse_document_in_archive(&rzx_path, "metrics.csv", Some(pw)).expect("csv from rzx");
+    verify_csv(&arch_csv);
+
+    let arch_md =
+        parse_document_in_archive(&rzx_path, "notes.md", Some(pw)).expect("md from rzx");
+    assert_eq!(arch_md.kind, "markdown");
+    assert_eq!(arch_md.text.as_deref(), Some("# Hello\n\nBody text\n"));
+
+    // Ensure no temp extraction dirs were leaked next to the archive
+    let leaked: Vec<_> = fs::read_dir(ws.path())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().starts_with(".rpr_doc_"))
+        .collect();
+    assert!(leaked.is_empty(), "Temp doc dir leaked: {:?}", leaked);
+
+    println!(
+        "[Scenario 18 Universal Doc Reader] DOCX/PPTX/CSV/MD direct + from encrypted .rzx OK | zero leaked temp dirs"
     );
 }

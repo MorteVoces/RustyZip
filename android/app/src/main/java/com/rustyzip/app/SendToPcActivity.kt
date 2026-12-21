@@ -84,7 +84,8 @@ class SendToPcActivity : FragmentActivity() {
 
         setContent {
             val themeOption = remember { RprPrefs.getTheme(this@SendToPcActivity) }
-            RustyZipTheme(themeOption = themeOption) {
+            val surfaceMode = remember { RprPrefs.getSurfaceMode(this@SendToPcActivity) }
+            RustyZipTheme(themeOption = themeOption, surfaceMode = surfaceMode) {
                 SendToPcSheetHost(uris = sharedUris)
             }
         }

@@ -113,32 +113,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   return (
-    <aside className="w-[216px] shrink-0 bg-[#1B1D22] border-r border-[#2A2D36] flex flex-col justify-between select-none">
+    <aside className="w-[216px] shrink-0 bg-[#1B1D22] border-r border-[#2A2D36] flex flex-col justify-between select-none transition-colors duration-150">
       <div>
-        {/* Brand Header */}
-        <div className="px-4 pt-5 pb-4 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#EB8B72] to-[#C25D44] flex items-center justify-center shadow-sm border border-white/10">
-              <svg viewBox="0 0 24 24" className="w-4.5 h-4.5 text-[#151619]" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="4" y="3" width="16" height="18" rx="3" />
-                <path d="M12 3v9" />
-                <path d="M9.5 6h2.5M12 9h2.5" />
-                <rect x="10" y="13" width="4" height="4" rx="1" />
-              </svg>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <span className="text-[15px] font-semibold tracking-tight text-[#F1F3F5]">
-                RustyZip
-              </span>
-              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent)]/20">
-                v2.0
-              </span>
-            </div>
-          </div>
-        </div>
-
         {/* Navigation */}
-        <nav className="px-3 space-y-1">
+        <nav className="px-3 pt-3.5 space-y-1">
           {PRIMARY_TABS.map(renderNavItem)}
 
           <div className="my-3 border-t border-[#2A2D36]" />

@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LibraryAdd
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
@@ -94,6 +96,7 @@ import com.rustyzip.app.core.ArchiveFormat
 import com.rustyzip.app.core.FileCategory
 import com.rustyzip.app.core.FileItem
 import com.rustyzip.app.core.Formatters
+import com.rustyzip.app.core.NativeEngine
 import com.rustyzip.app.core.SortBy
 import com.rustyzip.app.core.StorageModule
 import java.io.File
@@ -731,6 +734,8 @@ private fun FileRowCard(
     val icon: ImageVector = when {
         item.isDir -> Icons.Default.Folder
         ArchiveFormat.isArchiveFile(item.name) -> Icons.Default.FolderZip
+        NativeEngine.isPdfName(item.name) -> Icons.Default.PictureAsPdf
+        NativeEngine.isSupportedDocumentName(item.name) -> Icons.Default.Description
         ext in setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "bmp") -> Icons.Default.Image
         ext in setOf("mp4", "mkv", "mov", "avi", "webm") -> Icons.Default.VideoFile
         ext in setOf("mp3", "aac", "m4a", "flac", "ogg", "wav") -> Icons.Default.AudioFile

@@ -4,6 +4,13 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,12 +35,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Android
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Contrast
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FileCopy
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
@@ -49,6 +60,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -62,9 +77,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,6 +97,7 @@ import com.rustyzip.app.core.UpdateCheckResult
 import com.rustyzip.app.ui.components.ChangelogDialog
 import com.rustyzip.app.ui.components.UpdateAvailableDialog
 import com.rustyzip.app.ui.theme.AppThemeOption
+import com.rustyzip.app.ui.theme.SurfaceMode
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -88,7 +107,9 @@ fun SettingsScreen(
     cacheSizeBytes: Long,
     defaultDestDir: File,
     currentTheme: AppThemeOption,
+    currentSurfaceMode: SurfaceMode,
     onSelectTheme: (AppThemeOption) -> Unit,
+    onSelectSurfaceMode: (SurfaceMode) -> Unit,
     onClearCache: () -> Unit,
     onChangeDefaultDir: () -> Unit,
     onOpenPasswordVault: () -> Unit,
@@ -99,11 +120,12 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
 
     val versionName = remember {
         runCatching {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.1.0"
-        }.getOrDefault("1.1.0")
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.6.0"
+        }.getOrDefault("2.6.0")
     }
     val defaultDestRelPath = remember(defaultDestDir.absolutePath) {
         StorageModule.relativePath(defaultDestDir)
@@ -112,11 +134,21 @@ fun SettingsScreen(
     var defaultRecovery by remember { mutableIntStateOf(RprPrefs.getDefaultRecoveryPercent(context)) }
     var defaultAutoVerify by remember { mutableStateOf(RprPrefs.getDefaultAutoVerify(context)) }
 
+    // All 5 categories start collapsed by default
+    var expandedAppearance by remember { mutableStateOf(false) }
+    var expandedCompression by remember { mutableStateOf(false) }
+    var expandedTools by remember { mutableStateOf(false) }
+    var expandedUpdates by remember { mutableStateOf(false) }
+    var expandedAbout by remember { mutableStateOf(false) }
+
     var showChangelog by remember { mutableStateOf(false) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var availableRelease by remember { mutableStateOf<ReleaseInfo?>(null) }
 
     BackHandler(onBack = onClose)
+
+    val appearanceSummary = "${stringResource(currentSurfaceMode.labelRes)} · ${stringResource(currentTheme.labelRes)}"
+    val compressionSummary = "$defaultDestRelPath · ${Formatters.formatSize(cacheSizeBytes)}"
 
     Scaffold(
         topBar = {
@@ -143,75 +175,114 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 1. Appearance
+            // 1. Appearance (Surface Mode + 8 Curated Accent Themes)
             item(key = "section_appearance") {
-                SettingsSection(title = stringResource(R.string.settings_section_appearance)) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.Palette,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column {
+                CollapsibleSettingsCategory(
+                    icon = Icons.Default.Palette,
+                    title = stringResource(R.string.settings_section_appearance),
+                    summary = appearanceSummary,
+                    expanded = expandedAppearance,
+                    onToggle = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        expandedAppearance = !expandedAppearance
+                    }
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        // Surface Mode selector
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.Contrast,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
                                 Text(
-                                    text = stringResource(R.string.settings_theme_title),
+                                    text = stringResource(R.string.settings_surface_mode_title),
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold
                                 )
-                                Text(
-                                    text = stringResource(R.string.settings_theme_subtitle),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                            }
+                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                val modes = SurfaceMode.entries
+                                modes.forEachIndexed { index, mode ->
+                                    SegmentedButton(
+                                        selected = mode == currentSurfaceMode,
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onSelectSurfaceMode(mode)
+                                        },
+                                        shape = SegmentedButtonDefaults.itemShape(index, modes.size)
+                                    ) {
+                                        Text(
+                                            text = stringResource(mode.labelRes),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                    }
+                                }
                             }
                         }
-                        Spacer(Modifier.height(12.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            val orderedThemes = listOf(
-                                AppThemeOption.RUSTY_COPPER,
-                                AppThemeOption.DYNAMIC,
-                                AppThemeOption.MIDNIGHT_OCEAN,
-                                AppThemeOption.EMERALD_FOREST,
-                                AppThemeOption.ROYAL_VIOLET
+
+                        HorizontalDivider()
+
+                        // 8 Curated Accent Themes
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = stringResource(R.string.settings_theme_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
                             )
-                            orderedThemes.forEach { option ->
-                                val selected = option == currentTheme
-                                FilterChip(
-                                    selected = selected,
-                                    onClick = { onSelectTheme(option) },
-                                    leadingIcon = {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(16.dp)
-                                                .clip(CircleShape)
-                                                .background(option.swatchColor)
-                                                .border(
-                                                    width = 1.dp,
-                                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
-                                                    shape = CircleShape
-                                                ),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            if (selected) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Check,
-                                                    contentDescription = null,
-                                                    tint = Color.White,
-                                                    modifier = Modifier.size(11.dp)
-                                                )
+                            Text(
+                                text = stringResource(R.string.settings_theme_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                AppThemeOption.entries.forEach { option ->
+                                    val selected = option == currentTheme
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onSelectTheme(option)
+                                        },
+                                        leadingIcon = {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(16.dp)
+                                                    .clip(CircleShape)
+                                                    .background(option.swatchColor)
+                                                    .border(
+                                                        width = 1.dp,
+                                                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+                                                        shape = CircleShape
+                                                    ),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                if (selected) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Check,
+                                                        contentDescription = null,
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(11.dp)
+                                                    )
+                                                }
                                             }
-                                        }
-                                    },
-                                    label = { Text(stringResource(option.labelRes)) }
-                                )
+                                        },
+                                        label = { Text(stringResource(option.labelRes)) }
+                                    )
+                                }
                             }
                         }
                     }
@@ -220,7 +291,16 @@ fun SettingsScreen(
 
             // 2. Compression & Storage
             item(key = "section_compression") {
-                SettingsSection(title = stringResource(R.string.settings_section_compression)) {
+                CollapsibleSettingsCategory(
+                    icon = Icons.Default.FolderZip,
+                    title = stringResource(R.string.settings_section_compression),
+                    summary = compressionSummary,
+                    expanded = expandedCompression,
+                    onToggle = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        expandedCompression = !expandedCompression
+                    }
+                ) {
                     Column {
                         // Default Output Folder
                         SettingsActionRow(
@@ -257,6 +337,7 @@ fun SettingsScreen(
                                     FilterChip(
                                         selected = defaultRecovery == pct,
                                         onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             defaultRecovery = pct
                                             RprPrefs.setDefaultRecoveryPercent(context, pct)
                                         },
@@ -272,6 +353,7 @@ fun SettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     val next = !defaultAutoVerify
                                     defaultAutoVerify = next
                                     RprPrefs.setDefaultAutoVerify(context, next)
@@ -295,6 +377,7 @@ fun SettingsScreen(
                             Switch(
                                 checked = defaultAutoVerify,
                                 onCheckedChange = { enabled ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     defaultAutoVerify = enabled
                                     RprPrefs.setDefaultAutoVerify(context, enabled)
                                 }
@@ -345,7 +428,16 @@ fun SettingsScreen(
 
             // 3. Tools & Security
             item(key = "section_tools") {
-                SettingsSection(title = stringResource(R.string.settings_section_tools)) {
+                CollapsibleSettingsCategory(
+                    icon = Icons.Default.Build,
+                    title = stringResource(R.string.settings_section_tools),
+                    summary = stringResource(R.string.settings_summary_tools),
+                    expanded = expandedTools,
+                    onToggle = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        expandedTools = !expandedTools
+                    }
+                ) {
                     Column {
                         SettingsActionRow(
                             icon = Icons.Default.Fingerprint,
@@ -373,7 +465,16 @@ fun SettingsScreen(
 
             // 4. Updates & Changelog
             item(key = "section_updates") {
-                SettingsSection(title = stringResource(R.string.settings_section_updates)) {
+                CollapsibleSettingsCategory(
+                    icon = Icons.Default.SystemUpdate,
+                    title = stringResource(R.string.settings_section_updates),
+                    summary = "v$versionName",
+                    expanded = expandedUpdates,
+                    onToggle = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        expandedUpdates = !expandedUpdates
+                    }
+                ) {
                     Column {
                         SettingsActionRow(
                             icon = Icons.Default.SystemUpdate,
@@ -433,7 +534,16 @@ fun SettingsScreen(
 
             // 5. About RustyZip
             item(key = "section_about") {
-                SettingsSection(title = stringResource(R.string.settings_section_about)) {
+                CollapsibleSettingsCategory(
+                    icon = Icons.Default.Info,
+                    title = stringResource(R.string.settings_section_about),
+                    summary = "v$versionName",
+                    expanded = expandedAbout,
+                    onToggle = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        expandedAbout = !expandedAbout
+                    }
+                ) {
                     Column {
                         Column(
                             modifier = Modifier
@@ -516,26 +626,85 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsSection(
+private fun CollapsibleSettingsCategory(
+    icon: ImageVector,
     title: String,
+    summary: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
     content: @Composable () -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(horizontal = 4.dp)
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(220),
+        label = "settings_chevron"
+    )
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         )
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-            )
-        ) {
-            content()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggle)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Icon(
+                    imageVector = Icons.Default.ExpandMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.rotate(chevronRotation)
+                )
+            }
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(tween(220)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                    content()
+                }
+            }
         }
     }
 }

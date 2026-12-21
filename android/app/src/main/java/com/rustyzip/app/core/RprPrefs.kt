@@ -2,12 +2,14 @@ package com.rustyzip.app.core
 
 import android.content.Context
 import com.rustyzip.app.ui.theme.AppThemeOption
+import com.rustyzip.app.ui.theme.SurfaceMode
 import java.io.File
 
 object RprPrefs {
     private const val PREFS_NAME = "rpr_prefs"
     private const val KEY_LAST_DEST_DIR = "last_dest_dir"
     private const val KEY_THEME = "app_theme"
+    private const val KEY_SURFACE_MODE = "app_surface_mode"
     private const val KEY_DEFAULT_RECOVERY_PERCENT = "default_recovery_percent"
     private const val KEY_DEFAULT_AUTO_VERIFY = "default_auto_verify"
 
@@ -40,6 +42,16 @@ object RprPrefs {
     fun setTheme(context: Context, theme: AppThemeOption) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putString(KEY_THEME, theme.id).apply()
+    }
+
+    fun getSurfaceMode(context: Context): SurfaceMode {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return SurfaceMode.fromId(prefs.getString(KEY_SURFACE_MODE, null))
+    }
+
+    fun setSurfaceMode(context: Context, mode: SurfaceMode) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_SURFACE_MODE, mode.id).apply()
     }
 
     /** -1 = Auto (3–5%), 0 = Off, 5 = 5%, 10 = 10% */

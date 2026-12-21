@@ -29,6 +29,8 @@ import {
   formatBytes,
   formatSpeed,
   formatTimeAgo,
+  isArchivePath,
+  isDocumentPath,
   pickFiles,
   pickFolder,
   RUSTYZIP_DRAG_MIME,
@@ -59,6 +61,7 @@ interface PhoneLinkViewProps {
   onRegenerateCreds: () => Promise<void>;
   onSendFilesToPeer: (peerAddr: string, secretHex: string, route: string, paths: string[]) => Promise<void>;
   onSelectPeerForInspector: (peer: TrustedPeer) => void;
+  onOpenInApp?: (path: string) => void;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
@@ -76,6 +79,7 @@ export const PhoneLinkView: React.FC<PhoneLinkViewProps> = ({
   onRegenerateCreds,
   onSendFilesToPeer,
   onSelectPeerForInspector,
+  onOpenInApp,
   onNotify,
 }) => {
   const [qrDataUrl, setQrDataUrl] = useState<string>("");
@@ -133,7 +137,14 @@ export const PhoneLinkView: React.FC<PhoneLinkViewProps> = ({
   };
 
   const handleToggleConfigFlag = async (
-    field: "allowLan" | "allowUsb" | "allowP2p" | "autoAccept" | "autoPackRzx"
+    field:
+      | "allowLan"
+      | "allowUsb"
+      | "allowP2p"
+      | "autoAccept"
+      | "autoPackRzx"
+      | "allowFullBrowse"
+      | "allowRemoteDelete"
   ) => {
     if (!config) return;
     await onUpdateConfig({
@@ -637,6 +648,48 @@ export const PhoneLinkView: React.FC<PhoneLinkViewProps> = ({
               </label>
             </div>
 
+            <div className="space-y-2 pt-1">
+              <label className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-[#151619] border border-[#2A2D36] cursor-pointer">
+                <div className="min-w-0">
+                  <div className="text-[12px] font-medium text-[#D1D5DB]">
+                    Allow Full PC Browse
+                  </div>
+                  <div className="text-[10.5px] text-[#8B93A4]">
+                    Lets paired phones browse drives and folders beyond shared dirs.
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={config.allowFullBrowse ?? true}
+                  onChange={() => void handleToggleConfigFlag("allowFullBrowse")}
+                  className="accent-[var(--accent)] w-4 h-4 shrink-0"
+                />
+              </label>
+
+              <label
+                className={`flex items-center justify-between gap-3 p-2.5 rounded-xl border cursor-pointer transition-colors duration-150 ${
+                  config.allowRemoteDelete
+                    ? "bg-amber-500/10 border-amber-500/35"
+                    : "bg-[#151619] border-[#2A2D36]"
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="text-[12px] font-medium text-[#D1D5DB]">
+                    Allow Remote Delete from Phone
+                  </div>
+                  <div className="text-[10.5px] text-amber-400">
+                    Warning: lets paired phones permanently delete files on this PC.
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={config.allowRemoteDelete ?? false}
+                  onChange={() => void handleToggleConfigFlag("allowRemoteDelete")}
+                  className="accent-amber-500 w-4 h-4 shrink-0"
+                />
+              </label>
+            </div>
+
             <div>
               <div className="text-[11px] font-semibold uppercase tracking-wider text-[#8B93A4] mb-1.5">
                 Incoming Save Folder
@@ -785,6 +838,23 @@ export const PhoneLinkView: React.FC<PhoneLinkViewProps> = ({
                         ? `${Math.min(100, Math.round((tx.transferredBytes / tx.totalBytes) * 100))}%`
                         : tx.status}
                     </span>
+                    {tx.savedPath && onOpenInApp && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenInApp(tx.savedPath!)}
+                        title={
+                          isArchivePath(tx.savedPath)
+                            ? "Open archive directly inside RustyZip"
+                            : isDocumentPath(tx.savedPath)
+                            ? "Read document inside RustyZip"
+                            : "Open folder in RustyZip Files tab"
+                        }
+                        className="px-2.5 py-1 rounded-lg bg-[var(--accent-soft)] hover:bg-[var(--accent)]/25 border border-[var(--accent)]/40 text-[11px] text-[var(--accent)] font-medium flex items-center gap-1 cursor-pointer"
+                      >
+                        <Eye className="w-3 h-3" />
+                        Open in App
+                      </button>
+                    )}
                     {tx.savedPath && (
                       <button
                         type="button"

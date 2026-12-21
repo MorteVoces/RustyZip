@@ -70,6 +70,7 @@ import com.rustyzip.app.core.FileCategory
 import com.rustyzip.app.core.FileItem
 import com.rustyzip.app.core.Formatters
 import com.rustyzip.app.core.JniArchiveEngine
+import com.rustyzip.app.core.NativeEngine
 import com.rustyzip.app.core.PairedPc
 import com.rustyzip.app.core.PcLinkManager
 import com.rustyzip.app.core.PcLinkSettings
@@ -96,13 +97,17 @@ import com.rustyzip.app.ui.screens.AppBackupScreen
 import com.rustyzip.app.ui.screens.ArchiveViewerScreen
 import com.rustyzip.app.ui.screens.ArchivesTab
 import com.rustyzip.app.ui.screens.ComputerTab
+import com.rustyzip.app.ui.screens.DocumentReaderScreen
+import com.rustyzip.app.ui.screens.DocumentSource
 import com.rustyzip.app.ui.screens.FileManagerTab
 import com.rustyzip.app.ui.screens.GalleryTab
 import com.rustyzip.app.ui.screens.HomeTab
 import com.rustyzip.app.ui.screens.PermissionScreen
+import com.rustyzip.app.ui.screens.RemotePcBrowserScreen
 import com.rustyzip.app.ui.screens.RemotePcScreen
 import com.rustyzip.app.ui.screens.SettingsScreen
 import com.rustyzip.app.ui.theme.RustyZipTheme
+import com.rustyzip.app.ui.theme.SurfaceMode
 import com.rustyzip.app.core.ArchiveForegroundService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -119,12 +124,14 @@ class MainActivity : FragmentActivity() {
 
     private var hasStoragePermission by mutableStateOf(false)
     private var openedArchiveFile by mutableStateOf<File?>(null)
+    private var openedDocumentSource by mutableStateOf<DocumentSource?>(null)
     private var pendingGalleryStage by mutableStateOf<Pair<File?, List<File>>?>(null)
     private var pendingDirectInstallFile by mutableStateOf<File?>(null)
     private var pendingOpenTab by mutableStateOf<Int?>(null)
-    private var pendingPcSendStage by mutableStateOf<Triple<File?, List<File>, Pair<PairedPc, PcLinkSettings>>?>(null)
-    private var pendingPcSendTarget: Pair<PairedPc, PcLinkSettings>? = null
+    private var pendingPcSendStage by mutableStateOf<Triple<File?, List<File>, Triple<PairedPc, PcLinkSettings, String?>>?>(null)
+    private var pendingPcSendTarget: Triple<PairedPc, PcLinkSettings, String?>? = null
     private var currentTheme by mutableStateOf(AppThemeOption.RUSTY_COPPER)
+    private var currentSurfaceMode by mutableStateOf(SurfaceMode.SYSTEM)
 
     private val legacyPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -241,8 +248,8 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    private fun launchPcFilePicker(pc: PairedPc, settings: PcLinkSettings) {
-        pendingPcSendTarget = pc to settings
+    private fun launchPcFilePicker(pc: PairedPc, settings: PcLinkSettings, destDir: String? = null) {
+        pendingPcSendTarget = Triple(pc, settings, destDir)
         val pickIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
             type = "*/*"
             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
@@ -257,6 +264,7 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         currentTheme = RprPrefs.getTheme(this)
+        currentSurfaceMode = RprPrefs.getSurfaceMode(this)
         hasStoragePermission = checkStoragePermission()
         requestNotificationPermissionIfNeeded()
         handleIncomingIntent(intent)
@@ -265,7 +273,7 @@ class MainActivity : FragmentActivity() {
         }
 
         setContent {
-            RustyZipTheme(themeOption = currentTheme) {
+            RustyZipTheme(themeOption = currentTheme, surfaceMode = currentSurfaceMode) {
                 MainAppContent()
             }
         }
@@ -312,9 +320,17 @@ class MainActivity : FragmentActivity() {
             lifecycleScope.launch {
                 val resolved = CacheManager.resolveArchiveUriToFile(this@MainActivity, uri)
                 if (resolved != null) {
-                    openedArchiveFile = resolved
+                    if (NativeEngine.isSupportedDocumentName(resolved.name)) {
+                        openedDocumentSource = DocumentSource.LocalFile(resolved)
+                    } else {
+                        openedArchiveFile = resolved
+                    }
                 } else {
-                    Toast.makeText(this@MainActivity, "Tidak dapat membuka arsip", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(
+                        this@MainActivity,
+                        getString(R.string.doc_reader_open_failed),
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             }
         }
@@ -359,7 +375,7 @@ class MainActivity : FragmentActivity() {
 
     @Composable
     private fun MainAppContent() {
-        if (!hasStoragePermission && openedArchiveFile == null) {
+        if (!hasStoragePermission && openedArchiveFile == null && openedDocumentSource == null) {
             PermissionScreen(onRequestPermission = ::requestStoragePermission)
             return
         }
@@ -426,6 +442,8 @@ class MainActivity : FragmentActivity() {
         var showDuplicateFinder by remember { mutableStateOf(false) }
         var showAppBackupScreen by remember { mutableStateOf(false) }
         var remoteControlTarget by remember { mutableStateOf<Pair<PairedPc, PcLinkSettings>?>(null) }
+        var remoteBrowserTarget by remember { mutableStateOf<Pair<PairedPc, PcLinkSettings>?>(null) }
+        var remoteBrowserRefreshTick by remember { mutableIntStateOf(0) }
         var pendingInstallPackageFile by remember { mutableStateOf<File?>(null) }
         var apkInstallStatus by remember { mutableStateOf<String?>(null) }
         var cacheSizeBytes by remember { mutableStateOf(0L) }
@@ -435,6 +453,31 @@ class MainActivity : FragmentActivity() {
         LaunchedEffect(openedArchiveFile) {
             if (openedArchiveFile != null) {
                 lastViewedArchive = openedArchiveFile
+            }
+        }
+
+        var lastViewedDocument by remember { mutableStateOf<DocumentSource?>(null) }
+        LaunchedEffect(openedDocumentSource) {
+            if (openedDocumentSource != null) {
+                lastViewedDocument = openedDocumentSource
+            }
+        }
+
+        fun openExternallyWithToast(file: File) {
+            ExternalLauncher.openFileExternally(this@MainActivity, file).onFailure {
+                Toast.makeText(
+                    this@MainActivity,
+                    "Tidak ada aplikasi yang dapat membuka ${file.name}",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+
+        fun openRegularOrDocumentFile(file: File) {
+            if (NativeEngine.isSupportedDocumentName(file.name)) {
+                openedDocumentSource = DocumentSource.LocalFile(file)
+            } else {
+                openExternallyWithToast(file)
             }
         }
 
@@ -517,6 +560,7 @@ class MainActivity : FragmentActivity() {
             paths: List<String>,
             autoPackRzx: Boolean?,
             settings: PcLinkSettings,
+            destDir: String? = null,
             stageDirToClean: File? = null
         ) {
             if (paths.isEmpty()) return
@@ -542,6 +586,7 @@ class MainActivity : FragmentActivity() {
                         inputPaths = paths,
                         autoPackRzx = autoPackRzx,
                         settings = settings,
+                        destDir = destDir,
                         isCancelled = { pcTransferCancelFlag.get() },
                         onProgress = { cur, tot, name ->
                             val now = System.currentTimeMillis()
@@ -580,6 +625,9 @@ class MainActivity : FragmentActivity() {
                 withContext(Dispatchers.Main) {
                     activePcTransfer = null
                     pcTransferHistoryVersion++
+                    if (res.ok && !destDir.isNullOrBlank()) {
+                        remoteBrowserRefreshTick++
+                    }
                     Toast.makeText(appCtx, toastMsg, Toast.LENGTH_LONG).show()
                 }
             }
@@ -617,11 +665,13 @@ class MainActivity : FragmentActivity() {
             val staged = pendingPcSendStage ?: return@LaunchedEffect
             pendingPcSendStage = null
             val (stageDir, files, target) = staged
+            val (pc, cfg, destDir) = target
             startSendPathsToPc(
-                pc = target.first,
+                pc = pc,
                 paths = files.map { it.absolutePath },
-                autoPackRzx = target.second.autoPackRzx,
-                settings = target.second,
+                autoPackRzx = if (!destDir.isNullOrBlank()) false else cfg.autoPackRzx,
+                settings = cfg,
+                destDir = destDir,
                 stageDirToClean = stageDir
             )
         }
@@ -649,7 +699,7 @@ class MainActivity : FragmentActivity() {
         // Natural Back Button Hierarchy:
         // Child screens (ArchiveViewerScreen, AppBackupScreen, SettingsScreen, FileManagerTab, ArchivesTab) handle inner states first.
         // Here: Tab 1/2 -> Tab 0 (Home), Tab 0 -> Double-Back within 2s to exit.
-        BackHandler(enabled = openedArchiveFile == null && !showAppBackupScreen && !showSettings && remoteControlTarget == null) {
+        BackHandler(enabled = openedDocumentSource == null && openedArchiveFile == null && !showAppBackupScreen && !showSettings && remoteControlTarget == null && remoteBrowserTarget == null) {
             if (selectedTab != 0) {
                 selectedTab = 0
             } else {
@@ -840,13 +890,7 @@ class MainActivity : FragmentActivity() {
                                         }
                                     },
                                     onOpenRegularFile = { file ->
-                                        ExternalLauncher.openFileExternally(this@MainActivity, file).onFailure {
-                                            Toast.makeText(
-                                                this@MainActivity,
-                                                "Tidak ada aplikasi yang dapat membuka ${file.name}",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
-                                        }
+                                        openRegularOrDocumentFile(file)
                                     },
                                     onCompressSelected = { files, dir ->
                                         pendingCompressInputs = files to dir
@@ -897,8 +941,17 @@ class MainActivity : FragmentActivity() {
                                     onSendPathsToPc = { pc, paths, packRzx, cfg ->
                                         startSendPathsToPc(pc, paths, packRzx, cfg)
                                     },
+                                    onBrowsePcFiles = { pc, cfg ->
+                                        remoteBrowserTarget = pc to cfg
+                                    },
                                     onOpenRemoteControl = { pc, cfg ->
                                         remoteControlTarget = pc to cfg
+                                    },
+                                    onOpenArchive = { file ->
+                                        openedArchiveFile = file
+                                    },
+                                    onOpenFile = { file ->
+                                        openRegularOrDocumentFile(file)
                                     },
                                     onOpenFolder = { dir ->
                                         currentFileDir = dir
@@ -922,9 +975,14 @@ class MainActivity : FragmentActivity() {
                     cacheSizeBytes = cacheSizeBytes,
                     defaultDestDir = defaultDestDir,
                     currentTheme = currentTheme,
+                    currentSurfaceMode = currentSurfaceMode,
                     onSelectTheme = { chosen ->
                         currentTheme = chosen
                         RprPrefs.setTheme(this@MainActivity, chosen)
+                    },
+                    onSelectSurfaceMode = { chosenMode ->
+                        currentSurfaceMode = chosenMode
+                        RprPrefs.setSurfaceMode(this@MainActivity, chosenMode)
                     },
                     onClearCache = {
                         scope.launch {
@@ -994,6 +1052,42 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
+            // Full-screen Remote PC File Explorer overlay
+            AnimatedVisibility(
+                visible = remoteBrowserTarget != null,
+                enter = fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 12 },
+                exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { it / 12 }
+            ) {
+                remoteBrowserTarget?.let { (pc, cfg) ->
+                    RemotePcBrowserScreen(
+                        pc = pc,
+                        settings = cfg,
+                        refreshTrigger = remoteBrowserRefreshTick,
+                        onUploadHere = { destPcDir ->
+                            launchPcFilePicker(pc, cfg, destDir = destPcDir)
+                        },
+                        onOpenDownloadedFile = { file ->
+                            remoteBrowserTarget = null
+                            if (ArchiveFormat.isArchiveFile(file.name)) {
+                                openedArchiveFile = file
+                            } else {
+                                openRegularOrDocumentFile(file)
+                            }
+                        },
+                        onOpenFolder = { dir ->
+                            remoteBrowserTarget = null
+                            currentFileDir = dir
+                            fileCategory = FileCategory.ALL
+                            selectedTab = 2
+                        },
+                        onTransferCompleted = {
+                            pcTransferHistoryVersion++
+                        },
+                        onClose = { remoteBrowserTarget = null }
+                    )
+                }
+            }
+
             // Full-screen Archive Viewer overlay with smooth fade + slide transition
             AnimatedVisibility(
                 visible = openedArchiveFile != null,
@@ -1005,7 +1099,24 @@ class MainActivity : FragmentActivity() {
                     ArchiveViewerScreen(
                         archiveFile = viewerFile,
                         onClose = { openedArchiveFile = null },
-                        onExtracted = { refreshAll() }
+                        onExtracted = { refreshAll() },
+                        onOpenDocument = { docSource -> openedDocumentSource = docSource }
+                    )
+                }
+            }
+
+            // Full-screen Heavy-PDF & Universal Office Document Reader overlay (v2.7.0)
+            AnimatedVisibility(
+                visible = openedDocumentSource != null,
+                enter = fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 12 },
+                exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { it / 12 }
+            ) {
+                val docSource = openedDocumentSource ?: lastViewedDocument
+                if (docSource != null) {
+                    DocumentReaderScreen(
+                        source = docSource,
+                        onClose = { openedDocumentSource = null },
+                        onOpenExternally = ::openExternallyWithToast
                     )
                 }
             }

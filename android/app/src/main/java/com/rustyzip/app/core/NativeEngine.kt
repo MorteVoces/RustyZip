@@ -131,13 +131,66 @@ data class MediaOptResult(
     val error: String? = null
 )
 
+data class DocBlock(
+    val kind: String,
+    val text: String? = null,
+    val rows: List<List<String>> = emptyList()
+)
+
+data class DocSheet(
+    val name: String,
+    val rows: List<List<String>> = emptyList(),
+    val totalRows: Int = 0,
+    val truncated: Boolean = false
+)
+
+data class DocSlide(
+    val number: Int,
+    val title: String = "",
+    val lines: List<String> = emptyList()
+)
+
+data class DocumentContent(
+    val ok: Boolean,
+    val kind: String = "",
+    val title: String = "",
+    val blocks: List<DocBlock> = emptyList(),
+    val sheets: List<DocSheet> = emptyList(),
+    val slides: List<DocSlide> = emptyList(),
+    val text: String? = null,
+    val error: String? = null
+)
+
 /**
  * Low-level JNI bridge to Rust `librpr_core.so`.
  * Prefer using the [ArchiveEngine] interface ([JniArchiveEngine]) in app code.
  */
 object NativeEngine {
     init {
-        System.loadLibrary("rpr_core")
+        try {
+            System.loadLibrary("rpr_core")
+        } catch (_: UnsatisfiedLinkError) {
+            // Allows pure-Kotlin helpers & JSON parsers to be exercised in local JVM unit tests.
+        }
+    }
+
+    private val SUPPORTED_DOCUMENT_EXTENSIONS = setOf(
+        "pdf", "docx", "xlsx", "xls", "xlsm", "xlsb", "ods", "csv", "tsv", "pptx", "md", "markdown"
+    )
+
+    fun isSupportedDocumentName(name: String): Boolean {
+        val base = name.substringAfterLast('/').substringAfterLast('\\')
+        val dot = base.lastIndexOf('.')
+        if (dot <= 0 || dot == base.lastIndex) return false
+        val ext = base.substring(dot + 1).lowercase(java.util.Locale.ROOT)
+        return ext in SUPPORTED_DOCUMENT_EXTENSIONS
+    }
+
+    fun isPdfName(name: String): Boolean {
+        val base = name.substringAfterLast('/').substringAfterLast('\\')
+        val dot = base.lastIndexOf('.')
+        if (dot <= 0 || dot == base.lastIndex) return false
+        return base.substring(dot + 1).equals("pdf", ignoreCase = true)
     }
 
     private external fun nativeListArchive(archivePath: String, password: String?): String
@@ -256,6 +309,12 @@ object NativeEngine {
     private external fun nativeLinkStartServer(configJson: String): String
     private external fun nativeLinkStopServer(): String
     private external fun nativeLinkServerStatus(): String
+    private external fun nativeLinkListRemoteDrives(addr: String, secretHex: String): String
+    private external fun nativeLinkListRemoteDir(addr: String, secretHex: String, path: String): String
+    private external fun nativeLinkDownloadRemoteFile(requestJson: String, listener: ProgressCallback?): String
+    private external fun nativeLinkRemoteFsOp(requestJson: String): String
+    private external fun nativeParseDocument(path: String): String
+    private external fun nativeParseArchiveDocument(archivePath: String, entryPath: String, password: String?): String
 
     suspend fun listArchive(archivePath: String, password: String? = null): ListResult =
         withContext(Dispatchers.IO) {
@@ -352,6 +411,13 @@ object NativeEngine {
             ExtractResult(ok = false, error = it.message ?: "Gagal mengekstrak file")
         }
     }
+
+    suspend fun extractSingleEntry(
+        archivePath: String,
+        entryPath: String,
+        destDir: String,
+        password: String? = null
+    ): ExtractResult = extractEntry(archivePath, entryPath, destDir, password)
 
     suspend fun compress(
         inputPaths: List<String>,
@@ -836,6 +902,7 @@ object NativeEngine {
         inputPaths: List<String>,
         autoPackRzx: Boolean,
         route: String,
+        destDir: String? = null,
         isCancelled: () -> Boolean = { false },
         onProgress: ((Long, Long, String) -> Unit)? = null
     ): LinkSendResult = withContext(Dispatchers.IO) {
@@ -847,6 +914,9 @@ object NativeEngine {
                 put("inputPaths", JSONArray().apply { inputPaths.forEach { put(it) } })
                 put("autoPackRzx", autoPackRzx)
                 put("route", route)
+                if (!destDir.isNullOrBlank()) {
+                    put("destDir", destDir)
+                }
             }
             val cb = if (onProgress != null) {
                 object : ProgressCallback {
@@ -1121,5 +1191,246 @@ object NativeEngine {
 
     fun linkCloseRemoteInput() {
         runCatching { nativeLinkCloseRemoteInput() }
+    }
+
+    suspend fun linkListRemoteDrives(addr: String, secretHex: String): LinkRemoteDrivesResult =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val raw = nativeLinkListRemoteDrives(addr, secretHex)
+                val obj = JSONObject(raw)
+                val ok = obj.optBoolean("ok", false)
+                if (!ok) {
+                    return@runCatching LinkRemoteDrivesResult(
+                        ok = false,
+                        error = obj.optString("error", "Gagal memuat drive PC").ifEmpty { null }
+                    )
+                }
+                val arr = obj.optJSONArray("drives") ?: JSONArray()
+                val drives = buildList(arr.length()) {
+                    for (i in 0 until arr.length()) {
+                        val d = arr.getJSONObject(i)
+                        val p = d.optString("path", "")
+                        if (p.isNotBlank()) {
+                            add(
+                                RemoteDriveItem(
+                                    name = d.optString("name", p),
+                                    path = p,
+                                    kind = d.optString("kind", "drive")
+                                )
+                            )
+                        }
+                    }
+                }
+                LinkRemoteDrivesResult(ok = true, drives = drives)
+            }.getOrElse {
+                LinkRemoteDrivesResult(ok = false, error = it.message ?: "Gagal memuat drive PC")
+            }
+        }
+
+    suspend fun linkListRemoteDir(
+        addr: String,
+        secretHex: String,
+        path: String
+    ): LinkRemoteDirResult = withContext(Dispatchers.IO) {
+        runCatching {
+            val raw = nativeLinkListRemoteDir(addr, secretHex, path)
+            val obj = JSONObject(raw)
+            val ok = obj.optBoolean("ok", false)
+            if (!ok) {
+                return@runCatching LinkRemoteDirResult(
+                    ok = false,
+                    error = obj.optString("error", "Gagal membaca folder PC").ifEmpty { null }
+                )
+            }
+            val arr = obj.optJSONArray("entries") ?: JSONArray()
+            val entries = buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val e = arr.getJSONObject(i)
+                    val p = e.optString("path", "")
+                    if (p.isNotBlank()) {
+                        add(
+                            RemoteFsEntry(
+                                name = e.optString("name", p),
+                                path = p,
+                                isDir = e.optBoolean("isDir", false),
+                                sizeBytes = e.optLong("sizeBytes", 0L),
+                                modifiedMs = e.optLong("modifiedMs", 0L),
+                                isArchive = e.optBoolean("isArchive", false)
+                            )
+                        )
+                    }
+                }
+            }
+            LinkRemoteDirResult(ok = true, entries = entries)
+        }.getOrElse {
+            LinkRemoteDirResult(ok = false, error = it.message ?: "Gagal membaca folder PC")
+        }
+    }
+
+    suspend fun linkDownloadRemoteFile(
+        addr: String,
+        secretHex: String,
+        remotePath: String,
+        destDir: String,
+        isCancelled: () -> Boolean = { false },
+        onProgress: ((Long, Long, String) -> Unit)? = null
+    ): LinkDownloadResult = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = JSONObject().apply {
+                put("addr", addr)
+                put("secretHex", secretHex)
+                put("remotePath", remotePath)
+                put("destDir", destDir)
+            }
+            val cb = object : ProgressCallback {
+                override fun onProgress(current: Long, total: Long, currentFile: String) {
+                    onProgress?.invoke(current, total, currentFile)
+                }
+
+                override fun isCancelled(): Boolean = isCancelled()
+            }
+            val raw = nativeLinkDownloadRemoteFile(req.toString(), cb)
+            val obj = JSONObject(raw)
+            LinkDownloadResult(
+                ok = obj.optBoolean("ok", false),
+                cancelled = obj.optBoolean("cancelled", false),
+                savedPath = obj.optString("savedPath", "").ifEmpty { null },
+                error = obj.optString("error", "").ifEmpty { null }
+            )
+        }.getOrElse {
+            LinkDownloadResult(ok = false, error = it.message ?: "Gagal mengunduh file dari PC")
+        }
+    }
+
+    suspend fun linkRemoteFsOp(
+        addr: String,
+        secretHex: String,
+        op: String,
+        path: String? = null,
+        parentDir: String? = null,
+        name: String? = null,
+        newName: String? = null,
+        paths: List<String>? = null,
+        outputPath: String? = null,
+        format: String? = null,
+        mode: Int? = null
+    ): LinkRemoteFsOpResult = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = JSONObject().apply {
+                put("addr", addr)
+                put("secretHex", secretHex)
+                put("op", op)
+                if (!path.isNullOrBlank()) put("path", path)
+                if (!parentDir.isNullOrBlank()) put("parentDir", parentDir)
+                if (!name.isNullOrBlank()) put("name", name)
+                if (!newName.isNullOrBlank()) put("newName", newName)
+                if (!paths.isNullOrEmpty()) {
+                    put("paths", JSONArray().apply { paths.forEach { put(it) } })
+                }
+                if (!outputPath.isNullOrBlank()) put("outputPath", outputPath)
+                if (!format.isNullOrBlank()) put("format", format)
+                if (mode != null) put("mode", mode)
+            }
+            val raw = nativeLinkRemoteFsOp(req.toString())
+            val obj = JSONObject(raw)
+            LinkRemoteFsOpResult(
+                ok = obj.optBoolean("ok", false),
+                resultPath = obj.optString("resultPath", "").ifEmpty { null },
+                message = obj.optString("message", "").ifEmpty { null },
+                error = obj.optString("error", "").ifEmpty { null }
+            )
+        }.getOrElse {
+            LinkRemoteFsOpResult(ok = false, error = it.message ?: "Operasi file PC gagal")
+        }
+    }
+
+    // ---- Universal Office & Markdown Document Reader (v2.7.0) ----
+
+    /**
+     * Pure-Kotlin JSON parser for `nativeParseDocument` / `nativeParseArchiveDocument` payloads.
+     * Works identically on Android runtime and local JVM unit tests without Robolectric.
+     */
+    fun parseDocumentJson(raw: String): DocumentContent {
+        val map = SimpleJsonParser(raw.trim()).parseObjectOrNull()
+            ?: return DocumentContent(ok = false, error = "Invalid document response")
+
+        val ok = (map["ok"] as? Boolean) ?: false
+        val error = (map["error"] as? String)?.ifBlank { null }
+        if (!ok) {
+            return DocumentContent(
+                ok = false,
+                error = error ?: "Failed to parse document"
+            )
+        }
+
+        val kind = (map["kind"] as? String).orEmpty()
+        val title = (map["title"] as? String).orEmpty()
+        val text = map["text"] as? String
+
+        val blocks = (map["blocks"] as? List<*>)?.mapNotNull { item ->
+            val b = item as? Map<*, *> ?: return@mapNotNull null
+            val bKind = (b["kind"] as? String).orEmpty()
+            val bText = b["text"] as? String
+            val bRows = parseStringMatrix(b["rows"])
+            DocBlock(kind = bKind, text = bText, rows = bRows)
+        }.orEmpty()
+
+        val sheets = (map["sheets"] as? List<*>)?.mapNotNull { item ->
+            val s = item as? Map<*, *> ?: return@mapNotNull null
+            val name = (s["name"] as? String).orEmpty()
+            val rows = parseStringMatrix(s["rows"])
+            val totalRows = (s["totalRows"] as? Number)?.toInt() ?: rows.size
+            val truncated = (s["truncated"] as? Boolean) ?: false
+            DocSheet(name = name, rows = rows, totalRows = totalRows, truncated = truncated)
+        }.orEmpty()
+
+        val slides = (map["slides"] as? List<*>)?.mapNotNull { item ->
+            val sl = item as? Map<*, *> ?: return@mapNotNull null
+            val number = (sl["number"] as? Number)?.toInt() ?: 0
+            val slTitle = (sl["title"] as? String).orEmpty()
+            val lines = (sl["lines"] as? List<*>)?.mapNotNull { it?.toString() }.orEmpty()
+            DocSlide(number = number, title = slTitle, lines = lines)
+        }.orEmpty()
+
+        return DocumentContent(
+            ok = true,
+            kind = kind,
+            title = title,
+            blocks = blocks,
+            sheets = sheets,
+            slides = slides,
+            text = text,
+            error = error
+        )
+    }
+
+    private fun parseStringMatrix(raw: Any?): List<List<String>> {
+        val outer = raw as? List<*> ?: return emptyList()
+        return outer.mapNotNull { row ->
+            val cells = row as? List<*> ?: return@mapNotNull null
+            cells.map { it?.toString().orEmpty() }
+        }
+    }
+
+    suspend fun parseDocument(path: String): DocumentContent = withContext(Dispatchers.IO) {
+        runCatching {
+            parseDocumentJson(nativeParseDocument(path))
+        }.getOrElse {
+            DocumentContent(ok = false, error = it.message ?: "Failed to parse document")
+        }
+    }
+
+    suspend fun parseArchiveDocument(
+        archivePath: String,
+        entryPath: String,
+        password: String? = null
+    ): DocumentContent = withContext(Dispatchers.IO) {
+        runCatching {
+            parseDocumentJson(
+                nativeParseArchiveDocument(archivePath, entryPath, password?.ifEmpty { null })
+            )
+        }.getOrElse {
+            DocumentContent(ok = false, error = it.message ?: "Failed to parse archive document")
+        }
     }
 }

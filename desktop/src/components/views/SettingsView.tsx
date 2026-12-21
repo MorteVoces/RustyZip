@@ -1,15 +1,21 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   Check,
+  ChevronDown,
   Download,
   ExternalLink,
   FileText,
+  HardDriveDownload,
   Laptop,
+  Moon,
   MousePointerClick,
   Palette,
   Power,
+  Puzzle,
   RefreshCw,
   Sliders,
+  Sparkles,
+  Sun,
   Trash2,
   Wifi,
 } from "lucide-react";
@@ -21,20 +27,38 @@ import {
   type GitHubUpdateInfo,
 } from "../../api/tauri";
 import { AddonsSection } from "../AddonsSection";
-import type { DesktopSettings, LinkConfig } from "../../types/rustyzip";
+import type {
+  AccentPalette,
+  DesktopSettings,
+  LinkConfig,
+  SurfaceMode,
+} from "../../types/rustyzip";
 
 interface SettingsViewProps {
   settings: DesktopSettings;
   linkConfig: LinkConfig | null;
   contextMenuEnabled: boolean;
+  appVersion: string;
   onSaveSettings: (next: DesktopSettings) => Promise<void>;
+  onSelectSurface: (surface: SurfaceMode) => Promise<void>;
   onUpdateLinkConfig: (next: LinkConfig) => Promise<void>;
   onToggleContextMenu: (enabled: boolean) => Promise<void>;
   onNotify?: (msg: string, isError?: boolean) => void;
 }
 
+const SURFACES: Array<{
+  id: SurfaceMode;
+  label: string;
+  hint: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: "dark", label: "Dark", hint: "Matte obsidian", icon: Moon },
+  { id: "light", label: "Light", hint: "Warm alabaster", icon: Sun },
+  { id: "translucent", label: "Translucent", hint: "Win11 Mica/Acrylic", icon: Sparkles },
+];
+
 const ACCENTS: Array<{
-  id: DesktopSettings["accent"];
+  id: AccentPalette;
   label: string;
   swatch: string;
 }> = [
@@ -42,22 +66,110 @@ const ACCENTS: Array<{
   { id: "amber", label: "Warm Amber", swatch: "#E59A45" },
   { id: "teal", label: "Steel Cyan", swatch: "#38BDF8" },
   { id: "emerald", label: "Emerald", swatch: "#34D399" },
+  { id: "violet", label: "Royal Violet", swatch: "#A78BFA" },
+  { id: "rose", label: "Rose Quartz", swatch: "#FB7185" },
+  { id: "slate", label: "Slate Mono", swatch: "#94A3B8" },
+  { id: "indigo", label: "Midnight Indigo", swatch: "#818CF8" },
 ];
+
+const MODE_LABELS: Record<number, string> = {
+  0: "Store",
+  1: "Smart Lossless",
+  2: "Balanced",
+  3: "Max Compression",
+};
+
+type SectionKey =
+  | "appearance"
+  | "compression"
+  | "context-menu"
+  | "tray"
+  | "phone-link"
+  | "addons"
+  | "cache"
+  | "updates";
+
+interface AccordionCardProps {
+  icon: React.ComponentType<{ className?: string }>;
+  title: string;
+  summary: string;
+  open: boolean;
+  onToggle: () => void;
+  children: React.ReactNode;
+}
+
+const AccordionCard: React.FC<AccordionCardProps> = ({
+  icon: Icon,
+  title,
+  summary,
+  open,
+  onToggle,
+  children,
+}) => {
+  return (
+    <div className="rounded-xl bg-[#1E2026] border border-[#2A2D36] overflow-hidden transition-colors duration-150">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] transition-colors duration-150 cursor-pointer"
+      >
+        <div className="flex items-center gap-2.5 min-w-0">
+          <Icon className="w-4 h-4 text-[var(--accent)] shrink-0" />
+          <span className="text-[14px] font-semibold text-[#F1F3F5] truncate">
+            {title}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2.5 shrink-0 min-w-0">
+          <span className="text-[11px] font-medium tabular-nums px-2 py-0.5 rounded-md bg-[#151619] border border-[#2A2D36] text-[#9CA3AF] truncate max-w-[230px]">
+            {summary}
+          </span>
+          <ChevronDown
+            className={`w-4 h-4 text-[#8B93A4] transition-transform duration-200 shrink-0 ${
+              open ? "rotate-180 text-[var(--accent)]" : ""
+            }`}
+          />
+        </div>
+      </button>
+
+      <div
+        className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out ${
+          open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"
+        }`}
+        aria-hidden={!open}
+      >
+        <div className="overflow-hidden">
+          <div
+            className={`px-4 pb-4 pt-3 border-t border-[#2A2D36] space-y-3 ${
+              open ? "visible" : "invisible"
+            }`}
+          >
+            {children}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
   linkConfig,
   contextMenuEnabled,
+  appVersion,
   onSaveSettings,
+  onSelectSurface,
   onUpdateLinkConfig,
   onToggleContextMenu,
   onNotify,
 }) => {
+  // All sections start collapsed by default
+  const [openSections, setOpenSections] = useState<Partial<Record<SectionKey, boolean>>>({});
   const [deviceName, setDeviceName] = useState(linkConfig?.deviceName ?? "RustyZip PC");
   const [busyMenu, setBusyMenu] = useState(false);
   const [startWithWindows, setStartWithWindows] = useState(settings.startWithWindows);
   const [busyStartup, setBusyStartup] = useState(false);
-  const [appVersion, setAppVersion] = useState("2.0.0");
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState<{
@@ -74,11 +186,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     totalBytes: 0,
   });
   const [clearingCache, setClearingCache] = useState(false);
+  const [addonsSummary, setAddonsSummary] = useState("Optional extensions");
 
   useEffect(() => {
-    void api.getAppVersion().then(setAppVersion).catch(() => {});
     void api.getIncompleteCacheInfo().then(setCacheInfo).catch(() => {});
     void api.getStartWithWindows().then(setStartWithWindows).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (linkConfig?.deviceName) {
+      setDeviceName(linkConfig.deviceName);
+    }
+  }, [linkConfig?.deviceName]);
+
+  const toggleSection = (key: SectionKey) => {
+    setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const handleAddonsCount = useCallback((installed: number, total: number) => {
+    setAddonsSummary(total > 0 ? `${installed}/${total} installed` : "Optional extensions");
   }, []);
 
   const handleCheckUpdate = async () => {
@@ -140,49 +266,123 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     });
   };
 
+  const activeSurfaceLabel =
+    SURFACES.find((s) => s.id === settings.surface)?.label ?? "Dark";
+  const activeAccentLabel =
+    ACCENTS.find((a) => a.id === settings.accent)?.label ?? "Rusty Copper";
+  const modeLabel = MODE_LABELS[settings.defaultMode] ?? "Smart Lossless";
+
+  const traySummary = `Tray ${settings.minimizeToTray ? "ON" : "OFF"} · Startup ${
+    startWithWindows ? "ON" : "OFF"
+  }`;
+
+  const linkSummary = `Auto-start ${settings.autoStartLink ? "ON" : "OFF"}${
+    linkConfig?.deviceName ? ` · ${linkConfig.deviceName}` : ""
+  }`;
+
+  const cacheSummary =
+    cacheInfo.fileCount === 0
+      ? "Clean"
+      : `${cacheInfo.fileCount} file(s) · ${formatBytes(cacheInfo.totalBytes)}`;
+
+  const updateSummary = updateInfo?.hasUpdate
+    ? `Update v${updateInfo.latestVersion}`
+    : `v${appVersion}`;
+
   return (
-    <div className="max-w-3xl space-y-4">
-      {/* Theme Accent */}
-      <div className="rounded-xl bg-[#1E2026] border border-[#2A2D36] p-4 space-y-3">
-        <div className="flex items-center gap-2">
-          <Palette className="w-4 h-4 text-[var(--accent)]" />
-          <h3 className="text-[14px] font-semibold text-[#F1F3F5]">Theme &amp; Accent</h3>
-        </div>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-          {ACCENTS.map((a) => {
-            const active = settings.accent === a.id;
-            return (
-              <button
-                key={a.id}
-                type="button"
-                onClick={() => void onSaveSettings({ ...settings, accent: a.id })}
-                className={`p-3 rounded-xl border flex items-center justify-between cursor-pointer transition-all ${
-                  active
-                    ? "bg-[var(--accent-soft)] border-[var(--accent)]"
-                    : "bg-[#151619] border-[#2A2D36] hover:border-[#3A3F4D]"
-                }`}
-              >
-                <span className="flex items-center gap-2 text-[12px] font-medium text-[#E5E7EB]">
-                  <span
-                    className="w-3.5 h-3.5 rounded-full"
-                    style={{ backgroundColor: a.swatch }}
-                  />
-                  {a.label}
-                </span>
-                {active && <Check className="w-3.5 h-3.5 text-[var(--accent)]" />}
-              </button>
-            );
-          })}
-        </div>
-      </div>
+    <div className="max-w-3xl space-y-2.5">
+      {/* 1. Theme & Appearance */}
+      <AccordionCard
+        icon={Palette}
+        title="Theme & Appearance"
+        summary={`${activeSurfaceLabel} · ${activeAccentLabel}`}
+        open={Boolean(openSections.appearance)}
+        onToggle={() => toggleSection("appearance")}
+      >
+        <div className="space-y-3">
+          <div>
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-[#8B93A4] mb-2">
+              Surface Mode
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {SURFACES.map((surf) => {
+                const Icon = surf.icon;
+                const active = settings.surface === surf.id;
+                return (
+                  <button
+                    key={surf.id}
+                    type="button"
+                    onClick={() => void onSelectSurface(surf.id)}
+                    className={`p-3 rounded-xl border text-left flex items-center justify-between gap-2 transition-all duration-150 cursor-pointer ${
+                      active
+                        ? "bg-[var(--accent-soft)] border-[var(--accent)]"
+                        : "bg-[#151619] border-[#2A2D36] hover:border-[#3A3F4D]"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Icon
+                        className={`w-4 h-4 shrink-0 ${
+                          active ? "text-[var(--accent)]" : "text-[#8B93A4]"
+                        }`}
+                      />
+                      <div className="min-w-0">
+                        <div className="text-[12.5px] font-semibold text-[#F1F3F5] truncate">
+                          {surf.label}
+                        </div>
+                        <div className="text-[10.5px] text-[#8B93A4] truncate">
+                          {surf.hint}
+                        </div>
+                      </div>
+                    </div>
+                    {active && <Check className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
-      {/* Compression Defaults */}
-      <div className="rounded-xl bg-[#1E2026] border border-[#2A2D36] p-4 space-y-3">
-        <div className="flex items-center gap-2">
-          <Sliders className="w-4 h-4 text-[var(--accent)]" />
-          <h3 className="text-[14px] font-semibold text-[#F1F3F5]">Compression Defaults</h3>
+          <div>
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-[#8B93A4] mb-2">
+              Accent Palette
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {ACCENTS.map((a) => {
+                const active = settings.accent === a.id;
+                return (
+                  <button
+                    key={a.id}
+                    type="button"
+                    onClick={() => void onSaveSettings({ ...settings, accent: a.id })}
+                    className={`p-2.5 rounded-xl border flex items-center justify-between gap-1.5 cursor-pointer transition-all duration-150 ${
+                      active
+                        ? "bg-[var(--accent-soft)] border-[var(--accent)]"
+                        : "bg-[#151619] border-[#2A2D36] hover:border-[#3A3F4D]"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 text-[12px] font-medium text-[#E5E7EB] min-w-0">
+                      <span
+                        className="w-3.5 h-3.5 rounded-full shrink-0 border border-white/10"
+                        style={{ backgroundColor: a.swatch }}
+                      />
+                      <span className="truncate">{a.label}</span>
+                    </span>
+                    {active && <Check className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
+      </AccordionCard>
 
+      {/* 2. Compression Defaults */}
+      <AccordionCard
+        icon={Sliders}
+        title="Compression Defaults"
+        summary={`.${settings.defaultFormat} · ${modeLabel}`}
+        open={Boolean(openSections.compression)}
+        onToggle={() => toggleSection("compression")}
+      >
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#8B93A4] mb-1.5">
@@ -223,54 +423,54 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </select>
           </div>
         </div>
-      </div>
+      </AccordionCard>
 
-      {/* Windows Explorer Right-Click Context Menu */}
-      <div className="rounded-xl bg-[#1E2026] border border-[#2A2D36] p-4 flex items-center justify-between gap-4">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2">
-            <MousePointerClick className="w-4 h-4 text-[var(--accent)]" />
-            <h3 className="text-[14px] font-semibold text-[#F1F3F5]">
-              Windows Explorer Right-Click Context Menu
-            </h3>
-          </div>
-          <p className="text-[12px] text-[#8B93A4]">
+      {/* 3. Windows Explorer Context Menu */}
+      <AccordionCard
+        icon={MousePointerClick}
+        title="Windows Explorer Context Menu"
+        summary={contextMenuEnabled ? "Installed" : "Not installed"}
+        open={Boolean(openSections["context-menu"])}
+        onToggle={() => toggleSection("context-menu")}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <p className="text-[12px] text-[#8B93A4] flex-1 min-w-[220px]">
             Adds <span className="text-[#D1D5DB]">Compress with RustyZip</span>,{" "}
             <span className="text-[#D1D5DB]">Extract with RustyZip</span>, and{" "}
-            <span className="text-[#D1D5DB]">Send to Phone (RustyZip)</span> to HKCU registry without requiring UAC admin prompts.
+            <span className="text-[#D1D5DB]">Send to Phone (RustyZip)</span> to HKCU registry
+            without requiring UAC admin prompts.
           </p>
+
+          <button
+            type="button"
+            disabled={busyMenu}
+            onClick={async () => {
+              setBusyMenu(true);
+              try {
+                await onToggleContextMenu(!contextMenuEnabled);
+              } finally {
+                setBusyMenu(false);
+              }
+            }}
+            className={`px-4 py-2 rounded-xl text-[12px] font-semibold shrink-0 cursor-pointer transition-colors duration-150 ${
+              contextMenuEnabled
+                ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 hover:bg-red-500/15 hover:text-red-300 hover:border-red-500/30"
+                : "bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[#151619]"
+            }`}
+          >
+            {contextMenuEnabled ? "Installed (Click to Remove)" : "Install Context Menu"}
+          </button>
         </div>
+      </AccordionCard>
 
-        <button
-          type="button"
-          disabled={busyMenu}
-          onClick={async () => {
-            setBusyMenu(true);
-            try {
-              await onToggleContextMenu(!contextMenuEnabled);
-            } finally {
-              setBusyMenu(false);
-            }
-          }}
-          className={`px-4 py-2 rounded-xl text-[12px] font-semibold shrink-0 cursor-pointer transition-colors ${
-            contextMenuEnabled
-              ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 hover:bg-red-500/15 hover:text-red-300 hover:border-red-500/30"
-              : "bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[#151619]"
-          }`}
-        >
-          {contextMenuEnabled ? "Installed (Click to Remove)" : "Install Context Menu"}
-        </button>
-      </div>
-
-      {/* System Tray & Windows Startup */}
-      <div className="rounded-xl bg-[#1E2026] border border-[#2A2D36] p-4 space-y-3">
-        <div className="flex items-center gap-2">
-          <Power className="w-4 h-4 text-[var(--accent)]" />
-          <h3 className="text-[14px] font-semibold text-[#F1F3F5]">
-            System Tray &amp; Startup
-          </h3>
-        </div>
-
+      {/* 4. System Tray & Startup */}
+      <AccordionCard
+        icon={Power}
+        title="System Tray & Startup"
+        summary={traySummary}
+        open={Boolean(openSections.tray)}
+        onToggle={() => toggleSection("tray")}
+      >
         <label className="flex items-center justify-between gap-4 cursor-pointer">
           <div>
             <div className="text-[13px] font-medium text-[#F1F3F5]">
@@ -325,21 +525,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             className="accent-[var(--accent)] w-4.5 h-4.5 cursor-pointer shrink-0"
           />
         </label>
-      </div>
+      </AccordionCard>
 
-      {/* Link Server Startup */}
-      <div className="rounded-xl bg-[#1E2026] border border-[#2A2D36] p-4 space-y-3">
+      {/* 5. Phone Link & Remote Access */}
+      <AccordionCard
+        icon={Wifi}
+        title="Phone Link & Remote Access"
+        summary={linkSummary}
+        open={Boolean(openSections["phone-link"])}
+        onToggle={() => toggleSection("phone-link")}
+      >
         <div className="flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2">
-            <Wifi className="w-4 h-4 text-[var(--accent)]" />
-            <div>
-              <h3 className="text-[14px] font-semibold text-[#F1F3F5]">
-                Auto-Start Phone Link Server on Launch
-              </h3>
-              <p className="text-[12px] text-[#8B93A4]">
-                Keep encrypted LAN &amp; USB discovery ready whenever RustyZip opens.
-              </p>
+          <div>
+            <div className="text-[13px] font-medium text-[#F1F3F5]">
+              Auto-Start Phone Link Server on Launch
             </div>
+            <p className="text-[12px] text-[#8B93A4]">
+              Keep encrypted LAN &amp; USB discovery ready whenever RustyZip opens.
+            </p>
           </div>
           <input
             type="checkbox"
@@ -350,13 +553,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 autoStartLink: e.target.checked,
               })
             }
-            className="accent-[var(--accent)] w-4.5 h-4.5 cursor-pointer"
+            className="accent-[var(--accent)] w-4.5 h-4.5 cursor-pointer shrink-0"
           />
         </div>
 
         {linkConfig && (
-          <div className="pt-2 border-t border-[#2A2D36] flex items-center gap-2">
-            <Laptop className="w-4 h-4 text-[#7C8494]" />
+          <div className="pt-3 border-t border-[#2A2D36] flex items-center gap-2">
+            <Laptop className="w-4 h-4 text-[#7C8494] shrink-0" />
             <input
               type="text"
               value={deviceName}
@@ -367,21 +570,42 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <button
               type="button"
               onClick={() => void handleApplyDeviceName()}
-              className="px-3.5 py-1.5 rounded-xl bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[12px] text-[#E5E7EB] cursor-pointer"
+              className="px-3.5 py-1.5 rounded-xl bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[12px] text-[#E5E7EB] cursor-pointer transition-colors duration-150"
             >
               Save Name
             </button>
           </div>
         )}
+      </AccordionCard>
 
-        <div className="pt-3 border-t border-[#2A2D36] flex flex-wrap items-center justify-between gap-2">
+      {/* 6. Add-on Manager */}
+      <AccordionCard
+        icon={Puzzle}
+        title="Add-on Manager"
+        summary={addonsSummary}
+        open={Boolean(openSections.addons)}
+        onToggle={() => toggleSection("addons")}
+      >
+        <AddonsSection
+          embedded
+          onNotify={onNotify}
+          onCountChange={handleAddonsCount}
+        />
+      </AccordionCard>
+
+      {/* 7. Incomplete Transfer & Update Cache */}
+      <AccordionCard
+        icon={HardDriveDownload}
+        title="Incomplete Transfer & Update Cache"
+        summary={cacheSummary}
+        open={Boolean(openSections.cache)}
+        onToggle={() => toggleSection("cache")}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-0.5">
-            <div className="text-[13px] font-medium text-[#F1F3F5]">
-              Incomplete Transfer &amp; Update Cache
-            </div>
-            <p className="text-[11px] text-[#8B93A4] tabular-nums">
+            <p className="text-[12px] text-[#8B93A4] tabular-nums">
               {cacheInfo.fileCount === 0
-                ? "No leftover partial files."
+                ? "No leftover partial transfer, add-on, or update files."
                 : `${cacheInfo.fileCount} partial file(s) · ${formatBytes(cacheInfo.totalBytes)} (kept for resume)`}
             </p>
           </div>
@@ -397,41 +621,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 setClearingCache(false);
               }
             }}
-            className="px-3 py-1.5 rounded-xl bg-[#151619] hover:bg-[#252831] disabled:opacity-45 border border-[#2A2D36] text-[12px] text-[#E5E7EB] flex items-center gap-1.5 cursor-pointer"
+            className="px-3 py-1.5 rounded-xl bg-[#151619] hover:bg-[#252831] disabled:opacity-45 border border-[#2A2D36] text-[12px] text-[#E5E7EB] flex items-center gap-1.5 cursor-pointer transition-colors duration-150"
           >
             <Trash2 className="w-3.5 h-3.5" />
             {clearingCache ? "Clearing..." : "Clear Cache"}
           </button>
         </div>
-      </div>
+      </AccordionCard>
 
-      {/* Add-ons & Remote Extensions */}
-      <AddonsSection />
-
-      {/* Updates & Changelog (GitHub Releases) */}
-      <div className="rounded-xl bg-[#1E2026] border border-[#2A2D36] p-4 space-y-3">
+      {/* 8. Updates & Changelog */}
+      <AccordionCard
+        icon={RefreshCw}
+        title="Updates & Changelog"
+        summary={updateSummary}
+        open={Boolean(openSections.updates)}
+        onToggle={() => toggleSection("updates")}
+      >
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-0.5">
-            <div className="flex items-center gap-2">
-              <RefreshCw className="w-4 h-4 text-[var(--accent)]" />
-              <h3 className="text-[14px] font-semibold text-[#F1F3F5]">
-                Updates &amp; Changelog
-              </h3>
-              <span className="px-2 py-0.5 rounded-full bg-[#151619] border border-[#2A2D36] text-[11px] font-mono text-[#9CA3AF]">
-                v{appVersion}
-              </span>
-            </div>
-            <p className="text-[12px] text-[#8B93A4]">
-              Check GitHub Releases directly for new RustyZip Desktop &amp; Android versions.
-            </p>
-          </div>
+          <p className="text-[12px] text-[#8B93A4]">
+            Check GitHub Releases directly for new RustyZip Desktop &amp; Android versions.
+          </p>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               disabled={checkingUpdate}
               onClick={() => void handleCheckUpdate()}
-              className="px-3.5 py-2 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-60 text-[#151619] text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+              className="px-3.5 py-2 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-60 text-[#151619] text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors duration-150"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? "animate-spin" : ""}`} />
               {checkingUpdate ? "Checking..." : "Check for Updates"}
@@ -439,7 +655,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <button
               type="button"
               onClick={() => void api.openExternalUrl(GITHUB_RELEASES_URL)}
-              className="px-3 py-2 rounded-xl bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[12px] text-[#D1D5DB] flex items-center gap-1.5 cursor-pointer"
+              className="px-3 py-2 rounded-xl bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[12px] text-[#D1D5DB] flex items-center gap-1.5 cursor-pointer transition-colors duration-150"
             >
               <ExternalLink className="w-3.5 h-3.5" />
               GitHub Releases
@@ -447,7 +663,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <button
               type="button"
               onClick={() => void handleToggleChangelog()}
-              className="px-3 py-2 rounded-xl bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[12px] text-[#D1D5DB] flex items-center gap-1.5 cursor-pointer"
+              className="px-3 py-2 rounded-xl bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[12px] text-[#D1D5DB] flex items-center gap-1.5 cursor-pointer transition-colors duration-150"
             >
               <FileText className="w-3.5 h-3.5" />
               {showChangelog ? "Hide Changelog" : "Changelog"}
@@ -470,7 +686,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             }`}
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-[13px] font-semibold text-[#F1F3F5]">
+              <div className="text-[13px] font-semibold text-[#F1F3F5] tabular-nums">
                 {updateInfo.hasUpdate
                   ? `New version available: v${updateInfo.latestVersion}`
                   : `You are up to date (v${updateInfo.latestVersion})`}
@@ -481,12 +697,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     type="button"
                     disabled={downloadingUpdate}
                     onClick={() => void handleDownloadAndInstall()}
-                    className="px-3 py-1.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-60 text-[#151619] text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer"
+                    className="px-3 py-1.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-60 text-[#151619] text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer tabular-nums transition-colors duration-150"
                   >
                     <Download className="w-3.5 h-3.5" />
                     {downloadingUpdate
                       ? downloadProgress && downloadProgress.total > 0
-                        ? `${Math.min(100, Math.round((downloadProgress.current / downloadProgress.total) * 100))}% (${formatBytes(downloadProgress.current)})`
+                        ? `${Math.min(
+                            100,
+                            Math.round((downloadProgress.current / downloadProgress.total) * 100)
+                          )}% (${formatBytes(downloadProgress.current)})`
                         : downloadProgress?.message || "Downloading..."
                       : `Download & Install (${formatBytes(updateInfo.installerSize)})`}
                   </button>
@@ -494,7 +713,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => void api.openExternalUrl(updateInfo.releaseUrl)}
-                  className="px-2.5 py-1.5 rounded-lg bg-[#1E2026] hover:bg-[#252831] border border-[#2A2D36] text-[11px] text-[#D1D5DB] flex items-center gap-1 cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-lg bg-[#1E2026] hover:bg-[#252831] border border-[#2A2D36] text-[11px] text-[#D1D5DB] flex items-center gap-1 cursor-pointer transition-colors duration-150"
                 >
                   <ExternalLink className="w-3 h-3" />
                   Open on GitHub
@@ -514,7 +733,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {changelogText}
           </pre>
         )}
-      </div>
+      </AccordionCard>
     </div>
   );
 };

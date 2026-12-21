@@ -61,6 +61,7 @@ mod win_impl {
             let cmd_compress = format!("{} --compress \"%1\"", exe_quoted);
             let cmd_send = format!("{} --send-to-phone \"%1\"", exe_quoted);
             let cmd_extract = format!("{} --extract \"%1\"", exe_quoted);
+            let cmd_extract_here = format!("{} --extract-here \"%1\"", exe_quoted);
 
             write_shell_verb(
                 &classes,
@@ -92,11 +93,20 @@ mod win_impl {
             )?;
 
             for ext in ARCHIVE_EXTS {
+                let path_here =
+                    format!(r"SystemFileAssociations\{}\shell\RustyZipExtractHere", ext);
+                write_shell_verb(
+                    &classes,
+                    &path_here,
+                    "Extract Here (RustyZip)",
+                    &icon_val,
+                    &cmd_extract_here,
+                )?;
                 let path = format!(r"SystemFileAssociations\{}\shell\RustyZipExtract", ext);
                 write_shell_verb(
                     &classes,
                     &path,
-                    "Extract with RustyZip",
+                    "Extract with RustyZip...",
                     &icon_val,
                     &cmd_extract,
                 )?;
@@ -108,6 +118,9 @@ mod win_impl {
             delete_shell_verb(&classes, r"Directory\shell\RustyZipCompress");
             delete_shell_verb(&classes, r"Directory\shell\RustyZipSendPhone");
             for ext in ARCHIVE_EXTS {
+                let path_here =
+                    format!(r"SystemFileAssociations\{}\shell\RustyZipExtractHere", ext);
+                delete_shell_verb(&classes, &path_here);
                 let path = format!(r"SystemFileAssociations\{}\shell\RustyZipExtract", ext);
                 delete_shell_verb(&classes, &path);
             }

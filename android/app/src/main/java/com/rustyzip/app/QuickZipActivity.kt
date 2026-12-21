@@ -78,7 +78,8 @@ class QuickZipActivity : FragmentActivity() {
 
         setContent {
             val themeOption = remember { RprPrefs.getTheme(this@QuickZipActivity) }
-            RustyZipTheme(themeOption = themeOption) {
+            val surfaceMode = remember { RprPrefs.getSurfaceMode(this@QuickZipActivity) }
+            RustyZipTheme(themeOption = themeOption, surfaceMode = surfaceMode) {
                 QuickZipSheetHost(uris = sharedUris)
             }
         }

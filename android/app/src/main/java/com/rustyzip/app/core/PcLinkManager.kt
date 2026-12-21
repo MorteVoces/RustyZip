@@ -144,6 +144,47 @@ data class LinkServerStatusResult(
     val error: String? = null
 )
 
+data class RemoteDriveItem(
+    val name: String,
+    val path: String,
+    val kind: String // "drive" | "shortcut"
+)
+
+data class RemoteFsEntry(
+    val name: String,
+    val path: String,
+    val isDir: Boolean,
+    val sizeBytes: Long,
+    val modifiedMs: Long,
+    val isArchive: Boolean
+)
+
+data class LinkRemoteDrivesResult(
+    val ok: Boolean,
+    val drives: List<RemoteDriveItem> = emptyList(),
+    val error: String? = null
+)
+
+data class LinkRemoteDirResult(
+    val ok: Boolean,
+    val entries: List<RemoteFsEntry> = emptyList(),
+    val error: String? = null
+)
+
+data class LinkDownloadResult(
+    val ok: Boolean,
+    val cancelled: Boolean = false,
+    val savedPath: String? = null,
+    val error: String? = null
+)
+
+data class LinkRemoteFsOpResult(
+    val ok: Boolean,
+    val resultPath: String? = null,
+    val message: String? = null,
+    val error: String? = null
+)
+
 object PcLinkManager {
     const val DEFAULT_PORT = 47821
     const val DEFAULT_USB_ADDR = "127.0.0.1:$DEFAULT_PORT"
@@ -763,6 +804,7 @@ object PcLinkManager {
         inputPaths: List<String>,
         autoPackRzx: Boolean? = null,
         settings: PcLinkSettings = getSettings(context),
+        destDir: String? = null,
         isCancelled: () -> Boolean = { false },
         onProgress: ((Long, Long, String) -> Unit)? = null
     ): LinkSendResult = withContext(Dispatchers.IO) {
@@ -775,6 +817,7 @@ object PcLinkManager {
             inputPaths = inputPaths,
             autoPackRzx = packRzx,
             route = route,
+            destDir = destDir,
             isCancelled = isCancelled,
             onProgress = onProgress
         )
@@ -850,13 +893,149 @@ object PcLinkManager {
     suspend fun getPhoneReceiverStatus(): LinkServerStatusResult = withContext(Dispatchers.IO) {
         NativeEngine.linkServerStatus()
     }
+
+    suspend fun listRemoteDrives(
+        pc: PairedPc,
+        settings: PcLinkSettings = PcLinkSettings(),
+        context: Context? = null
+    ): LinkRemoteDrivesResult = withContext(Dispatchers.IO) {
+        val (addr, _) = resolveRouteForOperation(context, pc, settings)
+        NativeEngine.linkListRemoteDrives(addr, pc.secretHex)
+    }
+
+    suspend fun listRemoteDir(
+        pc: PairedPc,
+        path: String,
+        settings: PcLinkSettings = PcLinkSettings(),
+        context: Context? = null
+    ): LinkRemoteDirResult = withContext(Dispatchers.IO) {
+        val (addr, _) = resolveRouteForOperation(context, pc, settings)
+        NativeEngine.linkListRemoteDir(addr, pc.secretHex, path)
+    }
+
+    suspend fun downloadRemoteFile(
+        context: Context,
+        pc: PairedPc,
+        remotePath: String,
+        destDir: String = getSettings(context).saveDir.ifBlank { defaultReceiveDir().absolutePath },
+        settings: PcLinkSettings = getSettings(context),
+        isCancelled: () -> Boolean = { false },
+        onProgress: ((Long, Long, String) -> Unit)? = null
+    ): LinkDownloadResult = withContext(Dispatchers.IO) {
+        File(destDir).mkdirs()
+        val (addr, route) = resolveRouteForOperation(context, pc, settings)
+        val startMs = System.currentTimeMillis()
+        val res = NativeEngine.linkDownloadRemoteFile(
+            addr = addr,
+            secretHex = pc.secretHex,
+            remotePath = remotePath,
+            destDir = destDir,
+            isCancelled = isCancelled,
+            onProgress = onProgress
+        )
+        if (res.ok && !res.savedPath.isNullOrBlank()) {
+            val savedFile = File(res.savedPath)
+            val size = if (savedFile.exists()) savedFile.length() else 0L
+            val elapsedSec = ((System.currentTimeMillis() - startMs).coerceAtLeast(100L)) / 1000.0
+            val speed = if (size > 0L) (size / elapsedSec).toLong() else 0L
+            appendTransferHistory(
+                context,
+                listOf(
+                    LinkTransferItem(
+                        id = "dl-${UUID.randomUUID().toString().take(10)}",
+                        direction = "recv",
+                        peerName = pc.deviceName,
+                        fileName = savedFile.name,
+                        savedPath = savedFile.absolutePath,
+                        totalBytes = size,
+                        transferredBytes = size,
+                        speedBytesPerSec = speed,
+                        status = "done",
+                        route = route,
+                        timestampMs = System.currentTimeMillis()
+                    )
+                )
+            )
+        }
+        res
+    }
+
+    suspend fun remoteFsMkdir(
+        pc: PairedPc,
+        parentDir: String,
+        name: String,
+        settings: PcLinkSettings = PcLinkSettings(),
+        context: Context? = null
+    ): LinkRemoteFsOpResult = withContext(Dispatchers.IO) {
+        val (addr, _) = resolveRouteForOperation(context, pc, settings)
+        NativeEngine.linkRemoteFsOp(
+            addr = addr,
+            secretHex = pc.secretHex,
+            op = "mkdir",
+            parentDir = parentDir,
+            name = name
+        )
+    }
+
+    suspend fun remoteFsRename(
+        pc: PairedPc,
+        path: String,
+        newName: String,
+        settings: PcLinkSettings = PcLinkSettings(),
+        context: Context? = null
+    ): LinkRemoteFsOpResult = withContext(Dispatchers.IO) {
+        val (addr, _) = resolveRouteForOperation(context, pc, settings)
+        NativeEngine.linkRemoteFsOp(
+            addr = addr,
+            secretHex = pc.secretHex,
+            op = "rename",
+            path = path,
+            newName = newName
+        )
+    }
+
+    suspend fun remoteFsDelete(
+        pc: PairedPc,
+        path: String,
+        settings: PcLinkSettings = PcLinkSettings(),
+        context: Context? = null
+    ): LinkRemoteFsOpResult = withContext(Dispatchers.IO) {
+        val (addr, _) = resolveRouteForOperation(context, pc, settings)
+        NativeEngine.linkRemoteFsOp(
+            addr = addr,
+            secretHex = pc.secretHex,
+            op = "delete",
+            path = path
+        )
+    }
+
+    suspend fun remoteFsCompress(
+        pc: PairedPc,
+        paths: List<String>,
+        outputPath: String,
+        format: String,
+        mode: Int = CompressionMode.FAST_SMART.code,
+        settings: PcLinkSettings = PcLinkSettings(),
+        context: Context? = null
+    ): LinkRemoteFsOpResult = withContext(Dispatchers.IO) {
+        val (addr, _) = resolveRouteForOperation(context, pc, settings)
+        NativeEngine.linkRemoteFsOp(
+            addr = addr,
+            secretHex = pc.secretHex,
+            op = "compress",
+            paths = paths,
+            outputPath = outputPath,
+            format = format,
+            mode = mode
+        )
+    }
 }
 
 /**
  * Minimal pure-Kotlin RFC-8259 JSON parser for objects, arrays, strings, numbers, booleans, and null.
  * Avoids Android's stubbed `org.json` in local JVM unit tests.
  */
-private class SimpleJsonParser(private val input: String) {
+internal class SimpleJsonParser(private val input: String) {
     private var pos = 0
 
     fun parseObjectOrNull(): Map<String, Any?>? {

@@ -103,6 +103,47 @@ pub fn save_desktop_settings_cmd(
     settings
 }
 
+pub fn apply_window_surface(app: &AppHandle, surface: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let win = app
+            .get_webview_window("main")
+            .ok_or_else(|| "Main window not found".to_string())?;
+        let normalized = surface.trim().to_ascii_lowercase();
+        match normalized.as_str() {
+            "translucent" => {
+                let _ = win.set_theme(Some(tauri::Theme::Dark));
+                let _ = window_vibrancy::clear_acrylic(&win);
+                if window_vibrancy::apply_mica(&win, Some(true)).is_err() {
+                    window_vibrancy::apply_acrylic(&win, Some((18, 20, 26, 175)))
+                        .map_err(|e| format!("Failed to apply translucent surface: {e}"))?;
+                }
+            }
+            "light" => {
+                let _ = window_vibrancy::clear_mica(&win);
+                let _ = window_vibrancy::clear_acrylic(&win);
+                let _ = win.set_theme(Some(tauri::Theme::Light));
+            }
+            _ => {
+                let _ = window_vibrancy::clear_mica(&win);
+                let _ = window_vibrancy::clear_acrylic(&win);
+                let _ = win.set_theme(Some(tauri::Theme::Dark));
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, surface);
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub fn apply_window_surface_cmd(app: AppHandle, surface: String) -> Result<(), String> {
+    apply_window_surface(&app, &surface)
+}
+
 #[tauri::command]
 pub fn get_default_paths_cmd(app: AppHandle) -> DefaultPathsInfo {
     let fallback_home = std::env::var_os("USERPROFILE")

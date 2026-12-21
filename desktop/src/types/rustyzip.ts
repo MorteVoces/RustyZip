@@ -180,6 +180,8 @@ export interface LinkConfig {
   allowLan: boolean;
   allowUsb: boolean;
   allowP2p: boolean;
+  allowFullBrowse: boolean;
+  allowRemoteDelete: boolean;
   pin: string;
   secretHex: string;
 }
@@ -245,8 +247,21 @@ export interface LinkStatusResponse {
   transfers: TransferRecord[];
 }
 
+export type SurfaceMode = "dark" | "light" | "translucent";
+
+export type AccentPalette =
+  | "copper"
+  | "amber"
+  | "teal"
+  | "emerald"
+  | "violet"
+  | "rose"
+  | "slate"
+  | "indigo";
+
 export interface DesktopSettings {
-  accent: "copper" | "amber" | "teal" | "emerald";
+  surface: SurfaceMode;
+  accent: AccentPalette;
   defaultFormat: string;
   defaultMode: number;
   autoStartLink: boolean;
@@ -285,7 +300,7 @@ export interface DefaultPathsInfo {
 }
 
 export interface StartupAction {
-  action: "compress" | "extract" | "send_to_phone" | "inspect";
+  action: "compress" | "extract" | "extract_here" | "send_to_phone" | "inspect";
   paths: string[];
 }
 
@@ -332,3 +347,47 @@ export type InspectorContext =
   | { kind: "files"; items: FsEntry[] }
   | { kind: "drive"; drive: DriveInfo }
   | { kind: "phone-link"; peer?: TrustedPeer };
+
+export interface DocBlock {
+  kind: string;
+  text?: string;
+  rows?: string[][];
+}
+
+export interface DocSheet {
+  name: string;
+  rows: string[][];
+  totalRows: number;
+  truncated: boolean;
+}
+
+export interface DocSlide {
+  number: number;
+  title: string;
+  lines: string[];
+}
+
+export interface DocumentContent {
+  ok: boolean;
+  kind: "docx" | "spreadsheet" | "pptx" | "markdown" | "text";
+  title: string;
+  blocks: DocBlock[];
+  sheets: DocSheet[];
+  slides: DocSlide[];
+  text?: string;
+  error?: string;
+}
+
+export type DocumentViewerTarget =
+  | {
+      mode: "local";
+      path: string;
+      name: string;
+    }
+  | {
+      mode: "archive";
+      archivePath: string;
+      entryPath: string;
+      name: string;
+      password?: string | null;
+    };

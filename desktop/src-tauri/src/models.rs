@@ -185,9 +185,15 @@ pub struct StartupAction {
     pub paths: Vec<String>,
 }
 
+fn default_surface() -> String {
+    "dark".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DesktopSettings {
+    #[serde(default = "default_surface")]
+    pub surface: String,
     pub accent: String,
     pub default_format: String,
     pub default_mode: i32,
@@ -202,6 +208,7 @@ pub struct DesktopSettings {
 impl Default for DesktopSettings {
     fn default() -> Self {
         Self {
+            surface: default_surface(),
             accent: "copper".to_string(),
             default_format: "rzx".to_string(),
             default_mode: 1,

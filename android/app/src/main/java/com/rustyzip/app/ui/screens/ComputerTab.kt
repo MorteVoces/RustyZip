@@ -95,7 +95,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -105,6 +107,7 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.rustyzip.app.R
 import com.rustyzip.app.core.ArchiveEntry
+import com.rustyzip.app.core.ArchiveFormat
 import com.rustyzip.app.core.DiscoveredPc
 import com.rustyzip.app.core.Formatters
 import com.rustyzip.app.core.LinkRouteMode
@@ -139,7 +142,10 @@ fun ComputerTab(
     onCancelTransfer: () -> Unit = {},
     onPickFilesToSend: (PairedPc, PcLinkSettings) -> Unit,
     onSendPathsToPc: (PairedPc, List<String>, Boolean, PcLinkSettings) -> Unit,
+    onBrowsePcFiles: (PairedPc, PcLinkSettings) -> Unit = { _, _ -> },
     onOpenRemoteControl: (PairedPc, PcLinkSettings) -> Unit = { _, _ -> },
+    onOpenArchive: (File) -> Unit = {},
+    onOpenFile: (File) -> Unit = {},
     onOpenFolder: (File) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -642,11 +648,25 @@ fun ComputerTab(
                         )
                     }
                     Spacer(Modifier.height(10.dp))
-                    androidx.compose.material3.FilledTonalButton(
+                    Button(
+                        enabled = activePc != null,
+                        onClick = { activePc?.let { onBrowsePcFiles(it, settings) } },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.pc_quick_browse_files),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    FilledTonalButton(
                         enabled = activePc != null,
                         onClick = { activePc?.let { onOpenRemoteControl(it, settings) } },
                         modifier = Modifier.fillMaxWidth(),
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(14.dp)
                     ) {
                         Icon(Icons.Default.TouchApp, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
@@ -663,7 +683,10 @@ fun ComputerTab(
                 TransferHistoryCard(
                     activeTransfer = activeTransfer,
                     transfers = transfers,
-                    onCancelTransfer = onCancelTransfer
+                    onCancelTransfer = onCancelTransfer,
+                    onOpenArchive = onOpenArchive,
+                    onOpenFile = onOpenFile,
+                    onOpenFolder = onOpenFolder
                 )
             }
 
@@ -851,9 +874,13 @@ private fun PcLinkMasterSwitchCard(
                 )
             }
             Spacer(Modifier.width(8.dp))
+            val haptic = LocalHapticFeedback.current
             Switch(
                 checked = serverRunning,
-                onCheckedChange = onToggle
+                onCheckedChange = { enabled ->
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggle(enabled)
+                }
             )
         }
     }
@@ -1403,7 +1430,10 @@ private fun PcQuickActionTile(
 private fun TransferHistoryCard(
     activeTransfer: ActivePcTransferState?,
     transfers: List<LinkTransferItem>,
-    onCancelTransfer: () -> Unit
+    onCancelTransfer: () -> Unit,
+    onOpenArchive: (File) -> Unit,
+    onOpenFile: (File) -> Unit,
+    onOpenFolder: (File) -> Unit
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
@@ -1475,7 +1505,7 @@ private fun TransferHistoryCard(
                                 Spacer(Modifier.width(8.dp))
                                 Text(
                                     text = "${Formatters.formatSize(activeTransfer.speedBytesPerSec)}/s",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                     color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -1494,60 +1524,121 @@ private fun TransferHistoryCard(
             } else {
                 transfers.take(8).forEach { t ->
                     val isSend = t.direction.equals("send", ignoreCase = true)
-                    Row(
+                    val localFile = remember(t.savedPath) {
+                        t.savedPath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+                    }
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Surface(
-                            color = if (isSend) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.secondaryContainer
-                            },
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.size(34.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = if (isSend) Icons.Default.Upload else Icons.Default.Download,
-                                    contentDescription = null,
-                                    tint = if (isSend) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSecondaryContainer
-                                    },
-                                    modifier = Modifier.size(18.dp)
+                            Surface(
+                                color = if (isSend) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (isSend) Icons.Default.Upload else Icons.Default.Download,
+                                        contentDescription = null,
+                                        tint = if (isSend) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        },
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = t.fileName.ifBlank { "Transfer" },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val dirLabel = if (isSend) {
+                                    stringResource(R.string.pc_direction_send)
+                                } else {
+                                    stringResource(R.string.pc_direction_recv)
+                                }
+                                val speedPart = if (t.speedBytesPerSec > 0L) {
+                                    " • ${Formatters.formatSize(t.speedBytesPerSec)}/s"
+                                } else {
+                                    ""
+                                }
+                                Text(
+                                    text = "$dirLabel • ${Formatters.formatSize(t.totalBytes)}$speedPart • ${t.route.uppercase()}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
-                        Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = t.fileName.ifBlank { "Transfer" },
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            val dirLabel = if (isSend) {
-                                stringResource(R.string.pc_direction_send)
-                            } else {
-                                stringResource(R.string.pc_direction_recv)
+
+                        if (localFile != null) {
+                            Row(
+                                modifier = Modifier.padding(start = 44.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                AssistChip(
+                                    onClick = {
+                                        when {
+                                            localFile.isDirectory -> onOpenFolder(localFile)
+                                            ArchiveFormat.isArchiveFile(localFile.name) -> onOpenArchive(localFile)
+                                            else -> onOpenFile(localFile)
+                                        }
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = if (ArchiveFormat.isArchiveFile(localFile.name)) {
+                                                Icons.Default.FolderZip
+                                            } else {
+                                                Icons.AutoMirrored.Filled.InsertDriveFile
+                                            },
+                                            contentDescription = null,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = stringResource(R.string.pc_transfer_open_in_app),
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                )
+                                val parentDir = if (localFile.isDirectory) localFile else localFile.parentFile
+                                if (parentDir != null && parentDir.exists()) {
+                                    AssistChip(
+                                        onClick = { onOpenFolder(parentDir) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Default.Folder,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        },
+                                        label = {
+                                            Text(
+                                                text = stringResource(R.string.pc_transfer_open_folder),
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        }
+                                    )
+                                }
                             }
-                            val speedPart = if (t.speedBytesPerSec > 0L) {
-                                " • ${Formatters.formatSize(t.speedBytesPerSec)}/s"
-                            } else {
-                                ""
-                            }
-                            Text(
-                                text = "$dirLabel • ${Formatters.formatSize(t.totalBytes)}$speedPart • ${t.route.uppercase()}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
                         }
                     }
                 }
@@ -1728,7 +1819,14 @@ private fun SettingToggleRow(
             )
         }
         Spacer(Modifier.width(10.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        val haptic = LocalHapticFeedback.current
+        Switch(
+            checked = checked,
+            onCheckedChange = { next ->
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onCheckedChange(next)
+            }
+        )
     }
 }
 

@@ -83,13 +83,23 @@
 
     <!-- Settings & About -->
     <string name="settings_title">Settings</string>
-    <string name="settings_theme_title">App Theme</string>
-    <string name="settings_theme_subtitle">Dark/Light follows system</string>
+    <string name="settings_theme_title">Accent Palette</string>
+    <string name="settings_theme_subtitle">Choose your preferred accent color</string>
+    <string name="settings_surface_mode_title">Surface Mode</string>
+    <string name="surface_mode_system">System</string>
+    <string name="surface_mode_light">Light</string>
+    <string name="surface_mode_dark">Dark</string>
+    <string name="surface_mode_amoled">AMOLED</string>
     <string name="theme_dynamic">Material You</string>
     <string name="theme_rusty">Rusty Copper</string>
+    <string name="theme_warm_amber">Warm Amber</string>
+    <string name="theme_steel_cyan">Steel Cyan</string>
     <string name="theme_ocean">Midnight Ocean</string>
     <string name="theme_emerald">Emerald Forest</string>
     <string name="theme_violet">Royal Violet</string>
+    <string name="theme_rose_quartz">Rose Quartz</string>
+    <string name="theme_slate_mono">Slate Mono</string>
+    <string name="settings_summary_tools">Vault · Duplicates · App Backup</string>
 
     <string name="settings_cache_title">Archive Preview Cache</string>
     <string name="settings_cache_used">Used: %1$s / 200 MB (auto LRU)</string>
@@ -475,4 +485,74 @@
     <string name="pc_tailscale_dialog_save">Save</string>
     <string name="pc_tailscale_saved_toast">Tailscale IP updated</string>
     <string name="pc_tailscale_cleared_toast">Tailscale IP cleared</string>
+
+    <!-- v2.6.0 Remote PC File Explorer & Transfer History Polish -->
+    <string name="pc_quick_browse_files">Browse PC Files</string>
+    <string name="pc_quick_browse_files_sub">Explore drives, download &amp; upload</string>
+    <string name="pc_transfer_open_in_app">Open in App</string>
+    <string name="pc_transfer_open_folder">Open Folder</string>
+
+    <string name="remote_browser_title">PC File Explorer</string>
+    <string name="remote_browser_root_label">PC</string>
+    <string name="remote_browser_shortcuts">Shortcuts</string>
+    <string name="remote_browser_drives">PC Drives</string>
+    <string name="remote_browser_loading">Loading PC files…</string>
+    <string name="remote_browser_empty_drives">No drives or shortcuts available</string>
+    <string name="remote_browser_empty_folder">This folder is empty</string>
+    <string name="remote_browser_search_hint">Filter in this folder…</string>
+    <string name="remote_browser_upload_here">Upload Here</string>
+    <string name="remote_browser_new_folder">New Folder</string>
+    <string name="remote_browser_download">Download to Phone</string>
+    <string name="remote_browser_download_archive">Download Archive</string>
+    <string name="remote_browser_peek_inside">Peek Inside Archive</string>
+    <string name="remote_browser_download_selected">Download (%1$d)</string>
+    <string name="remote_browser_compress_on_pc">Compress on PC</string>
+    <string name="remote_browser_downloading">Downloading %1$s…</string>
+    <string name="remote_browser_downloading_batch">Downloading %1$d/%2$d: %3$s</string>
+    <string name="remote_browser_download_done">Downloaded %1$s</string>
+    <string name="remote_browser_download_done_batch">Downloaded %1$d file(s)</string>
+    <string name="remote_browser_download_cancelled">Download cancelled</string>
+    <string name="remote_browser_download_failed">Download failed: %1$s</string>
+    <string name="remote_browser_new_folder_title">New Folder on PC</string>
+    <string name="remote_browser_new_folder_hint">Folder name</string>
+    <string name="remote_browser_create">Create</string>
+    <string name="remote_browser_rename_title">Rename on PC</string>
+    <string name="remote_browser_rename_hint">New name</string>
+    <string name="remote_browser_delete_title">Delete on PC?</string>
+    <string name="remote_browser_delete_message">Delete "%1$s" from your PC? This requires Remote Delete to be enabled on RustyZip Desktop.</string>
+    <string name="remote_browser_compress_title">Compress on PC</string>
+    <string name="remote_browser_compress_name_hint">Archive name</string>
+    <string name="remote_browser_compress_format">Format</string>
+    <string name="remote_browser_compress_start">Compress</string>
+    <string name="remote_browser_compressing">Compressing on PC…</string>
+    <string name="remote_browser_op_success">Done: %1$s</string>
+    <string name="remote_browser_op_failed">PC operation failed: %1$s</string>
+    <string name="remote_browser_sort_name">Name</string>
+    <string name="remote_browser_sort_size">Size</string>
+    <string name="remote_browser_sort_date">Date</string>
+    <string name="remote_browser_retry">Retry</string>
+
+    <!-- v2.7.0 Heavy-PDF & Universal Office Document Reader -->
+    <string name="doc_reader_loading">Loading document…</string>
+    <string name="doc_reader_extracting_from_archive">Extracting document from archive…</string>
+    <string name="doc_reader_open_external">Open Externally</string>
+    <string name="doc_reader_search_hint">Search in document…</string>
+    <string name="doc_reader_search_matches">%1$d matches</string>
+    <string name="doc_reader_no_matches">No matching results</string>
+    <string name="doc_reader_empty_document">Document is empty</string>
+    <string name="doc_reader_error_title">Cannot open document</string>
+    <string name="doc_reader_pdf_protected_error">This PDF is password-protected or restricted. Open it with an external PDF reader.</string>
+    <string name="doc_reader_pdf_open_error">Failed to render PDF: %1$s</string>
+    <string name="doc_reader_page_indicator">%1$d / %2$d</string>
+    <string name="doc_reader_jump_title">Jump to Page</string>
+    <string name="doc_reader_jump_hint">Page (1 – %1$d)</string>
+    <string name="doc_reader_jump_go">Go</string>
+    <string name="doc_reader_zoom_in">Zoom in</string>
+    <string name="doc_reader_zoom_out">Zoom out</string>
+    <string name="doc_reader_zoom_reset">Reset zoom</string>
+    <string name="doc_reader_slide_label">Slide %1$d</string>
+    <string name="doc_reader_sheet_rows">%1$d rows</string>
+    <string name="doc_reader_sheet_truncated">Showing %1$d of %2$d rows</string>
+    <string name="doc_reader_empty_sheet">This sheet is empty</string>
+    <string name="doc_reader_open_failed">Unable to open document</string>
 </resources>

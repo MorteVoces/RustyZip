@@ -16,10 +16,17 @@ import { api, formatBytes, type AddonInfo } from "../api/tauri";
 
 interface AddonsSectionProps {
   compact?: boolean;
+  embedded?: boolean;
   onNotify?: (text: string, isError?: boolean) => void;
+  onCountChange?: (installed: number, total: number) => void;
 }
 
-export const AddonsSection: React.FC<AddonsSectionProps> = ({ compact = false, onNotify }) => {
+export const AddonsSection: React.FC<AddonsSectionProps> = ({
+  compact = false,
+  embedded = false,
+  onNotify,
+  onCountChange,
+}) => {
   const [addons, setAddons] = useState<AddonInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -46,6 +53,13 @@ export const AddonsSection: React.FC<AddonsSectionProps> = ({ compact = false, o
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    if (onCountChange && !loading) {
+      const installedCount = addons.filter((a) => a.installed).length;
+      onCountChange(installedCount, addons.length);
+    }
+  }, [addons, loading, onCountChange]);
 
   const visibleAddons = compact ? addons.filter((a) => a.id !== "scrcpy") : addons;
 
@@ -116,32 +130,49 @@ export const AddonsSection: React.FC<AddonsSectionProps> = ({ compact = false, o
     }
   };
 
-  return (
-    <div className="rounded-xl bg-[#1E2026] border border-[#2A2D36] p-4 space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="space-y-0.5">
-          <div className="flex items-center gap-2">
-            <Puzzle className="w-4 h-4 text-[var(--accent)]" />
-            <h3 className="text-[14px] font-semibold text-[#F1F3F5]">
-              {compact ? "Multi-Device & Remote PC Add-ons" : "Add-ons & Remote Extensions"}
-            </h3>
-          </div>
+  const innerContent = (
+    <>
+      {embedded ? (
+        <div className="flex items-center justify-between gap-2">
           <p className="text-[12px] text-[#8B93A4]">
-            {compact
-              ? "Optional open-source tools downloaded on demand (resumable) to keep RustyZip lightweight."
-              : "Download optional open-source add-ons from official GitHub Releases — resumable & zero installer bloat."}
+            Download optional open-source add-ons from official GitHub Releases — resumable &amp; zero installer bloat.
           </p>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void refresh()}
+            className="px-2.5 py-1.5 rounded-lg bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[11px] text-[#D1D5DB] flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors duration-150"
+          >
+            <RefreshCw className={`w-3 h-3 ${loading ? "animate-spin" : ""}`} />
+            Refresh
+          </button>
         </div>
-        <button
-          type="button"
-          disabled={loading}
-          onClick={() => void refresh()}
-          className="px-2.5 py-1.5 rounded-lg bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[11px] text-[#D1D5DB] flex items-center gap-1.5 cursor-pointer"
-        >
-          <RefreshCw className={`w-3 h-3 ${loading ? "animate-spin" : ""}`} />
-          Refresh
-        </button>
-      </div>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-2">
+              <Puzzle className="w-4 h-4 text-[var(--accent)]" />
+              <h3 className="text-[14px] font-semibold text-[#F1F3F5]">
+                {compact ? "Multi-Device & Remote PC Add-ons" : "Add-ons & Remote Extensions"}
+              </h3>
+            </div>
+            <p className="text-[12px] text-[#8B93A4]">
+              {compact
+                ? "Optional open-source tools downloaded on demand (resumable) to keep RustyZip lightweight."
+                : "Download optional open-source add-ons from official GitHub Releases — resumable & zero installer bloat."}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void refresh()}
+            className="px-2.5 py-1.5 rounded-lg bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[11px] text-[#D1D5DB] flex items-center gap-1.5 cursor-pointer transition-colors duration-150"
+          >
+            <RefreshCw className={`w-3 h-3 ${loading ? "animate-spin" : ""}`} />
+            Refresh
+          </button>
+        </div>
+      )}
 
       {errorMsg && (
         <div className="rounded-lg bg-red-500/10 border border-red-500/30 px-3 py-2 text-[12px] text-red-300">
@@ -258,6 +289,16 @@ export const AddonsSection: React.FC<AddonsSectionProps> = ({ compact = false, o
           );
         })}
       </div>
+    </>
+  );
+
+  if (embedded) {
+    return <div className="space-y-3">{innerContent}</div>;
+  }
+
+  return (
+    <div className="rounded-xl bg-[#1E2026] border border-[#2A2D36] p-4 space-y-3">
+      {innerContent}
     </div>
   );
 };

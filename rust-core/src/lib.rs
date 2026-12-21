@@ -1,4 +1,5 @@
 pub mod archive;
+pub mod doc_reader;
 pub mod format;
 pub mod iso;
 pub mod link;
@@ -1068,6 +1069,8 @@ struct LinkSendFilesRequest {
     auto_pack_rzx: bool,
     #[serde(default)]
     route: String,
+    #[serde(default)]
+    dest_dir: Option<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -1104,6 +1107,80 @@ struct LinkPullEntryResponse {
     ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     saved_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkListDrivesResponse {
+    ok: bool,
+    drives: Vec<link::RemoteDriveItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkListDirResponse {
+    ok: bool,
+    entries: Vec<link::RemoteFsEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkDownloadRemoteFileRequest {
+    addr: String,
+    secret_hex: String,
+    remote_path: String,
+    dest_dir: String,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkDownloadRemoteFileResponse {
+    ok: bool,
+    cancelled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkRemoteFsOpRequest {
+    addr: String,
+    secret_hex: String,
+    op: String,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    parent_dir: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    new_name: Option<String>,
+    #[serde(default)]
+    paths: Option<Vec<String>>,
+    #[serde(default)]
+    output_path: Option<String>,
+    #[serde(default)]
+    format: Option<String>,
+    #[serde(default)]
+    mode: Option<u8>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkRemoteFsOpResponse {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    result_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
@@ -1333,24 +1410,26 @@ pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeLinkSendFil
                     cancel_flag.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
             };
-            link::send_files_to_peer(
+            link::send_files_to_peer_dir(
                 &req.addr,
                 &req.secret_hex,
                 &req.my_device_name,
                 &req.input_paths,
                 req.auto_pack_rzx,
                 &req.route,
+                req.dest_dir.as_deref(),
                 Some(&cb),
                 Some(&cancel_flag),
             )
         } else {
-            link::send_files_to_peer(
+            link::send_files_to_peer_dir(
                 &req.addr,
                 &req.secret_hex,
                 &req.my_device_name,
                 &req.input_paths,
                 req.auto_pack_rzx,
                 &req.route,
+                req.dest_dir.as_deref(),
                 None,
                 Some(&cancel_flag),
             )
@@ -1504,6 +1583,268 @@ pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeLinkPullRem
             ok: false,
             saved_path: None,
             error: Some("Terjadi kesalahan internal saat mengunduh entri remote".to_string()),
+        },
+    };
+    to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeLinkListRemoteDrives(
+    mut env: JNIEnv,
+    _class: JClass,
+    addr: JString,
+    secret_hex: JString,
+) -> jstring {
+    let addr_str = jstring_to_string(&mut env, &addr).unwrap_or_default();
+    let secret_str = jstring_to_string(&mut env, &secret_hex).unwrap_or_default();
+
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        link::list_remote_drives(&addr_str, &secret_str)
+    }));
+
+    let resp = match result {
+        Ok(Ok(drives)) => LinkListDrivesResponse {
+            ok: true,
+            drives,
+            error: None,
+        },
+        Ok(Err(e)) => LinkListDrivesResponse {
+            ok: false,
+            drives: Vec::new(),
+            error: Some(e.to_string()),
+        },
+        Err(_) => LinkListDrivesResponse {
+            ok: false,
+            drives: Vec::new(),
+            error: Some("Terjadi kesalahan internal saat membaca daftar drive remote".to_string()),
+        },
+    };
+    to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeLinkListRemoteDir(
+    mut env: JNIEnv,
+    _class: JClass,
+    addr: JString,
+    secret_hex: JString,
+    path: JString,
+) -> jstring {
+    let addr_str = jstring_to_string(&mut env, &addr).unwrap_or_default();
+    let secret_str = jstring_to_string(&mut env, &secret_hex).unwrap_or_default();
+    let path_str = jstring_to_string(&mut env, &path).unwrap_or_default();
+
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        link::list_remote_dir(&addr_str, &secret_str, &path_str)
+    }));
+
+    let resp = match result {
+        Ok(Ok(entries)) => LinkListDirResponse {
+            ok: true,
+            entries,
+            error: None,
+        },
+        Ok(Err(e)) => LinkListDirResponse {
+            ok: false,
+            entries: Vec::new(),
+            error: Some(e.to_string()),
+        },
+        Err(_) => LinkListDirResponse {
+            ok: false,
+            entries: Vec::new(),
+            error: Some("Terjadi kesalahan internal saat membaca folder remote".to_string()),
+        },
+    };
+    to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeLinkDownloadRemoteFile(
+    mut env: JNIEnv,
+    _class: JClass,
+    request_json: JString,
+    listener: JObject,
+) -> jstring {
+    let raw = jstring_to_string(&mut env, &request_json).unwrap_or_default();
+    let req: LinkDownloadRemoteFileRequest = match serde_json::from_str(&raw) {
+        Ok(r) => r,
+        Err(e) => {
+            let resp = LinkDownloadRemoteFileResponse {
+                ok: false,
+                cancelled: false,
+                saved_path: None,
+                error: Some(format!("Request downloadRemoteFile JSON tidak valid: {}", e)),
+            };
+            return to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default());
+        }
+    };
+
+    let has_listener = !listener.is_null();
+    let cancel_flag = std::sync::atomic::AtomicBool::new(false);
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        if has_listener {
+            let env_cell = std::cell::RefCell::new(&mut env);
+            let last_emit = std::cell::Cell::new(Instant::now() - Duration::from_secs(1));
+            let cb = |cur: u64, tot: u64, name: &str| {
+                let mut env_ref = env_cell.borrow_mut();
+                let mut last = last_emit.get();
+                let keep_going = emit_progress_and_check_cancel(
+                    &mut env_ref,
+                    &listener,
+                    &mut last,
+                    cur,
+                    tot,
+                    name,
+                );
+                last_emit.set(last);
+                if !keep_going {
+                    cancel_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            };
+            link::download_remote_file(
+                &req.addr,
+                &req.secret_hex,
+                &req.remote_path,
+                &req.dest_dir,
+                Some(&cb),
+                Some(&cancel_flag),
+            )
+        } else {
+            link::download_remote_file(
+                &req.addr,
+                &req.secret_hex,
+                &req.remote_path,
+                &req.dest_dir,
+                None,
+                Some(&cancel_flag),
+            )
+        }
+    }));
+
+    let resp = match result {
+        Ok(Ok(saved_path)) => LinkDownloadRemoteFileResponse {
+            ok: true,
+            cancelled: false,
+            saved_path: Some(saved_path),
+            error: None,
+        },
+        Ok(Err(e)) => {
+            let msg = e.to_string();
+            let is_cancelled = msg.contains(CANCELLED_ERR_MARKER);
+            LinkDownloadRemoteFileResponse {
+                ok: false,
+                cancelled: is_cancelled,
+                saved_path: None,
+                error: Some(if is_cancelled {
+                    "Dibatalkan oleh pengguna".to_string()
+                } else {
+                    msg
+                }),
+            }
+        }
+        Err(_) => LinkDownloadRemoteFileResponse {
+            ok: false,
+            cancelled: false,
+            saved_path: None,
+            error: Some("Terjadi kesalahan internal saat mengunduh file remote".to_string()),
+        },
+    };
+    to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeLinkRemoteFsOp(
+    mut env: JNIEnv,
+    _class: JClass,
+    request_json: JString,
+) -> jstring {
+    let raw = jstring_to_string(&mut env, &request_json).unwrap_or_default();
+    let req: LinkRemoteFsOpRequest = match serde_json::from_str(&raw) {
+        Ok(r) => r,
+        Err(e) => {
+            let resp = LinkRemoteFsOpResponse {
+                ok: false,
+                result_path: None,
+                message: None,
+                error: Some(format!("Request remoteFsOp JSON tidak valid: {}", e)),
+            };
+            return to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default());
+        }
+    };
+
+    let result = panic::catch_unwind(AssertUnwindSafe(|| match req.op.trim() {
+        "mkdir" => {
+            let parent_dir = req.parent_dir.as_deref().unwrap_or("").trim();
+            let name = req.name.as_deref().unwrap_or("").trim();
+            if parent_dir.is_empty() || name.is_empty() {
+                Err(anyhow::anyhow!("parentDir dan name wajib diisi untuk mkdir"))
+            } else {
+                link::remote_mkdir_detailed(&req.addr, &req.secret_hex, parent_dir, name)
+            }
+        }
+        "rename" => {
+            let path = req.path.as_deref().unwrap_or("").trim();
+            let new_name = req.new_name.as_deref().unwrap_or("").trim();
+            if path.is_empty() || new_name.is_empty() {
+                Err(anyhow::anyhow!("path dan newName wajib diisi untuk rename"))
+            } else {
+                link::remote_rename_detailed(&req.addr, &req.secret_hex, path, new_name)
+            }
+        }
+        "delete" => {
+            let path = req.path.as_deref().unwrap_or("").trim();
+            if path.is_empty() {
+                Err(anyhow::anyhow!("path wajib diisi untuk delete"))
+            } else {
+                link::remote_delete_detailed(&req.addr, &req.secret_hex, path)
+            }
+        }
+        "compress" => {
+            let paths = req.paths.as_deref().unwrap_or(&[]);
+            let output_path = req.output_path.as_deref().unwrap_or("").trim();
+            let format = req
+                .format
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("rzx");
+            let mode = req.mode.unwrap_or(1);
+            if paths.is_empty() || output_path.is_empty() {
+                Err(anyhow::anyhow!(
+                    "paths dan outputPath wajib diisi untuk compress"
+                ))
+            } else {
+                link::remote_compress_detailed(
+                    &req.addr,
+                    &req.secret_hex,
+                    paths,
+                    output_path,
+                    format,
+                    mode,
+                )
+            }
+        }
+        other => Err(anyhow::anyhow!("Operasi remote tidak dikenal: {}", other)),
+    }));
+
+    let resp = match result {
+        Ok(Ok((result_path, message))) => LinkRemoteFsOpResponse {
+            ok: true,
+            result_path: Some(result_path),
+            message,
+            error: None,
+        },
+        Ok(Err(e)) => LinkRemoteFsOpResponse {
+            ok: false,
+            result_path: None,
+            message: None,
+            error: Some(e.to_string()),
+        },
+        Err(_) => LinkRemoteFsOpResponse {
+            ok: false,
+            result_path: None,
+            message: None,
+            error: Some("Terjadi kesalahan internal saat menjalankan operasi file remote".to_string()),
         },
     };
     to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
@@ -1815,6 +2156,78 @@ pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeConvertArch
         Err(_) => failed_compress_pro_response(
             false,
             "Terjadi kesalahan internal saat mengonversi arsip".to_string(),
+        ),
+    };
+
+    to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeParseDocument(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+) -> jstring {
+    let path_str = match jstring_to_string(&mut env, &path) {
+        Some(s) if !s.trim().is_empty() => s,
+        _ => {
+            let resp = doc_reader::DocumentContent::error("Path dokumen kosong");
+            return to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default());
+        }
+    };
+
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        doc_reader::parse_document_file(Path::new(&path_str))
+    }));
+
+    let resp = match result {
+        Ok(Ok(doc)) => doc,
+        Ok(Err(e)) => doc_reader::DocumentContent::error(e),
+        Err(_) => doc_reader::DocumentContent::error(
+            "Terjadi kesalahan internal saat membaca dokumen",
+        ),
+    };
+
+    to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeParseArchiveDocument(
+    mut env: JNIEnv,
+    _class: JClass,
+    archive_path: JString,
+    entry_path: JString,
+    password: JString,
+) -> jstring {
+    let archive_str = match jstring_to_string(&mut env, &archive_path) {
+        Some(s) if !s.trim().is_empty() => s,
+        _ => {
+            let resp = doc_reader::DocumentContent::error("Path arsip kosong");
+            return to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default());
+        }
+    };
+    let entry_str = match jstring_to_string(&mut env, &entry_path) {
+        Some(s) if !s.trim().is_empty() => s,
+        _ => {
+            let resp = doc_reader::DocumentContent::error("Path entri dokumen kosong");
+            return to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default());
+        }
+    };
+    let pw = jstring_to_string(&mut env, &password);
+
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        doc_reader::parse_document_in_archive(
+            Path::new(&archive_str),
+            &entry_str,
+            pw.as_deref(),
+        )
+    }));
+
+    let resp = match result {
+        Ok(Ok(doc)) => doc,
+        Ok(Err(e)) => doc_reader::DocumentContent::error(e),
+        Err(_) => doc_reader::DocumentContent::error(
+            "Terjadi kesalahan internal saat membaca dokumen dari arsip",
         ),
     };
 

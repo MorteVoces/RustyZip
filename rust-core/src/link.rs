@@ -33,6 +33,7 @@ const NONCE_LEN: usize = 24;
 const STREAM_CHUNK_SIZE: usize = 512 * 1024;
 const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
 const MAX_TRANSFER_HISTORY: usize = 200;
+const MAX_REMOTE_DIR_ENTRIES: usize = 2000;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const IO_TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_TRANSFER_RETRIES: u32 = 6;
@@ -68,6 +69,10 @@ pub struct DiscoveredDevice {
     pub route: String,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LinkConfig {
@@ -79,6 +84,10 @@ pub struct LinkConfig {
     pub allow_lan: bool,
     pub allow_usb: bool,
     pub allow_p2p: bool,
+    #[serde(default = "default_true")]
+    pub allow_full_browse: bool,
+    #[serde(default)]
+    pub allow_remote_delete: bool,
     pub pin: String,
     pub secret_hex: String,
 }
@@ -94,6 +103,8 @@ impl Default for LinkConfig {
             allow_lan: true,
             allow_usb: true,
             allow_p2p: false,
+            allow_full_browse: true,
+            allow_remote_delete: false,
             pin: String::new(),
             secret_hex: String::new(),
         }
@@ -125,6 +136,25 @@ pub struct RemoteArchiveItem {
     pub size_bytes: u64,
     pub format: String,
     pub modified_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteDriveItem {
+    pub name: String,
+    pub path: String,
+    pub kind: String, // "drive" | "shortcut"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteFsEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub size_bytes: u64,
+    pub modified_ms: u64,
+    pub is_archive: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -178,8 +208,37 @@ enum RpcRequest {
         route: Option<String>,
         #[serde(default)]
         allow_resume: bool,
+        #[serde(default)]
+        dest_dir: Option<String>,
     },
     ListSharedArchives,
+    ListRemoteDrives,
+    ListRemoteDir {
+        path: String,
+    },
+    DownloadRemoteFile {
+        path: String,
+        #[serde(default)]
+        offset: u64,
+    },
+    RemoteMkdir {
+        parent_dir: String,
+        name: String,
+    },
+    RemoteRename {
+        path: String,
+        new_name: String,
+    },
+    RemoteDelete {
+        path: String,
+    },
+    RemoteCompress {
+        paths: Vec<String>,
+        output_path: String,
+        format: String,
+        #[serde(default)]
+        mode: u8,
+    },
     PeekArchive {
         archive_path: String,
         #[serde(default)]
@@ -242,6 +301,24 @@ enum RpcResponse {
         file_name: String,
         total_bytes: u64,
         blake3_hex: String,
+    },
+    RemoteDrives {
+        drives: Vec<RemoteDriveItem>,
+    },
+    RemoteDirEntries {
+        entries: Vec<RemoteFsEntry>,
+    },
+    FileHeader {
+        file_name: String,
+        total_bytes: u64,
+        blake3_hex: String,
+    },
+    RemoteFsOk {
+        result_path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size_bytes: Option<u64>,
     },
     Error {
         message: String,
@@ -1132,6 +1209,7 @@ fn process_rpc_request(
             peer_name,
             route,
             allow_resume,
+            dest_dir,
         } => handle_rpc_send_file(
             channel,
             peer_addr,
@@ -1142,8 +1220,27 @@ fn process_rpc_request(
             peer_name,
             route,
             allow_resume,
+            dest_dir,
         ),
         RpcRequest::ListSharedArchives => handle_rpc_list_archives(channel, state),
+        RpcRequest::ListRemoteDrives => handle_rpc_list_remote_drives(channel, state),
+        RpcRequest::ListRemoteDir { path } => handle_rpc_list_remote_dir(channel, state, &path),
+        RpcRequest::DownloadRemoteFile { path, offset } => {
+            handle_rpc_download_remote_file(channel, peer_addr, state, &path, offset)
+        }
+        RpcRequest::RemoteMkdir { parent_dir, name } => {
+            handle_rpc_remote_mkdir(channel, state, &parent_dir, &name)
+        }
+        RpcRequest::RemoteRename { path, new_name } => {
+            handle_rpc_remote_rename(channel, state, &path, &new_name)
+        }
+        RpcRequest::RemoteDelete { path } => handle_rpc_remote_delete(channel, state, &path),
+        RpcRequest::RemoteCompress {
+            paths,
+            output_path,
+            format,
+            mode,
+        } => handle_rpc_remote_compress(channel, state, &paths, &output_path, &format, mode),
         RpcRequest::PeekArchive {
             archive_path,
             password,
@@ -1270,6 +1367,7 @@ fn handle_rpc_send_file(
     peer_name: String,
     route: Option<String>,
     allow_resume: bool,
+    dest_dir: Option<String>,
 ) -> bool {
     let cfg = state.config.read().unwrap().clone();
     let resolved_route = route.unwrap_or_else(|| {
@@ -1281,21 +1379,36 @@ fn handle_rpc_send_file(
     });
     let clean_name = sanitize_received_filename(&file_name);
 
-    let save_dir = if cfg.save_dir.trim().is_empty() {
+    let custom_dest = dest_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let save_dir = if let Some(target_dir) = custom_dest {
+        match validate_remote_dir_path(target_dir, &cfg) {
+            Ok(canon) => canon,
+            Err(e) => {
+                let _ = channel.write_json(&RpcResponse::Error {
+                    message: e.to_string(),
+                });
+                return true;
+            }
+        }
+    } else if cfg.save_dir.trim().is_empty() {
         let _ = channel.write_json(&RpcResponse::Error {
             message: "Folder penyimpanan server (saveDir) belum dikonfigurasi".to_string(),
         });
         return true;
     } else {
-        PathBuf::from(&cfg.save_dir)
+        let dir = PathBuf::from(&cfg.save_dir);
+        if let Err(e) = fs::create_dir_all(&dir) {
+            let _ = channel.write_json(&RpcResponse::Error {
+                message: format!("Gagal membuat folder tujuan: {}", e),
+            });
+            return true;
+        }
+        dir
     };
-
-    if let Err(e) = fs::create_dir_all(&save_dir) {
-        let _ = channel.write_json(&RpcResponse::Error {
-            message: format!("Gagal membuat folder tujuan: {}", e),
-        });
-        return true;
-    }
 
     let can_resume = allow_resume && !blake3_hex.trim().is_empty();
     let (final_path, tmp_path, mut writer_file, resume_offset) = {
@@ -1553,8 +1666,8 @@ fn handle_rpc_peek_archive(
     archive_path: &str,
     password: Option<&str>,
 ) -> bool {
-    let dirs = state.config.read().unwrap().shared_archive_dirs.clone();
-    let canon = match validate_shared_archive_path(archive_path, &dirs) {
+    let cfg = state.config.read().unwrap().clone();
+    let canon = match validate_remote_archive_path(archive_path, &cfg) {
         Ok(p) => p,
         Err(e) => {
             let _ = channel.write_json(&RpcResponse::Error {
@@ -1577,6 +1690,36 @@ fn handle_rpc_peek_archive(
     }
 }
 
+fn stream_file_chunks(
+    channel: &mut EncryptedChannel,
+    state: &Arc<LinkServerState>,
+    path: &Path,
+    total_bytes: u64,
+    offset: u64,
+    context_label: &str,
+) -> Result<()> {
+    let f = open_sequential(path)?;
+    let mut reader = BufReader::with_capacity(STREAM_CHUNK_SIZE, f);
+    if offset > 0 && offset <= total_bytes {
+        reader.seek(SeekFrom::Start(offset))?;
+    }
+    let mut buf = vec![0u8; STREAM_CHUNK_SIZE];
+    loop {
+        if state.stop_flag.load(Ordering::SeqCst) {
+            anyhow::bail!("Server dihentikan saat {}", context_label);
+        }
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        channel.write_frame(&buf[..n])?;
+    }
+    // EOF sentinel
+    channel.write_frame(&[])?;
+    channel.flush()?;
+    Ok(())
+}
+
 fn handle_rpc_pull_entry(
     channel: &mut EncryptedChannel,
     peer_addr: SocketAddr,
@@ -1587,7 +1730,7 @@ fn handle_rpc_pull_entry(
     offset: u64,
 ) -> bool {
     let cfg = state.config.read().unwrap().clone();
-    let canon = match validate_shared_archive_path(archive_path, &cfg.shared_archive_dirs) {
+    let canon = match validate_remote_archive_path(archive_path, &cfg) {
         Ok(p) => p,
         Err(e) => {
             let _ = channel.write_json(&RpcResponse::Error {
@@ -1645,28 +1788,7 @@ fn handle_rpc_pull_entry(
     }
 
     let t_start = Instant::now();
-    let stream_res: Result<()> = (|| {
-        let f = open_sequential(&extracted)?;
-        let mut reader = BufReader::with_capacity(512 * 1024, f);
-        if offset > 0 && offset <= total_bytes {
-            reader.seek(SeekFrom::Start(offset))?;
-        }
-        let mut buf = vec![0u8; STREAM_CHUNK_SIZE];
-        loop {
-            if state.stop_flag.load(Ordering::SeqCst) {
-                anyhow::bail!("Server dihentikan saat pull entry");
-            }
-            let n = reader.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            channel.write_frame(&buf[..n])?;
-        }
-        // EOF sentinel
-        channel.write_frame(&[])?;
-        channel.flush()?;
-        Ok(())
-    })();
+    let stream_res = stream_file_chunks(channel, state, &extracted, total_bytes, offset, "pull entry");
 
     let elapsed = t_start.elapsed().as_secs_f64().max(0.001);
     let rec = TransferRecord {
@@ -1698,6 +1820,479 @@ fn handle_rpc_pull_entry(
     state.update_transfer(&rec, false);
 
     stream_res.is_ok()
+}
+
+fn handle_rpc_list_remote_drives(
+    channel: &mut EncryptedChannel,
+    state: &Arc<LinkServerState>,
+) -> bool {
+    let cfg = state.config.read().unwrap().clone();
+    let mut drives = Vec::new();
+    let mut seen = HashSet::new();
+
+    if cfg.allow_full_browse {
+        #[cfg(windows)]
+        {
+            if let Ok(profile) = std::env::var("USERPROFILE") {
+                let profile_path = PathBuf::from(profile);
+                for name in ["Desktop", "Downloads", "Documents"] {
+                    let cand = profile_path.join(name);
+                    if cand.is_dir() {
+                        let p = strip_windows_verbatim(&cand);
+                        if seen.insert(p.to_ascii_lowercase()) {
+                            drives.push(RemoteDriveItem {
+                                name: name.to_string(),
+                                path: p,
+                                kind: "shortcut".to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+            for letter in b'C'..=b'Z' {
+                let ch = letter as char;
+                let root = format!("{}:\\", ch);
+                if Path::new(&root).is_dir() && seen.insert(root.to_ascii_lowercase()) {
+                    drives.push(RemoteDriveItem {
+                        name: format!("{}:", ch),
+                        path: root,
+                        kind: "drive".to_string(),
+                    });
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            if let Ok(home) = std::env::var("HOME") {
+                let home_path = PathBuf::from(&home);
+                if home_path.is_dir() && seen.insert(home.clone()) {
+                    drives.push(RemoteDriveItem {
+                        name: "Home".to_string(),
+                        path: home,
+                        kind: "shortcut".to_string(),
+                    });
+                }
+            }
+            if Path::new("/").is_dir() && seen.insert("/".to_string()) {
+                drives.push(RemoteDriveItem {
+                    name: "/".to_string(),
+                    path: "/".to_string(),
+                    kind: "drive".to_string(),
+                });
+            }
+        }
+    } else {
+        for dir_str in &cfg.shared_archive_dirs {
+            let trimmed = dir_str.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(canon) = fs::canonicalize(trimmed) else {
+                continue;
+            };
+            if !canon.is_dir() {
+                continue;
+            }
+            let p = strip_windows_verbatim(&canon);
+            let key = if cfg!(windows) {
+                p.to_ascii_lowercase()
+            } else {
+                p.clone()
+            };
+            if !seen.insert(key) {
+                continue;
+            }
+            let name = canon
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| p.clone());
+            drives.push(RemoteDriveItem {
+                name,
+                path: p,
+                kind: "shortcut".to_string(),
+            });
+        }
+    }
+
+    channel
+        .write_json(&RpcResponse::RemoteDrives { drives })
+        .is_ok()
+}
+
+fn handle_rpc_list_remote_dir(
+    channel: &mut EncryptedChannel,
+    state: &Arc<LinkServerState>,
+    path: &str,
+) -> bool {
+    let cfg = state.config.read().unwrap().clone();
+    let canon = match validate_remote_dir_path(path, &cfg) {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = channel.write_json(&RpcResponse::Error {
+                message: e.to_string(),
+            });
+            return true;
+        }
+    };
+
+    let read_dir = match fs::read_dir(&canon) {
+        Ok(rd) => rd,
+        Err(e) => {
+            let _ = channel.write_json(&RpcResponse::Error {
+                message: format!("Gagal membaca folder: {}", e),
+            });
+            return true;
+        }
+    };
+
+    let mut entries = Vec::new();
+    for item in read_dir.filter_map(|e| e.ok()) {
+        let meta = match item.metadata() {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        let entry_path = item.path();
+        let is_dir = meta.is_dir();
+        let size_bytes = if is_dir { 0 } else { meta.len() };
+        let modified_ms = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let is_archive = if is_dir {
+            false
+        } else {
+            ArchiveFormat::detect(&entry_path).is_some()
+        };
+        let name = item.file_name().to_string_lossy().into_owned();
+        entries.push(RemoteFsEntry {
+            name,
+            path: strip_windows_verbatim(&entry_path),
+            is_dir,
+            size_bytes,
+            modified_ms,
+            is_archive,
+        });
+    }
+
+    entries.sort_by(|a, b| {
+        (!a.is_dir)
+            .cmp(&(!b.is_dir))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    entries.truncate(MAX_REMOTE_DIR_ENTRIES);
+
+    channel
+        .write_json(&RpcResponse::RemoteDirEntries { entries })
+        .is_ok()
+}
+
+fn handle_rpc_download_remote_file(
+    channel: &mut EncryptedChannel,
+    peer_addr: SocketAddr,
+    state: &Arc<LinkServerState>,
+    path: &str,
+    offset: u64,
+) -> bool {
+    let cfg = state.config.read().unwrap().clone();
+    let canon = match validate_remote_file_path(path, &cfg) {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = channel.write_json(&RpcResponse::Error {
+                message: e.to_string(),
+            });
+            return true;
+        }
+    };
+
+    let (blake3_hex, total_bytes) = match archive::hash_file_fast(&canon) {
+        Ok(res) => res,
+        Err(e) => {
+            let _ = channel.write_json(&RpcResponse::Error {
+                message: format!("Gagal menghitung hash file: {}", e),
+            });
+            return true;
+        }
+    };
+
+    let file_name = canon
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(sanitize_received_filename)
+        .unwrap_or_else(|| "remote_file".to_string());
+
+    if channel
+        .write_json(&RpcResponse::FileHeader {
+            file_name: file_name.clone(),
+            total_bytes,
+            blake3_hex,
+        })
+        .is_err()
+    {
+        return false;
+    }
+
+    let t_start = Instant::now();
+    let effective_offset = if offset <= total_bytes { offset } else { 0 };
+    let stream_res = stream_file_chunks(
+        channel,
+        state,
+        &canon,
+        total_bytes,
+        effective_offset,
+        "download remote file",
+    );
+
+    let elapsed = t_start.elapsed().as_secs_f64().max(0.001);
+    let sent_bytes = total_bytes.saturating_sub(effective_offset);
+    let rec = TransferRecord {
+        id: next_unique_id("dl"),
+        direction: "outgoing".to_string(),
+        peer_name: peer_addr.ip().to_string(),
+        file_name,
+        saved_path: Some(strip_windows_verbatim(&canon)),
+        total_bytes,
+        transferred_bytes: if stream_res.is_ok() { total_bytes } else { 0 },
+        speed_bytes_per_sec: if stream_res.is_ok() {
+            (sent_bytes as f64 / elapsed) as u64
+        } else {
+            0
+        },
+        status: if stream_res.is_ok() {
+            "completed".to_string()
+        } else {
+            "failed".to_string()
+        },
+        route: if peer_addr.ip().is_loopback() {
+            "usb".to_string()
+        } else {
+            "lan".to_string()
+        },
+        timestamp_ms: now_ms(),
+        error: stream_res.as_ref().err().map(|e| e.to_string()),
+    };
+    state.update_transfer(&rec, false);
+
+    stream_res.is_ok()
+}
+
+fn handle_rpc_remote_mkdir(
+    channel: &mut EncryptedChannel,
+    state: &Arc<LinkServerState>,
+    parent_dir: &str,
+    name: &str,
+) -> bool {
+    let cfg = state.config.read().unwrap().clone();
+    let res: Result<(String, String)> = (|| {
+        let canon_parent = validate_remote_dir_path(parent_dir, &cfg)?;
+        let clean_name = validate_clean_entry_name(name)?;
+        let target = canon_parent.join(&clean_name);
+        if target.exists() {
+            anyhow::bail!("Folder atau file '{}' sudah ada", clean_name);
+        }
+        fs::create_dir(&target)
+            .with_context(|| format!("Gagal membuat folder '{}'", clean_name))?;
+        let created = strip_windows_verbatim(&target);
+        Ok((created, format!("Folder '{}' berhasil dibuat", clean_name)))
+    })();
+
+    match res {
+        Ok((result_path, message)) => channel
+            .write_json(&RpcResponse::RemoteFsOk {
+                result_path,
+                message: Some(message),
+                size_bytes: None,
+            })
+            .is_ok(),
+        Err(e) => {
+            let _ = channel.write_json(&RpcResponse::Error {
+                message: e.to_string(),
+            });
+            true
+        }
+    }
+}
+
+fn handle_rpc_remote_rename(
+    channel: &mut EncryptedChannel,
+    state: &Arc<LinkServerState>,
+    path: &str,
+    new_name: &str,
+) -> bool {
+    let cfg = state.config.read().unwrap().clone();
+    let res: Result<(String, String)> = (|| {
+        let canon = validate_remote_existing_path(path, &cfg, false)?;
+        if is_root_path(&canon) {
+            anyhow::bail!("Tidak dapat mengganti nama root drive");
+        }
+        let clean_name = validate_clean_entry_name(new_name)?;
+        let parent = canon
+            .parent()
+            .ok_or_else(|| anyhow!("Tidak dapat menentukan folder induk"))?;
+        let target = parent.join(&clean_name);
+
+        let same_item = canon
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(|cur| {
+                if cfg!(windows) {
+                    cur.eq_ignore_ascii_case(&clean_name)
+                } else {
+                    cur == clean_name
+                }
+            })
+            .unwrap_or(false);
+        if target.exists() && !same_item {
+            anyhow::bail!("Nama tujuan '{}' sudah digunakan", clean_name);
+        }
+        fs::rename(&canon, &target)
+            .with_context(|| format!("Gagal mengganti nama menjadi '{}'", clean_name))?;
+        let renamed = strip_windows_verbatim(&target);
+        Ok((renamed, format!("Berhasil diubah menjadi '{}'", clean_name)))
+    })();
+
+    match res {
+        Ok((result_path, message)) => channel
+            .write_json(&RpcResponse::RemoteFsOk {
+                result_path,
+                message: Some(message),
+                size_bytes: None,
+            })
+            .is_ok(),
+        Err(e) => {
+            let _ = channel.write_json(&RpcResponse::Error {
+                message: e.to_string(),
+            });
+            true
+        }
+    }
+}
+
+fn handle_rpc_remote_delete(
+    channel: &mut EncryptedChannel,
+    state: &Arc<LinkServerState>,
+    path: &str,
+) -> bool {
+    let cfg = state.config.read().unwrap().clone();
+    let res: Result<(String, String)> = (|| {
+        if !cfg.allow_remote_delete {
+            anyhow::bail!(
+                "Akses ditolak: hapus file jarak jauh dinonaktifkan pada PC (allowRemoteDelete = false)"
+            );
+        }
+        let canon = validate_remote_existing_path(path, &cfg, false)?;
+        if is_root_path(&canon) {
+            anyhow::bail!("Akses ditolak: tidak dapat menghapus root drive ({})", strip_windows_verbatim(&canon));
+        }
+        let display_path = strip_windows_verbatim(&canon);
+        if canon.is_dir() {
+            fs::remove_dir_all(&canon)
+                .with_context(|| format!("Gagal menghapus folder '{}'", display_path))?;
+        } else {
+            fs::remove_file(&canon)
+                .with_context(|| format!("Gagal menghapus file '{}'", display_path))?;
+        }
+        Ok((display_path.clone(), format!("Berhasil dihapus: {}", display_path)))
+    })();
+
+    match res {
+        Ok((result_path, message)) => channel
+            .write_json(&RpcResponse::RemoteFsOk {
+                result_path,
+                message: Some(message),
+                size_bytes: None,
+            })
+            .is_ok(),
+        Err(e) => {
+            let _ = channel.write_json(&RpcResponse::Error {
+                message: e.to_string(),
+            });
+            true
+        }
+    }
+}
+
+fn handle_rpc_remote_compress(
+    channel: &mut EncryptedChannel,
+    state: &Arc<LinkServerState>,
+    paths: &[String],
+    output_path: &str,
+    format: &str,
+    mode: u8,
+) -> bool {
+    let cfg = state.config.read().unwrap().clone();
+    let res: Result<(String, String, u64)> = (|| {
+        if paths.is_empty() {
+            anyhow::bail!("Daftar path yang akan dikompres kosong");
+        }
+        let mut validated_inputs = Vec::with_capacity(paths.len());
+        for p in paths {
+            let canon = validate_remote_existing_path(p, &cfg, true)?;
+            validated_inputs.push(PathBuf::from(strip_windows_verbatim(&canon)));
+        }
+
+        let trimmed_out = output_path.trim();
+        if trimmed_out.is_empty() {
+            anyhow::bail!("Path output arsip kosong");
+        }
+        let out_pb = Path::new(trimmed_out);
+        let out_parent = out_pb
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .ok_or_else(|| anyhow!("Folder tujuan output tidak valid"))?;
+        let out_parent_str = out_parent.to_string_lossy();
+        let canon_parent = validate_remote_dir_path(&out_parent_str, &cfg)?;
+        let out_name_raw = out_pb
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| anyhow!("Nama file output tidak valid"))?;
+        let clean_out_name = validate_clean_entry_name(out_name_raw)?;
+        let final_out = PathBuf::from(strip_windows_verbatim(&canon_parent.join(clean_out_name)));
+
+        let fmt = if format.trim().is_empty() {
+            "rzx"
+        } else {
+            format.trim()
+        };
+        let comp_mode = CompressionMode::from(mode as i32);
+
+        let outcome = archive::compress_pro(
+            &validated_inputs,
+            &final_out,
+            fmt,
+            comp_mode,
+            None,
+            0,
+            0,
+            true,
+            None,
+        )?;
+        let out_str = strip_windows_verbatim(&outcome.output_path);
+        let msg = format!(
+            "Berhasil mengompres {} file ({} byte) ke {}",
+            outcome.file_count, outcome.output_size, out_str
+        );
+        Ok((out_str, msg, outcome.output_size))
+    })();
+
+    match res {
+        Ok((result_path, message, size_bytes)) => channel
+            .write_json(&RpcResponse::RemoteFsOk {
+                result_path,
+                message: Some(message),
+                size_bytes: Some(size_bytes),
+            })
+            .is_ok(),
+        Err(e) => {
+            let _ = channel.write_json(&RpcResponse::Error {
+                message: e.to_string(),
+            });
+            true
+        }
+    }
 }
 
 fn is_supported_shared_archive(path: &Path) -> Option<ArchiveFormat> {
@@ -1797,7 +2392,114 @@ fn scan_shared_archives(shared_dirs: &[String]) -> Vec<RemoteArchiveItem> {
     items
 }
 
-fn validate_shared_archive_path(archive_path: &str, shared_dirs: &[String]) -> Result<PathBuf> {
+fn is_path_within_shared_dirs(
+    canon_target: &Path,
+    shared_dirs: &[String],
+    allow_equal: bool,
+) -> bool {
+    for dir_str in shared_dirs {
+        let d = dir_str.trim();
+        if d.is_empty() {
+            continue;
+        }
+        let Ok(canon_dir) = fs::canonicalize(d) else {
+            continue;
+        };
+        if canon_dir.is_dir()
+            && canon_target.starts_with(&canon_dir)
+            && (allow_equal || canon_target != canon_dir)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_root_path(canon: &Path) -> bool {
+    if canon.parent().is_none() {
+        return true;
+    }
+    let s = strip_windows_verbatim(canon);
+    if s == "/" || s == "\\" {
+        return true;
+    }
+    let bytes = s.as_bytes();
+    if bytes.len() <= 3
+        && bytes.first().map(|b| b.is_ascii_alphabetic()).unwrap_or(false)
+        && bytes.get(1) == Some(&b':')
+    {
+        return bytes.len() == 2 || matches!(bytes.get(2), Some(b'\\') | Some(b'/'));
+    }
+    false
+}
+
+fn validate_clean_entry_name(raw: &str) -> Result<String> {
+    let name = raw.trim();
+    if name.is_empty() || name == "." || name == ".." {
+        anyhow::bail!("Nama file/folder tidak valid");
+    }
+    if name
+        .chars()
+        .any(|c| matches!(c, '/' | '\\' | '\0' | ':' | '<' | '>' | '"' | '|' | '?' | '*') || c.is_control())
+    {
+        anyhow::bail!("Nama file/folder mengandung karakter terlarang");
+    }
+    let mut comps = Path::new(name).components();
+    match (comps.next(), comps.next()) {
+        (Some(std::path::Component::Normal(_)), None) => Ok(name.to_string()),
+        _ => anyhow::bail!("Nama file/folder harus berupa satu segmen tanpa path"),
+    }
+}
+
+fn validate_remote_dir_path(path: &str, cfg: &LinkConfig) -> Result<PathBuf> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("Path folder kosong");
+    }
+    let canon = fs::canonicalize(trimmed)
+        .with_context(|| format!("Folder tidak ditemukan: {}", trimmed))?;
+    if !canon.is_dir() {
+        anyhow::bail!("Target bukan folder yang valid: {}", trimmed);
+    }
+    if !cfg.allow_full_browse && !is_path_within_shared_dirs(&canon, &cfg.shared_archive_dirs, true) {
+        anyhow::bail!("Akses ditolak: folder berada di luar sharedArchiveDirs");
+    }
+    Ok(canon)
+}
+
+fn validate_remote_file_path(path: &str, cfg: &LinkConfig) -> Result<PathBuf> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("Path file kosong");
+    }
+    let canon = fs::canonicalize(trimmed)
+        .with_context(|| format!("File tidak ditemukan: {}", trimmed))?;
+    if !canon.is_file() {
+        anyhow::bail!("Target bukan file reguler yang valid: {}", trimmed);
+    }
+    if !cfg.allow_full_browse && !is_path_within_shared_dirs(&canon, &cfg.shared_archive_dirs, false)
+    {
+        anyhow::bail!("Akses ditolak: file berada di luar sharedArchiveDirs");
+    }
+    Ok(canon)
+}
+
+fn validate_remote_existing_path(path: &str, cfg: &LinkConfig, allow_equal: bool) -> Result<PathBuf> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("Path kosong");
+    }
+    let canon = fs::canonicalize(trimmed)
+        .with_context(|| format!("Path tidak ditemukan: {}", trimmed))?;
+    if !cfg.allow_full_browse
+        && !is_path_within_shared_dirs(&canon, &cfg.shared_archive_dirs, allow_equal)
+    {
+        anyhow::bail!("Akses ditolak: path berada di luar sharedArchiveDirs");
+    }
+    Ok(canon)
+}
+
+fn validate_remote_archive_path(archive_path: &str, cfg: &LinkConfig) -> Result<PathBuf> {
     let trimmed = archive_path.trim();
     if trimmed.is_empty() {
         anyhow::bail!("Path arsip kosong");
@@ -1808,22 +2510,9 @@ fn validate_shared_archive_path(archive_path: &str, shared_dirs: &[String]) -> R
         anyhow::bail!("Target bukan file arsip yang valid");
     }
 
-    let mut inside_shared = false;
-    for dir_str in shared_dirs {
-        let d = dir_str.trim();
-        if d.is_empty() {
-            continue;
-        }
-        let Ok(canon_dir) = fs::canonicalize(d) else {
-            continue;
-        };
-        if canon_dir.is_dir() && canon_file.starts_with(&canon_dir) && canon_file != canon_dir {
-            inside_shared = true;
-            break;
-        }
-    }
-
-    if !inside_shared {
+    if !cfg.allow_full_browse
+        && !is_path_within_shared_dirs(&canon_file, &cfg.shared_archive_dirs, false)
+    {
         anyhow::bail!("Akses ditolak: arsip berada di luar sharedArchiveDirs");
     }
 
@@ -2085,6 +2774,35 @@ pub fn send_files_to_peer(
     progress: Option<&ProgressCallback<'_>>,
     cancel: Option<&AtomicBool>,
 ) -> Result<Vec<TransferRecord>> {
+    send_files_to_peer_dir(
+        addr,
+        secret_hex,
+        my_device_name,
+        input_paths,
+        auto_pack_rzx,
+        route,
+        None,
+        progress,
+        cancel,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn send_files_to_peer_dir(
+    addr: &str,
+    secret_hex: &str,
+    my_device_name: &str,
+    input_paths: &[String],
+    auto_pack_rzx: bool,
+    route: &str,
+    dest_dir: Option<&str>,
+    progress: Option<&ProgressCallback<'_>>,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<TransferRecord>> {
+    let target_dest_dir = dest_dir
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
     if input_paths.is_empty() {
         anyhow::bail!("Daftar file yang dikirim kosong");
     }
@@ -2243,6 +2961,7 @@ pub fn send_files_to_peer(
                 let channel = channel_opt.as_mut().unwrap();
                 let t_file = Instant::now();
 
+                let mut server_rejected = false;
                 let attempt_res: Result<TransferRecord> = (|| {
                     channel.write_json(&RpcRequest::SendFile {
                         file_name: wire_name.clone(),
@@ -2251,12 +2970,16 @@ pub fn send_files_to_peer(
                         peer_name: sender_name.clone(),
                         route: Some(effective_route.clone()),
                         allow_resume: true,
+                        dest_dir: target_dest_dir.clone(),
                     })?;
 
                     let resume_offset = match channel.read_json::<RpcResponse>()? {
                         Some(RpcResponse::Ready) => 0u64,
                         Some(RpcResponse::ReadyAt { resume_offset }) => resume_offset.min(file_size),
-                        Some(RpcResponse::Error { message }) => anyhow::bail!("{}", message),
+                        Some(RpcResponse::Error { message }) => {
+                            server_rejected = true;
+                            anyhow::bail!("{}", message);
+                        }
                         Some(_) => anyhow::bail!("Respon server tidak terduga sebelum stream file"),
                         None => anyhow::bail!("Server menutup koneksi sebelum stream file"),
                     };
@@ -2338,7 +3061,7 @@ pub fn send_files_to_peer(
                         break;
                     }
                     Err(e) => {
-                        if e.to_string().contains(CANCELLED_ERR_MARKER) {
+                        if server_rejected || e.to_string().contains(CANCELLED_ERR_MARKER) {
                             return Err(e);
                         }
                         channel_opt = None;
@@ -2553,6 +3276,310 @@ pub fn pull_remote_entry(
     fs::rename(&part_path, &final_path)?;
 
     Ok(strip_windows_verbatim(&final_path))
+}
+
+pub fn list_remote_drives(addr: &str, secret_hex: &str) -> Result<Vec<RemoteDriveItem>> {
+    let secret_bytes = decode_hex(secret_hex)?;
+    let mut channel = EncryptedChannel::connect(addr, &secret_bytes)?;
+    channel.write_json(&RpcRequest::ListRemoteDrives)?;
+
+    match channel.read_json::<RpcResponse>()? {
+        Some(RpcResponse::RemoteDrives { drives }) => Ok(drives),
+        Some(RpcResponse::Error { message }) => Err(anyhow!("{}", message)),
+        Some(_) => Err(anyhow!("Respon server tidak terduga saat membaca drive remote")),
+        None => Err(anyhow!("Server menutup koneksi saat membaca drive remote")),
+    }
+}
+
+pub fn list_remote_dir(addr: &str, secret_hex: &str, path: &str) -> Result<Vec<RemoteFsEntry>> {
+    let secret_bytes = decode_hex(secret_hex)?;
+    let mut channel = EncryptedChannel::connect(addr, &secret_bytes)?;
+    channel.write_json(&RpcRequest::ListRemoteDir {
+        path: path.to_string(),
+    })?;
+
+    match channel.read_json::<RpcResponse>()? {
+        Some(RpcResponse::RemoteDirEntries { entries }) => Ok(entries),
+        Some(RpcResponse::Error { message }) => Err(anyhow!("{}", message)),
+        Some(_) => Err(anyhow!("Respon server tidak terduga saat membaca folder remote")),
+        None => Err(anyhow!("Server menutup koneksi saat membaca folder remote")),
+    }
+}
+
+pub fn download_remote_file(
+    addr: &str,
+    secret_hex: &str,
+    remote_path: &str,
+    dest_dir: &str,
+    progress: Option<&ProgressCallback<'_>>,
+    cancel: Option<&AtomicBool>,
+) -> Result<String> {
+    let dest_root = Path::new(dest_dir.trim());
+    if dest_dir.trim().is_empty() {
+        anyhow::bail!("Folder tujuan (destDir) kosong");
+    }
+    if remote_path.trim().is_empty() {
+        anyhow::bail!("Path file remote kosong");
+    }
+    check_cancelled(cancel)?;
+    fs::create_dir_all(dest_root)?;
+
+    let secret_bytes = decode_hex(secret_hex)?;
+    let mut key_h = blake3::Hasher::new();
+    key_h.update(b"remote_file::");
+    key_h.update(remote_path.as_bytes());
+    let file_key = key_h.finalize().to_hex().to_string();
+    let fallback_name = remote_path
+        .rsplit(['/', '\\'])
+        .next()
+        .map(sanitize_received_filename)
+        .unwrap_or_else(|| "remote_file".to_string());
+    let part_path = resume_part_path(dest_root, &fallback_name, &file_key);
+
+    let mut final_file_name = fallback_name;
+    let mut last_err: Option<anyhow::Error> = None;
+
+    for attempt in 0..=MAX_TRANSFER_RETRIES {
+        check_cancelled(cancel)?;
+        let existing_len = part_path.metadata().map(|m| m.len()).unwrap_or(0);
+        let mut server_rejected = false;
+        let attempt_res: Result<()> = (|| {
+            let mut channel = EncryptedChannel::connect(addr, &secret_bytes)?;
+            channel.write_json(&RpcRequest::DownloadRemoteFile {
+                path: remote_path.to_string(),
+                offset: existing_len,
+            })?;
+
+            let (file_name, total_bytes, blake3_hex) = match channel.read_json::<RpcResponse>()? {
+                Some(RpcResponse::FileHeader {
+                    file_name,
+                    total_bytes,
+                    blake3_hex,
+                }) => (file_name, total_bytes, blake3_hex),
+                Some(RpcResponse::Error { message }) => {
+                    server_rejected = true;
+                    anyhow::bail!("{}", message);
+                }
+                Some(_) => anyhow::bail!("Respon server tidak terduga saat mengunduh file remote"),
+                None => anyhow::bail!("Server menutup koneksi saat mengunduh file remote"),
+            };
+            final_file_name = file_name;
+
+            let resume_from = if existing_len > 0 && existing_len <= total_bytes {
+                existing_len
+            } else {
+                0u64
+            };
+            let mut f = if resume_from > 0 {
+                let mut file = OpenOptions::new().read(true).write(true).open(&part_path)?;
+                file.seek(SeekFrom::Start(resume_from))?;
+                file
+            } else {
+                File::create(&part_path)?
+            };
+            advise_sequential(&f);
+            let mut writer = BufWriter::with_capacity(STREAM_CHUNK_SIZE, &mut f);
+            let mut received: u64 = resume_from;
+
+            if let Some(cb) = progress {
+                cb(received, total_bytes.max(1), &final_file_name);
+                check_cancelled(cancel)?;
+            }
+
+            loop {
+                check_cancelled(cancel)?;
+                match channel.read_frame()? {
+                    FrameRead::Eof => {
+                        anyhow::bail!("Koneksi terputus sebelum file selesai diunduh");
+                    }
+                    FrameRead::Data(chunk) => {
+                        if chunk.is_empty() {
+                            break;
+                        }
+                        let next = received
+                            .checked_add(chunk.len() as u64)
+                            .ok_or_else(|| anyhow!("Ukuran file overflow"))?;
+                        if next > total_bytes {
+                            anyhow::bail!("Data file melebihi ukuran yang dijanjikan");
+                        }
+                        writer.write_all(&chunk)?;
+                        received = next;
+                        if let Some(cb) = progress {
+                            cb(received, total_bytes.max(1), &final_file_name);
+                            check_cancelled(cancel)?;
+                        }
+                    }
+                }
+            }
+
+            writer.flush()?;
+            drop(writer);
+            f.sync_all()?;
+            drop(f);
+
+            if received != total_bytes {
+                anyhow::bail!(
+                    "Ukuran file tidak lengkap: diterima {} dari {} byte",
+                    received,
+                    total_bytes
+                );
+            }
+
+            let (actual_hex, _) = archive::hash_file_fast(&part_path)?;
+            if actual_hex != blake3_hex.trim().to_ascii_lowercase() {
+                let _ = fs::remove_file(&part_path);
+                anyhow::bail!("Verifikasi hash BLAKE3 file gagal");
+            }
+            if let Some(cb) = progress {
+                cb(total_bytes.max(1), total_bytes.max(1), &final_file_name);
+            }
+            Ok(())
+        })();
+
+        match attempt_res {
+            Ok(()) => {
+                last_err = None;
+                break;
+            }
+            Err(e) => {
+                if server_rejected || e.to_string().contains(CANCELLED_ERR_MARKER) {
+                    return Err(e);
+                }
+                last_err = Some(e);
+                if attempt < MAX_TRANSFER_RETRIES {
+                    let secs = (1u64 << attempt.min(3)).min(8);
+                    thread::sleep(Duration::from_secs(secs));
+                }
+            }
+        }
+    }
+
+    if let Some(e) = last_err {
+        return Err(e);
+    }
+
+    let final_path = unique_dest_path(dest_root, &final_file_name);
+    if final_path.exists() {
+        let _ = fs::remove_file(&final_path);
+    }
+    fs::rename(&part_path, &final_path)?;
+
+    Ok(strip_windows_verbatim(&final_path))
+}
+
+fn send_remote_fs_request(
+    addr: &str,
+    secret_hex: &str,
+    req: &RpcRequest,
+    context_label: &str,
+) -> Result<(String, Option<String>)> {
+    let secret_bytes = decode_hex(secret_hex)?;
+    let mut channel = EncryptedChannel::connect(addr, &secret_bytes)?;
+    channel.write_json(req)?;
+
+    match channel.read_json::<RpcResponse>()? {
+        Some(RpcResponse::RemoteFsOk {
+            result_path,
+            message,
+            ..
+        }) => Ok((result_path, message)),
+        Some(RpcResponse::Error { message }) => Err(anyhow!("{}", message)),
+        Some(_) => Err(anyhow!("Respon server tidak terduga saat {}", context_label)),
+        None => Err(anyhow!("Server menutup koneksi saat {}", context_label)),
+    }
+}
+
+pub(crate) fn remote_mkdir_detailed(
+    addr: &str,
+    secret_hex: &str,
+    parent_dir: &str,
+    name: &str,
+) -> Result<(String, Option<String>)> {
+    send_remote_fs_request(
+        addr,
+        secret_hex,
+        &RpcRequest::RemoteMkdir {
+            parent_dir: parent_dir.to_string(),
+            name: name.to_string(),
+        },
+        "membuat folder remote",
+    )
+}
+
+pub(crate) fn remote_rename_detailed(
+    addr: &str,
+    secret_hex: &str,
+    path: &str,
+    new_name: &str,
+) -> Result<(String, Option<String>)> {
+    send_remote_fs_request(
+        addr,
+        secret_hex,
+        &RpcRequest::RemoteRename {
+            path: path.to_string(),
+            new_name: new_name.to_string(),
+        },
+        "mengganti nama item remote",
+    )
+}
+
+pub(crate) fn remote_delete_detailed(
+    addr: &str,
+    secret_hex: &str,
+    path: &str,
+) -> Result<(String, Option<String>)> {
+    send_remote_fs_request(
+        addr,
+        secret_hex,
+        &RpcRequest::RemoteDelete {
+            path: path.to_string(),
+        },
+        "menghapus item remote",
+    )
+}
+
+pub(crate) fn remote_compress_detailed(
+    addr: &str,
+    secret_hex: &str,
+    paths: &[String],
+    output_path: &str,
+    format: &str,
+    mode: u8,
+) -> Result<(String, Option<String>)> {
+    send_remote_fs_request(
+        addr,
+        secret_hex,
+        &RpcRequest::RemoteCompress {
+            paths: paths.to_vec(),
+            output_path: output_path.to_string(),
+            format: format.to_string(),
+            mode,
+        },
+        "mengompres file remote",
+    )
+}
+
+pub fn remote_mkdir(addr: &str, secret_hex: &str, parent_dir: &str, name: &str) -> Result<String> {
+    remote_mkdir_detailed(addr, secret_hex, parent_dir, name).map(|(p, _)| p)
+}
+
+pub fn remote_rename(addr: &str, secret_hex: &str, path: &str, new_name: &str) -> Result<String> {
+    remote_rename_detailed(addr, secret_hex, path, new_name).map(|(p, _)| p)
+}
+
+pub fn remote_delete(addr: &str, secret_hex: &str, path: &str) -> Result<String> {
+    remote_delete_detailed(addr, secret_hex, path).map(|(p, _)| p)
+}
+
+pub fn remote_compress(
+    addr: &str,
+    secret_hex: &str,
+    paths: &[String],
+    output_path: &str,
+    format: &str,
+    mode: u8,
+) -> Result<String> {
+    remote_compress_detailed(addr, secret_hex, paths, output_path, format, mode).map(|(p, _)| p)
 }
 
 fn global_server_slot() -> &'static Mutex<Option<LinkServer>> {

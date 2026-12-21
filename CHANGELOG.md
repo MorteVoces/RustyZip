@@ -7,6 +7,34 @@ All notable changes to **RustyZip** are documented in this file.
 ### Fixed
 - **Sunshine Add-on `Download URL origin is not in the trusted allowlist`:** Sunshine moved from `LizardByte/Sunshine` to `SunshineStream/Sunshine`, so the GitHub API returned `SunshineStream` download URLs that the `LizardByte`-only allowlist rejected. The add-on now queries `SunshineStream/Sunshine`, trusts both the new and legacy release prefixes, and links the card to the new repo.
 
+## [2.7.0] - 2026-12-21
+
+### Added
+- **Universal Read-Only Document Reader (`rust-core` + Android + Windows):**
+  - **Pure-Rust Office & Spreadsheet Parser (`doc_reader.rs` + `calamine`):** Fast, offline, zero-C-dependency parsing for **`.docx`** (headings, paragraphs, bullets, bordered tables), **`.xlsx` / `.xls` / `.xlsm` / `.xlsb` / `.ods` / `.csv` / `.tsv`** (multi-sheet tabs + spreadsheet grids with `tabular-nums`, capped at 2,000 rows/sheet for instant `< 50 ms` open), **`.pptx`** (slide cards), and **`.md`** (rendered Markdown + search).
+  - **Heavy-PDF Engine on Android (`PdfRenderer`):** Zero-RAM `ParcelFileDescriptor` open (`< 100 ms` even for 200 MB+ PDFs), virtualized `LazyColumn` + 5-page `LruCache`, `RGB_565` (50% lower RAM), single-threaded `Mutex` + auto-cancelling fast scroll, adaptive resolution + `1×–3×` pinch/button zoom, and interactive **Jump-to-Page** slider/input dialog.
+  - **Native WebView2 PDF Viewer on Windows Desktop:** Embedded Edge PDF rendering for local and archived `.pdf` files with zoom, `Ctrl+F` search, and print, plus an **Open in Default App** fallback.
+  - **"Open with RustyZip" on Android:** Added `ACTION_VIEW` intent filters in `AndroidManifest.xml` for `.pdf`, `.docx`, `.xlsx`, `.xls`, `.ods`, `.csv`, `.pptx`, and `.md` so documents from WhatsApp, Telegram, Chrome, or File Managers open straight inside RustyZip.
+  - **Seamless In-App Document Opening Everywhere:** Tap or double-click any supported document in **Files**, inside **Archives** (`.rzx`/`.zip`/`.rar`/`.7z`/`.tar.*` without manual extraction), **Remote PC File Explorer**, or **Transfer History** to read it immediately inside RustyZip.
+
+## [2.6.0] - 2026-12-21
+
+### Added
+- **Remote PC File Explorer on Android (`Computer → Browse PC Files`):**
+  - Browse your Windows PC drives (`C:\`, `D:\`, `F:\`) and quick shortcuts (`Desktop`, `Downloads`, `Documents`) directly from Android over LAN or Tailscale using lazy 1-level encrypted directory listing (`< 30 ms`) — no live screen required.
+  - Supports **Multi-Select Download to Phone** (resumable + BLAKE3 verified + progress/cancel), **Upload Here** straight into the currently browsed PC folder, **Peek Inside** any `.rzx`/`.zip`/`.rar`/`.7z` archive on PC to pull 1 file, **Remote Compress on PC** (`.rzx`/`.zip` using PC CPU/SSD), plus **New Folder**, **Rename**, and opt-in **Remote Delete** (disabled by default on Windows for safety).
+- **Windows Desktop Design & Polish:**
+  - **Collapsible Settings Accordions:** All 8 Settings cards start cleanly collapsed with icon, active summary pill, and smooth expand/collapse animations.
+  - **Surface Modes (`Dark` / `Light` / `Translucent` Windows 11 Mica/Acrylic)** + **8 Curated Accent Palettes** (*Rusty Copper*, *Warm Amber*, *Steel Cyan*, *Emerald*, *Royal Violet*, *Rose Quartz*, *Slate Mono*, *Midnight Indigo*).
+  - **Custom Frameless Title Bar** matching Dark/Light/Translucent themes seamlessly, plus **`Ctrl+K` Command Palette** for instant navigation, Remote Hub ON/OFF, surface switching, and recent archives.
+  - **Actionable Toasts** (`Open in App` / `Open Folder`), **`Open in App`** button in Transfer History, and **`Extract Here (RustyZip)`** in the Windows Explorer right-click menu.
+- **Android Design & Polish:**
+  - **Collapsible Settings Accordions** across all 5 Settings categories, **Surface Modes (`System` / `Light` / `Dark` / `AMOLED Black`)**, and **8 Accent Palettes** matching Windows Desktop.
+  - Added **`Open in App`** + **`Open Folder`** chips on Transfer History items in the **Computer** tab, `tabular-nums` alignment on transfer speeds/sizes, and refined haptic feedback.
+
+### Fixed
+- **Windows Explorer `Open Folder` with Spaces in Filenames:** Fixed `explorer.exe /select,` argument quoting using `raw_arg` + backslash normalization so filenames with spaces open the exact folder and select the file instead of falling back to Documents.
+
 ## [2.5.0] - 2026-12-21
 
 ### Added
