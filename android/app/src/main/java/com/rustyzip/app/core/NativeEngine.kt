@@ -279,6 +279,7 @@ object NativeEngine {
     private external fun nativeLinkDiscover(timeoutMs: Long): String
     private external fun nativeLinkPair(requestJson: String): String
     private external fun nativeLinkPing(addr: String, secretHex: String): String
+    private external fun nativeLinkResetP2pClient(): String
     private external fun nativeLinkSendRemoteInput(
         addr: String,
         secretHex: String,
@@ -863,7 +864,9 @@ object NativeEngine {
                     lastAddr = p.optString("lastAddr", addr),
                     lastRoute = p.optString("lastRoute", "lan"),
                     secretHex = returnedSecret.orEmpty(),
-                    pairedAtMs = p.optLong("pairedAtMs", System.currentTimeMillis())
+                    pairedAtMs = p.optLong("pairedAtMs", System.currentTimeMillis()),
+                    p2pNodeId = p.optString("p2pNodeId", ""),
+                    p2pRelayUrl = p.optString("p2pRelayUrl", "")
                 )
             }
             LinkPairResult(
@@ -875,6 +878,10 @@ object NativeEngine {
         }.getOrElse {
             LinkPairResult(ok = false, error = it.message ?: "Gagal pairing dengan PC")
         }
+    }
+
+    fun linkResetP2pClient() {
+        runCatching { nativeLinkResetP2pClient() }
     }
 
     suspend fun linkPing(addr: String, secretHex: String): LinkPingResult =
@@ -1119,7 +1126,9 @@ object NativeEngine {
                 pin = p.optString("pin", ""),
                 secretHex = p.optString("secretHex", ""),
                 p2pEnabled = p.optBoolean("p2pEnabled", false),
-                tailscaleIp = p.optString("tailscaleIp", "")
+                tailscaleIp = p.optString("tailscaleIp", ""),
+                p2pNodeId = p.optString("p2pNodeId", ""),
+                p2pRelayUrl = p.optString("p2pRelayUrl", "")
             )
         }
         val peersArr = obj.optJSONArray("trustedPeers")

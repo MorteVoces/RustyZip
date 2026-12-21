@@ -129,7 +129,26 @@ export const PhoneLinkView: React.FC<PhoneLinkViewProps> = ({
     pairing?.deviceName,
     pairing?.lanAddrs.join(","),
     pairing?.tailscaleIp,
+    pairing?.p2pEnabled,
+    pairing?.p2pNodeId,
+    pairing?.p2pRelayUrl,
   ]);
+
+  // Refresh briefly after startup/enable so async iroh relay URL enters the QR payload.
+  useEffect(() => {
+    if (!linkStatus?.running || !pairing?.p2pEnabled || pairing?.p2pRelayUrl) {
+      return;
+    }
+    let attempts = 0;
+    const timer = window.setInterval(() => {
+      attempts += 1;
+      void onRefreshStatus();
+      if (attempts >= 6) {
+        window.clearInterval(timer);
+      }
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [linkStatus?.running, pairing?.p2pEnabled, pairing?.p2pRelayUrl, onRefreshStatus]);
 
   const copyText = async (key: string, text: string) => {
     try {
@@ -292,8 +311,10 @@ export const PhoneLinkView: React.FC<PhoneLinkViewProps> = ({
 
   const trustedPeers = linkStatus?.trustedPeers ?? [];
   const transfers = linkStatus?.transfers ?? [];
+  const p2pActive = Boolean(linkStatus?.running && pairing?.p2pEnabled && pairing?.p2pNodeId);
   const connectionSummary = config
     ? [
+        `Built-in P2P ${config.allowP2p ? "ON" : "OFF"}`,
         `Auto-Accept ${config.autoAccept ? "ON" : "OFF"}`,
         `Full PC Browse ${config.allowFullBrowse ?? true ? "ON" : "OFF"}`,
         config.allowRemoteDelete ? "Remote Delete ON" : null,
@@ -310,6 +331,7 @@ export const PhoneLinkView: React.FC<PhoneLinkViewProps> = ({
       {/* Remote Hub Master Switch & Sunshine Controls */}
       <RemoteHubCard
         linkRunning={Boolean(linkStatus?.running)}
+        p2pActive={p2pActive}
         onLinkStatusChanged={onRefreshStatus}
         onNotify={onNotify}
       />
@@ -642,11 +664,10 @@ export const PhoneLinkView: React.FC<PhoneLinkViewProps> = ({
                   Link Routes &amp; Transfer Behavior
                 </h3>
 
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 gap-2">
                   {[
                     { key: "allowLan" as const, label: "Wi-Fi LAN", icon: Wifi },
                     { key: "allowUsb" as const, label: "USB Direct", icon: Usb },
-                    { key: "allowP2p" as const, label: "Remote P2P", icon: Radio },
                   ].map((route) => {
                     const Icon = route.icon;
                     const active = config[route.key];
@@ -666,6 +687,73 @@ export const PhoneLinkView: React.FC<PhoneLinkViewProps> = ({
                       </button>
                     );
                   })}
+                </div>
+
+                <div
+                  className={`p-2.5 rounded-xl border space-y-2 transition-all ${
+                    config.allowP2p
+                      ? "bg-[var(--accent-soft)]/60 border-[var(--accent)]/60"
+                      : "bg-[#151619] border-[#2A2D36]"
+                  }`}
+                >
+                  <label className="flex items-center justify-between gap-3 cursor-pointer">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Radio
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          config.allowP2p ? "text-[var(--accent)]" : "text-[#8B93A4]"
+                        }`}
+                      />
+                      <span className="text-[12px] font-medium text-[#F1F3F5] truncate">
+                        Built-in P2P (Mobile Data)
+                      </span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={config.allowP2p}
+                      onChange={() => void handleToggleConfigFlag("allowP2p")}
+                      className="accent-[var(--accent)] w-4 h-4 shrink-0 cursor-pointer"
+                    />
+                  </label>
+                  <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                    {config.allowP2p && linkStatus?.running && pairing?.p2pNodeId ? (
+                      <>
+                        <span
+                          className="text-emerald-300 font-mono truncate"
+                          title={
+                            pairing.p2pRelayUrl
+                              ? `Node ${pairing.p2pNodeId} · Relay ${pairing.p2pRelayUrl}`
+                              : `Node ${pairing.p2pNodeId}`
+                          }
+                        >
+                          Built-in P2P Ready · Node {pairing.p2pNodeId.slice(0, 10)}…
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void copyText("p2pNodeId", pairing.p2pNodeId ?? "");
+                            onNotify("Copied P2P Node ID");
+                          }}
+                          title="Copy P2P Node ID"
+                          className="px-1.5 py-0.5 rounded bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[#D1D5DB] flex items-center gap-1 cursor-pointer shrink-0 font-sans"
+                        >
+                          {copiedKey === "p2pNodeId" ? (
+                            <Check className="w-3 h-3 text-emerald-400" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          Copy ID
+                        </button>
+                      </>
+                    ) : config.allowP2p ? (
+                      <span className="text-[#9CA3AF]">
+                        Enabled — start Link Server to go online over encrypted P2P.
+                      </span>
+                    ) : (
+                      <span className="text-[#8B93A4]">
+                        Off — enable for direct encrypted access on mobile data without Tailscale.
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2 pt-1">

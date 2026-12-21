@@ -121,6 +121,8 @@ import com.rustyzip.app.core.DiscoveredPc
 import com.rustyzip.app.core.Formatters
 import com.rustyzip.app.core.LinkRouteMode
 import com.rustyzip.app.core.LinkTransferItem
+import com.rustyzip.app.core.NativeEngine
+import com.rustyzip.app.core.NetworkState
 import com.rustyzip.app.core.PairedPc
 import com.rustyzip.app.core.PcLinkManager
 import com.rustyzip.app.core.PcLinkSettings
@@ -176,6 +178,8 @@ fun ComputerTab(
     var networkChangeTick by remember { mutableIntStateOf(0) }
     var resumeRefreshTick by remember { mutableIntStateOf(0) }
     var isCheckingOnline by remember { mutableStateOf(false) }
+    var prefsLoaded by remember { mutableStateOf(false) }
+    var pendingP2pReset by remember { mutableStateOf(false) }
     var serverRunning by remember { mutableStateOf(false) }
     var serverPort by remember { mutableIntStateOf(PcLinkManager.DEFAULT_PORT) }
     var knownIncomingCount by remember { mutableIntStateOf(-1) }
@@ -219,6 +223,7 @@ fun ComputerTab(
         transfers = loaded.second.second
         serverRunning = loaded.third.running
         serverPort = loaded.third.port
+        prefsLoaded = true
         if (knownIncomingCount < 0) {
             knownIncomingCount = loaded.third.transfers.count { !it.direction.equals("send", ignoreCase = true) }
         }
@@ -245,21 +250,46 @@ fun ComputerTab(
         }
     }
 
-    // Watch OS network transitions (home Wi-Fi <-> cellular / Tailscale VPN) and trigger silent re-probe
-    DisposableEffect(activePc?.deviceId) {
+    // Watch OS network transitions (home Wi-Fi <-> cellular <-> Tailscale VPN),
+    // reset the iroh P2P QUIC endpoint, and trigger a silent re-probe from Priority #0.
+    // Never auto-connects when the user explicitly turned PC Link OFF.
+    DisposableEffect(activePc?.deviceId, settings.receiveServerEnabled, prefsLoaded) {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        val callback = if (activePc != null && cm != null) {
+        val shouldWatch = prefsLoaded && settings.receiveServerEnabled && activePc != null && cm != null
+        var lastNetState: NetworkState? = if (shouldWatch) PcLinkManager.currentNetworkState(context) else null
+        var lastNetHandle: Long? = if (shouldWatch) runCatching { cm?.activeNetwork?.networkHandle }.getOrNull() else null
+        val callback = if (shouldWatch) {
             object : ConnectivityManager.NetworkCallback() {
+                private fun notifyIfChanged(network: Network?, forceCheckHandle: Boolean) {
+                    val nextState = PcLinkManager.currentNetworkState(context)
+                    val nextHandle = network?.let { runCatching { it.networkHandle }.getOrNull() }
+                    val stateChanged = nextState != lastNetState
+                    val handleChanged = forceCheckHandle && nextHandle != null && nextHandle != lastNetHandle
+                    if (stateChanged || handleChanged) {
+                        lastNetState = nextState
+                        if (nextHandle != null) lastNetHandle = nextHandle
+                        pendingP2pReset = true
+                        networkChangeTick++
+                    }
+                }
+
                 override fun onAvailable(network: Network) {
-                    networkChangeTick++
+                    notifyIfChanged(network, forceCheckHandle = true)
                 }
 
                 override fun onLost(network: Network) {
-                    networkChangeTick++
+                    val nextState = PcLinkManager.currentNetworkState(context)
+                    val lostHandle = runCatching { network.networkHandle }.getOrNull()
+                    if (nextState != lastNetState || lostHandle == lastNetHandle) {
+                        lastNetState = nextState
+                        lastNetHandle = runCatching { cm?.activeNetwork?.networkHandle }.getOrNull()
+                        pendingP2pReset = true
+                        networkChangeTick++
+                    }
                 }
 
                 override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                    networkChangeTick++
+                    notifyIfChanged(network, forceCheckHandle = false)
                 }
             }
         } else {
@@ -275,17 +305,30 @@ fun ComputerTab(
         }
     }
 
-    // Auto-probe active PC silently on open, PC switch, Tailscale update, network change, or ON_RESUME
+    // Auto-probe active PC silently on open, PC switch, endpoint update, network change, or ON_RESUME.
+    // Strictly respects the PC Link OFF toggle (never auto-connects while disabled).
     LaunchedEffect(
+        prefsLoaded,
+        settings.receiveServerEnabled,
         activePc?.deviceId,
         activePc?.tailscaleAddr,
         activePc?.lanAddrs,
+        activePc?.p2pNodeId,
+        activePc?.p2pRelayUrl,
         networkChangeTick,
         resumeRefreshTick
     ) {
+        if (!prefsLoaded || !settings.receiveServerEnabled) {
+            isCheckingOnline = false
+            return@LaunchedEffect
+        }
         val target = activePc ?: return@LaunchedEffect
         if (networkChangeTick > 0) {
             delay(250L)
+        }
+        if (pendingP2pReset) {
+            pendingP2pReset = false
+            withContext(Dispatchers.IO) { NativeEngine.linkResetP2pClient() }
         }
         isCheckingOnline = true
         val res = PcLinkManager.pingPc(target, settings, context)
@@ -342,7 +385,18 @@ fun ComputerTab(
     fun toggleReceiveServer(enabled: Boolean) {
         val next = settings.copy(receiveServerEnabled = enabled)
         updateSettings(next)
+        if (!enabled) {
+            isCheckingOnline = false
+            onlineStatus = false
+            activeRoute = null
+            activeAddr = null
+            activeLatencyMs = -1L
+            offlineRawError = null
+        }
         scope.launch {
+            if (!enabled) {
+                withContext(Dispatchers.IO) { NativeEngine.linkResetP2pClient() }
+            }
             val res = PcLinkManager.startOrStopPhoneReceiver(context, enabled, next)
             serverRunning = res.running
             serverPort = res.port
@@ -584,6 +638,7 @@ fun ComputerTab(
                     latencyMs = activeLatencyMs,
                     offlineRawError = offlineRawError,
                     isCheckingOnline = isCheckingOnline,
+                    pcLinkEnabled = settings.receiveServerEnabled,
                     onScanQr = ::launchCameraQrScanner,
                     onRefreshStatus = { activePc?.let { refreshActivePc(it, showToast = false) } }
                 )
@@ -805,6 +860,10 @@ private fun formatLatency(ms: Long): String = if (ms <= 0L) "<1 ms" else "$ms ms
 
 private fun offlineReasonResId(rawError: String?, hasTailscale: Boolean): Int {
     return when (PcLinkManager.friendlyConnectionErrorKind(rawError)) {
+        "no_internet" -> R.string.pc_err_no_internet
+        "p2p_needs_rescan" -> R.string.pc_err_p2p_needs_rescan
+        "p2p_pc_offline" -> R.string.pc_err_p2p_pc_offline
+        "lan_pc_offline" -> R.string.pc_err_lan_pc_offline
         "server_nonce" -> R.string.pc_err_server_nonce
         "refused" -> R.string.pc_err_refused
         "timeout" -> if (hasTailscale) R.string.pc_err_timeout_ts else R.string.pc_err_timeout_no_ts
@@ -932,6 +991,7 @@ private fun PcStatusHeroCard(
     latencyMs: Long,
     offlineRawError: String?,
     isCheckingOnline: Boolean,
+    pcLinkEnabled: Boolean,
     onScanQr: () -> Unit,
     onRefreshStatus: () -> Unit
 ) {
@@ -1003,6 +1063,12 @@ private fun PcStatusHeroCard(
                 val pillText: String
 
                 when {
+                    !pcLinkEnabled -> {
+                        dotColor = Color(0xFFD32F2F)
+                        pillBg = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+                        pillFg = MaterialTheme.colorScheme.error
+                        pillText = stringResource(R.string.pc_status_offline_pill)
+                    }
                     isCheckingOnline || onlineStatus == null -> {
                         dotColor = MaterialTheme.colorScheme.onSurfaceVariant
                         pillBg = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -1020,6 +1086,12 @@ private fun PcStatusHeroCard(
                         pillBg = Color(0xFF7B1FA2).copy(alpha = 0.15f)
                         pillFg = Color(0xFF8E24AA)
                         pillText = stringResource(R.string.pc_connected_tailscale, formatLatency(latencyMs))
+                    }
+                    onlineStatus && route.equals("p2p", ignoreCase = true) -> {
+                        dotColor = Color(0xFF00897B)
+                        pillBg = Color(0xFF00897B).copy(alpha = 0.15f)
+                        pillFg = Color(0xFF00796B)
+                        pillText = stringResource(R.string.pc_connected_p2p, formatLatency(latencyMs))
                     }
                     onlineStatus -> {
                         dotColor = Color(0xFF2E7D32)
@@ -1077,7 +1149,7 @@ private fun PcStatusHeroCard(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                if (isCheckingOnline || onlineStatus == null) {
+                                if (pcLinkEnabled && (isCheckingOnline || onlineStatus == null)) {
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(11.dp),
                                         strokeWidth = 1.6.dp,
@@ -1111,7 +1183,15 @@ private fun PcStatusHeroCard(
                     }
                 }
 
-                if (onlineStatus == false && !isCheckingOnline) {
+                if (!pcLinkEnabled) {
+                    Text(
+                        text = stringResource(R.string.pc_master_switch_off),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                } else if (onlineStatus == false && !isCheckingOnline) {
                     Text(
                         text = stringResource(offlineReasonResId(offlineRawError, hasTailscale)),
                         style = MaterialTheme.typography.bodySmall,

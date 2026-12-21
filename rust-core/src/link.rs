@@ -18,6 +18,8 @@ use crate::archive::{self, CANCELLED_ERR_MARKER};
 use crate::format::{sanitize_segment, ArchiveFormat};
 use crate::models::{ArchiveEntry, CompressionMode};
 pub use crate::models::ProgressCallback;
+use crate::p2p::{self, P2pServerHandle, P2pStream};
+pub use crate::p2p::{format_p2p_addr, is_p2p_addr, reset_p2p_client, P2P_ALPN};
 use crate::rzx;
 use crate::stream_io::{advise_sequential, open_sequential, temp_path_for};
 
@@ -58,6 +60,10 @@ pub struct PairingInfo {
     pub pin: String,
     pub secret_hex: String,
     pub p2p_enabled: bool,
+    #[serde(default)]
+    pub p2p_node_id: String,
+    #[serde(default)]
+    pub p2p_relay_url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -103,7 +109,7 @@ impl Default for LinkConfig {
             auto_pack_rzx: true,
             allow_lan: true,
             allow_usb: true,
-            allow_p2p: false,
+            allow_p2p: true,
             allow_full_browse: true,
             allow_remote_delete: false,
             pin: String::new(),
@@ -337,8 +343,110 @@ enum FrameRead {
     Eof,
 }
 
+enum LinkStream {
+    Tcp(TcpStream),
+    P2p(P2pStream),
+}
+
+impl LinkStream {
+    fn prepare_handshake(&mut self, timeout: Duration) {
+        match self {
+            LinkStream::Tcp(s) => {
+                let _ = s.set_nonblocking(false);
+                let _ = s.set_nodelay(true);
+                enable_tcp_keepalive(s);
+                let _ = s.set_read_timeout(Some(timeout));
+                let _ = s.set_write_timeout(Some(timeout));
+            }
+            LinkStream::P2p(s) => {
+                s.set_read_timeout(Some(timeout));
+                s.set_write_timeout(Some(timeout));
+            }
+        }
+    }
+
+    fn set_io_timeouts(&mut self, timeout: Duration) {
+        match self {
+            LinkStream::Tcp(s) => {
+                let _ = s.set_read_timeout(Some(timeout));
+                let _ = s.set_write_timeout(Some(timeout));
+            }
+            LinkStream::P2p(s) => {
+                s.set_read_timeout(Some(timeout));
+                s.set_write_timeout(Some(timeout));
+            }
+        }
+    }
+
+    fn peer_ip(&self) -> Option<IpAddr> {
+        match self {
+            LinkStream::Tcp(s) => s.peer_addr().ok().map(|a| a.ip()),
+            LinkStream::P2p(_) => None,
+        }
+    }
+}
+
+impl Read for LinkStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            LinkStream::Tcp(s) => s.read(buf),
+            LinkStream::P2p(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for LinkStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            LinkStream::Tcp(s) => s.write(buf),
+            LinkStream::P2p(s) => s.write(buf),
+        }
+    }
+
+    fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
+        match self {
+            LinkStream::Tcp(s) => s.write_all(buf),
+            LinkStream::P2p(s) => s.write_all(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            LinkStream::Tcp(s) => s.flush(),
+            LinkStream::P2p(s) => s.flush(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct PeerOrigin {
+    addr_label: String,
+    default_route: String,
+}
+
+impl PeerOrigin {
+    fn from_tcp(peer_addr: SocketAddr) -> Self {
+        let route = if peer_addr.ip().is_loopback() {
+            "usb"
+        } else {
+            "lan"
+        };
+        Self {
+            addr_label: peer_addr.ip().to_string(),
+            default_route: route.to_string(),
+        }
+    }
+
+    fn from_p2p(node_id: String) -> Self {
+        Self {
+            addr_label: format!("p2p://{}", node_id),
+            default_route: "p2p".to_string(),
+        }
+    }
+}
+
 struct EncryptedChannel {
-    stream: TcpStream,
+    stream: LinkStream,
     cipher: XChaCha20Poly1305,
     send_dir: Direction,
     recv_dir: Direction,
@@ -348,12 +456,12 @@ struct EncryptedChannel {
 
 impl EncryptedChannel {
     fn connect(addr: &str, shared_secret: &[u8]) -> Result<Self> {
-        let mut stream = connect_with_timeout(addr, HANDSHAKE_TIMEOUT)?;
-        let _ = stream.set_nonblocking(false);
-        let _ = stream.set_nodelay(true);
-        enable_tcp_keepalive(&stream);
-        let _ = stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT));
-        let _ = stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT));
+        let mut stream = if p2p::is_p2p_addr(addr) {
+            LinkStream::P2p(p2p::p2p_connect(addr, HANDSHAKE_TIMEOUT)?)
+        } else {
+            LinkStream::Tcp(connect_with_timeout(addr, HANDSHAKE_TIMEOUT)?)
+        };
+        stream.prepare_handshake(HANDSHAKE_TIMEOUT);
 
         let mut client_nonce = [0u8; NONCE_LEN];
         getrandom::fill(&mut client_nonce)
@@ -367,8 +475,7 @@ impl EncryptedChannel {
             .read_exact(&mut server_nonce)
             .context("Gagal membaca server_nonce saat handshake")?;
 
-        let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-        let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+        stream.set_io_timeouts(IO_TIMEOUT);
 
         let cipher = derive_session_cipher(shared_secret, &client_nonce, &server_nonce);
         Ok(Self {
@@ -381,12 +488,8 @@ impl EncryptedChannel {
         })
     }
 
-    fn accept_handshake(mut stream: TcpStream) -> Result<(TcpStream, [u8; NONCE_LEN], [u8; NONCE_LEN])> {
-        let _ = stream.set_nonblocking(false);
-        let _ = stream.set_nodelay(true);
-        enable_tcp_keepalive(&stream);
-        let _ = stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT));
-        let _ = stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT));
+    fn accept_handshake(mut stream: LinkStream) -> Result<(LinkStream, [u8; NONCE_LEN], [u8; NONCE_LEN])> {
+        stream.prepare_handshake(HANDSHAKE_TIMEOUT);
 
         let mut client_nonce = [0u8; NONCE_LEN];
         stream.read_exact(&mut client_nonce)?;
@@ -398,13 +501,12 @@ impl EncryptedChannel {
         stream.write_all(&server_nonce)?;
         stream.flush()?;
 
-        let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-        let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+        stream.set_io_timeouts(IO_TIMEOUT);
         Ok((stream, client_nonce, server_nonce))
     }
 
     fn from_server_handshake(
-        stream: TcpStream,
+        stream: LinkStream,
         shared_secret: &[u8],
         client_nonce: &[u8; NONCE_LEN],
         server_nonce: &[u8; NONCE_LEN],
@@ -697,6 +799,9 @@ fn connect_with_timeout(addr: &str, timeout: Duration) -> Result<TcpStream> {
 }
 
 fn infer_route(addr: &str, peer_ip: Option<IpAddr>) -> String {
+    if p2p::is_p2p_addr(addr) {
+        return "p2p".to_string();
+    }
     if let Some(ip) = peer_ip {
         if ip.is_loopback() {
             return "usb".to_string();
@@ -792,6 +897,9 @@ struct LinkServerState {
     stop_flag: Arc<AtomicBool>,
     port: u16,
     device_id: RwLock<String>,
+    p2p_node_id: RwLock<String>,
+    p2p_relay_url: RwLock<String>,
+    p2p_handle: Mutex<Option<P2pServerHandle>>,
     config: RwLock<LinkConfig>,
     trusted_peers: Mutex<Vec<TrustedPeer>>,
     transfers: Mutex<Vec<TransferRecord>>,
@@ -842,6 +950,8 @@ impl LinkServerState {
     fn current_pairing_info(&self) -> PairingInfo {
         let cfg = self.config.read().unwrap().clone();
         let device_id = self.device_id.read().unwrap().clone();
+        let p2p_node_id = self.p2p_node_id.read().unwrap().clone();
+        let p2p_relay_url = self.p2p_relay_url.read().unwrap().clone();
         let lan_ips = get_local_lan_ips();
         let lan_addrs = if self.port == DEFAULT_LINK_PORT {
             lan_ips
@@ -862,6 +972,8 @@ impl LinkServerState {
             pin: cfg.pin,
             secret_hex: cfg.secret_hex,
             p2p_enabled: cfg.allow_p2p,
+            p2p_node_id,
+            p2p_relay_url,
         }
     }
 
@@ -915,17 +1027,29 @@ impl LinkServer {
         listener.set_nonblocking(true)?;
 
         let stop_flag = Arc::new(AtomicBool::new(false));
+        let initial_p2p_node_id = if config.allow_p2p {
+            p2p::derive_p2p_node_id(&secret_bytes)
+        } else {
+            String::new()
+        };
         let state = Arc::new(LinkServerState {
             running: AtomicBool::new(true),
             stop_flag: Arc::clone(&stop_flag),
             port: local_port,
             device_id: RwLock::new(device_id),
+            p2p_node_id: RwLock::new(initial_p2p_node_id),
+            p2p_relay_url: RwLock::new(String::new()),
+            p2p_handle: Mutex::new(None),
             config: RwLock::new(config.clone()),
             trusted_peers: Mutex::new(Vec::new()),
             transfers: Mutex::new(Vec::new()),
             save_lock: Mutex::new(()),
             on_event,
         });
+
+        if config.allow_p2p {
+            start_p2p_endpoint(&state, &secret_bytes)?;
+        }
 
         let accept_state = Arc::clone(&state);
         let accept_thread = thread::Builder::new()
@@ -968,6 +1092,11 @@ impl LinkServer {
             );
         }
 
+        if let Some(p2p_h) = self.state.p2p_handle.lock().unwrap().take() {
+            p2p_h.stop();
+        }
+        *self.state.p2p_relay_url.write().unwrap() = String::new();
+
         if let Some(handle) = self.accept_thread.lock().unwrap().take() {
             let _ = handle.join();
         }
@@ -981,23 +1110,63 @@ impl LinkServer {
     }
 
     pub fn update_config(&self, mut config: LinkConfig) {
-        let mut guard = self.state.config.write().unwrap();
-        if config.device_name.trim().is_empty() {
-            config.device_name = guard.device_name.clone();
+        let (old_allow_p2p, old_secret_hex, new_allow_p2p, new_secret_bytes) = {
+            let mut guard = self.state.config.write().unwrap();
+            let old_p2p = guard.allow_p2p;
+            let old_secret = guard.secret_hex.clone();
+
+            if config.device_name.trim().is_empty() {
+                config.device_name = guard.device_name.clone();
+            }
+            if config.pin.trim().is_empty() {
+                config.pin = guard.pin.clone();
+            }
+            if config.secret_hex.trim().is_empty() {
+                config.secret_hex = guard.secret_hex.clone();
+            } else if let Ok(bytes) = decode_hex(&config.secret_hex) {
+                config.secret_hex = encode_hex(&bytes);
+                let new_dev_id = derive_device_id(&bytes);
+                *self.state.device_id.write().unwrap() = new_dev_id;
+            } else {
+                config.secret_hex = guard.secret_hex.clone();
+            }
+
+            let new_p2p = config.allow_p2p;
+            let new_bytes = decode_hex(&config.secret_hex).ok();
+            *guard = config;
+            (old_p2p, old_secret, new_p2p, new_bytes)
+        };
+
+        let secret_changed = new_secret_bytes
+            .as_ref()
+            .map(|b| encode_hex(b) != old_secret_hex)
+            .unwrap_or(false);
+
+        if old_allow_p2p != new_allow_p2p || (new_allow_p2p && secret_changed) {
+            if let Some(old_h) = self.state.p2p_handle.lock().unwrap().take() {
+                old_h.stop();
+            }
+            *self.state.p2p_relay_url.write().unwrap() = String::new();
+
+            if new_allow_p2p && self.state.running.load(Ordering::SeqCst) {
+                if let Some(sb) = new_secret_bytes {
+                    *self.state.p2p_node_id.write().unwrap() = p2p::derive_p2p_node_id(&sb);
+                    let _ = start_p2p_endpoint(&self.state, &sb);
+                }
+            } else if !new_allow_p2p {
+                *self.state.p2p_node_id.write().unwrap() = String::new();
+            }
         }
-        if config.pin.trim().is_empty() {
-            config.pin = guard.pin.clone();
-        }
-        if config.secret_hex.trim().is_empty() {
-            config.secret_hex = guard.secret_hex.clone();
-        } else if let Ok(bytes) = decode_hex(&config.secret_hex) {
-            config.secret_hex = encode_hex(&bytes);
-            let new_dev_id = derive_device_id(&bytes);
-            *self.state.device_id.write().unwrap() = new_dev_id;
-        } else {
-            config.secret_hex = guard.secret_hex.clone();
-        }
-        *guard = config;
+    }
+
+    pub fn p2p_direct_addrs(&self) -> Vec<String> {
+        self.state
+            .p2p_handle
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|h| h.local_addrs().into_iter().map(|a| a.to_string()).collect())
+            .unwrap_or_default()
     }
 
     pub fn status(&self) -> LinkStatusSnapshot {
@@ -1019,6 +1188,27 @@ impl Drop for LinkServer {
     }
 }
 
+fn start_p2p_endpoint(state: &Arc<LinkServerState>, secret_bytes: &[u8]) -> Result<()> {
+    let stream_state = Arc::clone(state);
+    let relay_state = Arc::clone(state);
+    let handle = P2pServerHandle::start(
+        secret_bytes,
+        Arc::new(move |stream, peer_node_id| {
+            if stream_state.stop_flag.load(Ordering::SeqCst) {
+                return;
+            }
+            let origin = PeerOrigin::from_p2p(peer_node_id);
+            handle_client_connection(LinkStream::P2p(stream), origin, Arc::clone(&stream_state));
+        }),
+        Arc::new(move |relay_url| {
+            *relay_state.p2p_relay_url.write().unwrap() = relay_url;
+        }),
+    )?;
+    *state.p2p_node_id.write().unwrap() = handle.node_id().to_string();
+    *state.p2p_handle.lock().unwrap() = Some(handle);
+    Ok(())
+}
+
 fn run_accept_loop(listener: TcpListener, state: Arc<LinkServerState>) {
     while !state.stop_flag.load(Ordering::SeqCst) {
         match listener.accept() {
@@ -1027,9 +1217,10 @@ fn run_accept_loop(listener: TcpListener, state: Arc<LinkServerState>) {
                     break;
                 }
                 let conn_state = Arc::clone(&state);
+                let origin = PeerOrigin::from_tcp(peer_addr);
                 let _ = thread::Builder::new()
                     .name("rzy-link-conn".to_string())
-                    .spawn(move || handle_client_connection(stream, peer_addr, conn_state));
+                    .spawn(move || handle_client_connection(LinkStream::Tcp(stream), origin, conn_state));
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                 thread::sleep(ACCEPT_POLL_INTERVAL);
@@ -1093,8 +1284,8 @@ fn run_discovery_responder(udp: UdpSocket, state: Arc<LinkServerState>) {
 }
 
 fn handle_client_connection(
-    stream: TcpStream,
-    peer_addr: SocketAddr,
+    stream: LinkStream,
+    peer: PeerOrigin,
     state: Arc<LinkServerState>,
 ) {
     let (stream, client_nonce, server_nonce) = match EncryptedChannel::accept_handshake(stream) {
@@ -1125,18 +1316,9 @@ fn handle_client_connection(
         Ok(plain) => plain,
         Err(_) => {
             let boot_secret = pin_bootstrap_secret(&pin_snapshot);
-            let mut boot_ch = EncryptedChannel::from_server_handshake(
-                match channel.stream.try_clone() {
-                    Ok(s) => s,
-                    Err(_) => return,
-                },
-                &boot_secret,
-                &client_nonce,
-                &server_nonce,
-            );
-            match boot_ch.decrypt_raw_frame(first_raw) {
+            channel.cipher = derive_session_cipher(&boot_secret, &client_nonce, &server_nonce);
+            match channel.decrypt_raw_frame(first_raw) {
                 Ok(plain) => {
-                    channel = boot_ch;
                     pin_bootstrapped_only = true;
                     plain
                 }
@@ -1157,7 +1339,7 @@ fn handle_client_connection(
 
     if pin_bootstrapped_only {
         if let RpcRequest::Pair { .. } = first_req {
-            let _ = process_rpc_request(first_req, &mut channel, peer_addr, &state);
+            let _ = process_rpc_request(first_req, &mut channel, &peer, &state);
         } else {
             let _ = channel.write_json(&RpcResponse::Error {
                 message: "Koneksi belum terautentikasi secretHex; lakukan Pair terlebih dahulu"
@@ -1167,14 +1349,14 @@ fn handle_client_connection(
         return;
     }
 
-    if !process_rpc_request(first_req, &mut channel, peer_addr, &state) {
+    if !process_rpc_request(first_req, &mut channel, &peer, &state) {
         return;
     }
 
     while !state.stop_flag.load(Ordering::SeqCst) {
         match channel.read_json::<RpcRequest>() {
             Ok(Some(req)) => {
-                if !process_rpc_request(req, &mut channel, peer_addr, &state) {
+                if !process_rpc_request(req, &mut channel, &peer, &state) {
                     break;
                 }
             }
@@ -1192,7 +1374,7 @@ fn handle_client_connection(
 fn process_rpc_request(
     req: RpcRequest,
     channel: &mut EncryptedChannel,
-    peer_addr: SocketAddr,
+    peer: &PeerOrigin,
     state: &Arc<LinkServerState>,
 ) -> bool {
     match req {
@@ -1201,7 +1383,7 @@ fn process_rpc_request(
             device_name,
             pin,
             route,
-        } => handle_rpc_pair(channel, peer_addr, state, device_id, device_name, pin, route),
+        } => handle_rpc_pair(channel, peer, state, device_id, device_name, pin, route),
         RpcRequest::Ping => handle_rpc_ping(channel, state),
         RpcRequest::SendFile {
             file_name,
@@ -1213,7 +1395,7 @@ fn process_rpc_request(
             dest_dir,
         } => handle_rpc_send_file(
             channel,
-            peer_addr,
+            peer,
             state,
             file_name,
             total_bytes,
@@ -1227,7 +1409,7 @@ fn process_rpc_request(
         RpcRequest::ListRemoteDrives => handle_rpc_list_remote_drives(channel, state),
         RpcRequest::ListRemoteDir { path } => handle_rpc_list_remote_dir(channel, state, &path),
         RpcRequest::DownloadRemoteFile { path, offset } => {
-            handle_rpc_download_remote_file(channel, peer_addr, state, &path, offset)
+            handle_rpc_download_remote_file(channel, peer, state, &path, offset)
         }
         RpcRequest::RemoteMkdir { parent_dir, name } => {
             handle_rpc_remote_mkdir(channel, state, &parent_dir, &name)
@@ -1253,7 +1435,7 @@ fn process_rpc_request(
             offset,
         } => handle_rpc_pull_entry(
             channel,
-            peer_addr,
+            peer,
             state,
             &archive_path,
             &entry_path,
@@ -1283,7 +1465,7 @@ fn process_rpc_request(
 
 fn handle_rpc_pair(
     channel: &mut EncryptedChannel,
-    peer_addr: SocketAddr,
+    peer: &PeerOrigin,
     state: &Arc<LinkServerState>,
     client_device_id: String,
     client_device_name: String,
@@ -1300,15 +1482,9 @@ fn handle_rpc_pair(
         return true;
     }
 
-    let resolved_route = route.unwrap_or_else(|| {
-        if peer_addr.ip().is_loopback() {
-            "usb".to_string()
-        } else {
-            "lan".to_string()
-        }
-    });
+    let resolved_route = route.unwrap_or_else(|| peer.default_route.clone());
 
-    let peer = TrustedPeer {
+    let peer_rec = TrustedPeer {
         device_id: if client_device_id.trim().is_empty() {
             next_unique_id("peer")
         } else {
@@ -1319,20 +1495,20 @@ fn handle_rpc_pair(
         } else {
             client_device_name
         },
-        last_addr: peer_addr.ip().to_string(),
+        last_addr: peer.addr_label.clone(),
         last_route: resolved_route,
         paired_at_ms: now_ms(),
     };
 
     {
         let mut peers = state.trusted_peers.lock().unwrap();
-        if let Some(existing) = peers.iter_mut().find(|p| p.device_id == peer.device_id) {
-            *existing = peer.clone();
+        if let Some(existing) = peers.iter_mut().find(|p| p.device_id == peer_rec.device_id) {
+            *existing = peer_rec.clone();
         } else {
-            peers.push(peer.clone());
+            peers.push(peer_rec.clone());
         }
     }
-    state.emit(LinkEvent::PeerPaired(peer));
+    state.emit(LinkEvent::PeerPaired(peer_rec));
 
     channel
         .write_json(&RpcResponse::PairOk {
@@ -1360,7 +1536,7 @@ fn handle_rpc_ping(channel: &mut EncryptedChannel, state: &Arc<LinkServerState>)
 #[allow(clippy::too_many_arguments)]
 fn handle_rpc_send_file(
     channel: &mut EncryptedChannel,
-    peer_addr: SocketAddr,
+    peer: &PeerOrigin,
     state: &Arc<LinkServerState>,
     file_name: String,
     total_bytes: u64,
@@ -1371,13 +1547,7 @@ fn handle_rpc_send_file(
     dest_dir: Option<String>,
 ) -> bool {
     let cfg = state.config.read().unwrap().clone();
-    let resolved_route = route.unwrap_or_else(|| {
-        if peer_addr.ip().is_loopback() {
-            "usb".to_string()
-        } else {
-            "lan".to_string()
-        }
-    });
+    let resolved_route = route.unwrap_or_else(|| peer.default_route.clone());
     let clean_name = sanitize_received_filename(&file_name);
 
     let custom_dest = dest_dir
@@ -1474,7 +1644,7 @@ fn handle_rpc_send_file(
         id: transfer_id,
         direction: "incoming".to_string(),
         peer_name: if peer_name.trim().is_empty() {
-            peer_addr.ip().to_string()
+            peer.addr_label.clone()
         } else {
             peer_name
         },
@@ -1723,7 +1893,7 @@ fn stream_file_chunks(
 
 fn handle_rpc_pull_entry(
     channel: &mut EncryptedChannel,
-    peer_addr: SocketAddr,
+    peer: &PeerOrigin,
     state: &Arc<LinkServerState>,
     archive_path: &str,
     entry_path: &str,
@@ -1795,7 +1965,7 @@ fn handle_rpc_pull_entry(
     let rec = TransferRecord {
         id: next_unique_id("pull"),
         direction: "outgoing".to_string(),
-        peer_name: peer_addr.ip().to_string(),
+        peer_name: peer.addr_label.clone(),
         file_name,
         saved_path: None,
         total_bytes,
@@ -1810,11 +1980,7 @@ fn handle_rpc_pull_entry(
         } else {
             "failed".to_string()
         },
-        route: if peer_addr.ip().is_loopback() {
-            "usb".to_string()
-        } else {
-            "lan".to_string()
-        },
+        route: peer.default_route.clone(),
         timestamp_ms: now_ms(),
         error: stream_res.as_ref().err().map(|e| e.to_string()),
     };
@@ -1993,7 +2159,7 @@ fn handle_rpc_list_remote_dir(
 
 fn handle_rpc_download_remote_file(
     channel: &mut EncryptedChannel,
-    peer_addr: SocketAddr,
+    peer: &PeerOrigin,
     state: &Arc<LinkServerState>,
     path: &str,
     offset: u64,
@@ -2052,7 +2218,7 @@ fn handle_rpc_download_remote_file(
     let rec = TransferRecord {
         id: next_unique_id("dl"),
         direction: "outgoing".to_string(),
-        peer_name: peer_addr.ip().to_string(),
+        peer_name: peer.addr_label.clone(),
         file_name,
         saved_path: Some(strip_windows_verbatim(&canon)),
         total_bytes,
@@ -2067,11 +2233,7 @@ fn handle_rpc_download_remote_file(
         } else {
             "failed".to_string()
         },
-        route: if peer_addr.ip().is_loopback() {
-            "usb".to_string()
-        } else {
-            "lan".to_string()
-        },
+        route: peer.default_route.clone(),
         timestamp_ms: now_ms(),
         error: stream_res.as_ref().err().map(|e| e.to_string()),
     };
@@ -2682,7 +2844,7 @@ pub fn pair_with_peer_with_secret(
     };
 
     let mut channel = EncryptedChannel::connect(addr, &secret_bytes)?;
-    let route = infer_route(addr, channel.stream.peer_addr().ok().map(|s| s.ip()));
+    let route = infer_route(addr, channel.stream.peer_ip());
     let dev_id = if my_device_id.trim().is_empty() {
         next_unique_id("dev")
     } else {
@@ -2921,9 +3083,7 @@ pub fn send_files_to_peer_dir(
     let effective_route = if route.trim().is_empty() {
         infer_route(
             addr,
-            channel_opt
-                .as_ref()
-                .and_then(|c| c.stream.peer_addr().ok().map(|s| s.ip())),
+            channel_opt.as_ref().and_then(|c| c.stream.peer_ip()),
         )
     } else {
         route.to_string()
@@ -3624,6 +3784,8 @@ pub fn global_server_status() -> LinkStatusSnapshot {
                 pin: String::new(),
                 secret_hex: String::new(),
                 p2p_enabled: false,
+                p2p_node_id: String::new(),
+                p2p_relay_url: String::new(),
             },
             trusted_peers: Vec::new(),
             transfers: Vec::new(),

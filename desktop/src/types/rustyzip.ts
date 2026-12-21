@@ -200,6 +200,8 @@ export interface PairingInfo {
   pin: string;
   secretHex: string;
   p2pEnabled: boolean;
+  p2pNodeId?: string;
+  p2pRelayUrl?: string;
 }
 
 export interface TrustedPeer {
@@ -270,6 +272,7 @@ export interface DesktopSettings {
   autoStartLink: boolean;
   minimizeToTray: boolean;
   startWithWindows: boolean;
+  p2pMigratedV3?: boolean;
   recentArchives: string[];
 }
 

@@ -92,7 +92,7 @@ export function App() {
   const [drives, setDrives] = useState<DriveInfo[]>([]);
   const [defaultPaths, setDefaultPaths] = useState<DefaultPathsInfo | null>(null);
   const [settings, setSettings] = useState<DesktopSettings>(DEFAULT_SETTINGS);
-  const [appVersion, setAppVersion] = useState<string>("2.8.1");
+  const [appVersion, setAppVersion] = useState<string>("3.0.0");
   const [remoteHubActive, setRemoteHubActive] = useState<boolean>(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState<boolean>(false);
   const [contextMenuEnabled, setContextMenuEnabled] = useState(false);
@@ -541,7 +541,7 @@ export function App() {
         api.getDesktopSettings(),
         api.getContextMenuStatus(),
         api.getLinkStatus(),
-        api.getAppVersion().catch(() => "2.8.1"),
+        api.getAppVersion().catch(() => "3.0.0"),
       ]);
       setDrives(drv);
       setDefaultPaths(paths);

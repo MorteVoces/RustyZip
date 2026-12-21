@@ -12,8 +12,8 @@ android {
         applicationId = "com.rustyzip.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "2.8.1"
+        versionCode = 17
+        versionName = "3.0.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")

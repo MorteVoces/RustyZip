@@ -5,6 +5,7 @@ pub mod iso;
 pub mod link;
 pub mod media_opt;
 pub mod models;
+pub mod p2p;
 pub mod recovery;
 pub mod rzx;
 pub mod search;
@@ -1922,6 +1923,15 @@ pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeLinkStopSer
         },
     };
     to_jstring(&mut env, serde_json::to_string(&resp).unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeLinkResetP2pClient(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let _ = panic::catch_unwind(AssertUnwindSafe(p2p::reset_p2p_client));
+    to_jstring(&mut env, "{\"ok\":true}".to_string())
 }
 
 #[no_mangle]

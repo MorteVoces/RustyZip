@@ -1,6 +1,8 @@
 package com.rustyzip.app.core
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -11,6 +13,7 @@ import org.json.JSONObject
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
@@ -28,6 +31,13 @@ enum class LinkRouteMode(val id: String, val wireRoute: String) {
     }
 }
 
+data class NetworkState(
+    val hasInternet: Boolean = true,
+    val onWifi: Boolean = true,
+    val onCellular: Boolean = false,
+    val hasVpn: Boolean = false
+)
+
 data class PairedPc(
     val deviceId: String,
     val deviceName: String,
@@ -37,7 +47,9 @@ data class PairedPc(
     val secretHex: String,
     val pairedAtMs: Long = System.currentTimeMillis(),
     val tailscaleAddr: String = "",
-    val lanAddrs: List<String> = emptyList()
+    val lanAddrs: List<String> = emptyList(),
+    val p2pNodeId: String = "",
+    val p2pRelayUrl: String = ""
 )
 
 data class RouteCandidate(
@@ -107,7 +119,9 @@ data class PairingQrPayload(
     val pin: String,
     val secretHex: String,
     val p2pEnabled: Boolean = false,
-    val tailscaleIp: String = ""
+    val tailscaleIp: String = "",
+    val p2pNodeId: String = "",
+    val p2pRelayUrl: String = ""
 )
 
 data class LinkPairResult(
@@ -221,8 +235,79 @@ object PcLinkManager {
     private const val MAX_LAN_ADDRS = 8
     private const val USB_PROBE_TIMEOUT_MS = 250
     private const val LAN_PROBE_TIMEOUT_MS = 450
-    private const val TAILSCALE_PROBE_TIMEOUT_MS = 1500
+    private const val TAILSCALE_PROBE_TIMEOUT_MS = 1200
     private const val LAN_REDISCOVER_TIMEOUT_MS = 600L
+
+    /**
+     * Formats an `iroh` P2P peer address (`p2p://<nodeId>` or `p2p://<nodeId>?relay=<urlEncoded>`).
+     * Returns `""` if [nodeId] is blank.
+     */
+    fun formatP2pAddr(nodeId: String, relayUrl: String = ""): String {
+        val id = nodeId.trim()
+        if (id.isEmpty()) return ""
+        val relay = relayUrl.trim()
+        return if (relay.isEmpty()) {
+            "p2p://$id"
+        } else {
+            "p2p://$id?relay=${URLEncoder.encode(relay, "UTF-8")}"
+        }
+    }
+
+    /**
+     * Returns true if [addr] uses the built-in `p2p://` QUIC transport scheme.
+     */
+    fun isP2pAddr(addr: String): Boolean {
+        return addr.trim().startsWith("p2p://", ignoreCase = true)
+    }
+
+    /**
+     * Inspects Android's current network transports and internet capability so routing
+     * skips irrelevant interfaces in 0ms and emits accurate offline diagnostics.
+     */
+    fun currentNetworkState(context: Context): NetworkState {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return NetworkState(hasInternet = false, onWifi = false, onCellular = false, hasVpn = false)
+        val activeNetwork = cm.activeNetwork
+        val activeCaps = activeNetwork?.let { cm.getNetworkCapabilities(it) }
+        var hasInternet = false
+        var onWifi = false
+        var onCellular = false
+        var hasVpn = false
+
+        val networksToCheck = buildList {
+            if (activeNetwork != null) add(activeNetwork)
+            runCatching {
+                @Suppress("DEPRECATION")
+                cm.allNetworks.forEach { n ->
+                    if (n != activeNetwork) add(n)
+                }
+            }
+        }
+        for (network in networksToCheck) {
+            val caps = if (network == activeNetwork) activeCaps else cm.getNetworkCapabilities(network)
+            if (caps == null) continue
+            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                hasInternet = true
+            }
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            ) {
+                onWifi = true
+            }
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
+                onCellular = true
+            }
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                hasVpn = true
+            }
+        }
+        return NetworkState(
+            hasInternet = hasInternet,
+            onWifi = onWifi,
+            onCellular = onCellular,
+            hasVpn = hasVpn
+        )
+    }
 
     /**
      * Pure-Kotlin JSON parser for QR Pairing payload from Windows Desktop (`PairingInfo`).
@@ -243,6 +328,8 @@ object PcLinkManager {
         val p2pEnabled = (map["p2pEnabled"] as? Boolean) ?: false
         val version = (map["version"] as? Number)?.toInt() ?: 1
         val tailscaleIp = (map["tailscaleIp"] as? String)?.trim().orEmpty()
+        val p2pNodeId = (map["p2pNodeId"] as? String)?.trim().orEmpty()
+        val p2pRelayUrl = (map["p2pRelayUrl"] as? String)?.trim().orEmpty()
 
         val rawLanAddrs = map["lanAddrs"] as? List<*>
         val lanAddrs = rawLanAddrs
@@ -263,7 +350,9 @@ object PcLinkManager {
             pin = pin,
             secretHex = secretHex,
             p2pEnabled = p2pEnabled,
-            tailscaleIp = tailscaleIp
+            tailscaleIp = tailscaleIp,
+            p2pNodeId = p2pNodeId,
+            p2pRelayUrl = p2pRelayUrl
         )
     }
 
@@ -272,7 +361,7 @@ object PcLinkManager {
      */
     fun isLoopbackAddr(hostOrAddr: String): Boolean {
         val trimmed = hostOrAddr.trim()
-        if (trimmed.isEmpty()) return false
+        if (trimmed.isEmpty() || isP2pAddr(trimmed)) return false
         val host = if (trimmed.startsWith("[")) {
             trimmed.substringAfter('[').substringBefore(']')
         } else {
@@ -324,11 +413,11 @@ object PcLinkManager {
     ): List<String> {
         val normalized = rawLanAddrs
             .map { normalizeHostPort(it, defaultPort) }
-            .filter { it.isNotBlank() && !isLoopbackAddr(it) && !isTailscaleIp(it) }
+            .filter { it.isNotBlank() && !isP2pAddr(it) && !isLoopbackAddr(it) && !isTailscaleIp(it) }
             .distinct()
         if (normalized.isNotEmpty()) return normalized.take(MAX_LAN_ADDRS)
         val fallback = normalizeHostPort(fallbackLastAddr, defaultPort)
-        return if (fallback.isNotBlank() && !isLoopbackAddr(fallback) && !isTailscaleIp(fallback)) {
+        return if (fallback.isNotBlank() && !isP2pAddr(fallback) && !isLoopbackAddr(fallback) && !isTailscaleIp(fallback)) {
             listOf(fallback)
         } else {
             emptyList()
@@ -374,7 +463,9 @@ object PcLinkManager {
                 secretHex = secret,
                 pairedAtMs = (o["pairedAtMs"] as? Number)?.toLong() ?: 0L,
                 tailscaleAddr = (o["tailscaleAddr"] as? String)?.trim().orEmpty(),
-                lanAddrs = normalizedLan
+                lanAddrs = normalizedLan,
+                p2pNodeId = (o["p2pNodeId"] as? String)?.trim().orEmpty(),
+                p2pRelayUrl = (o["p2pRelayUrl"] as? String)?.trim().orEmpty()
             )
         }
     }
@@ -383,56 +474,34 @@ object PcLinkManager {
      * Translates raw socket/Rust errors into crisp, human-friendly explanations.
      */
     fun friendlyConnectionError(rawError: String?, hasTailscale: Boolean): String {
-        val lower = rawError?.trim()?.lowercase().orEmpty()
-        return when {
-            lower.contains("server_nonce") ||
-                lower.contains("missing field") ||
-                lower.contains("unexpected response") ||
-                lower.contains("invalid json") ||
-                lower.contains("handshake") ->
-                "Invalid response — re-scan QR on RustyZip Desktop"
-            lower.contains("10061") ||
-                lower.contains("actively refused") ||
-                lower.contains("connection refused") ||
-                lower.contains("econnrefused") ->
-                "PC Link Server is off or port is blocked — open RustyZip Desktop"
-            lower.contains("timed out") || lower.contains("timeout") ->
-                if (hasTailscale) {
-                    "PC didn't respond — check Wi-Fi or turn on Tailscale"
-                } else {
-                    "PC didn't respond — make sure PC is awake on the same Wi-Fi"
-                }
-            lower.contains("unreachable") ||
-                lower.contains("ehostunreach") ||
-                lower.contains("enetunreach") ||
-                lower.contains("no route") ->
-                if (hasTailscale) {
-                    "PC Link Server is off or not reachable on this Wi-Fi — enable Tailscale for remote access"
-                } else {
-                    "PC not reachable — connect to the same Wi-Fi or set Tailscale IP"
-                }
-            lower.contains("unauthorized") ||
-                lower.contains("secret") ||
-                lower.contains("mac") ||
-                lower.contains("decrypt") ||
-                lower.contains("pin") ||
-                lower.contains("mismatch") ->
-                "Pairing key mismatch — tap Scan QR to re-pair"
-            lower.contains("failed to connect") ||
-                lower.contains("connection reset") ||
-                lower.contains("broken pipe") ||
-                lower.contains("eof") ->
-                if (hasTailscale) {
-                    "Could not reach PC — check RustyZip Desktop or Tailscale"
-                } else {
-                    "Could not reach PC — make sure RustyZip Desktop is open"
-                }
-            else ->
-                if (hasTailscale) {
-                    "PC Link Server is off or not reachable on this Wi-Fi — enable Tailscale for remote access"
-                } else {
-                    "PC Link Server is off or not reachable on this Wi-Fi"
-                }
+        return when (friendlyConnectionErrorKind(rawError)) {
+            "no_internet" -> "No internet — turn on Wi-Fi or Mobile Data"
+            "p2p_needs_rescan" -> "Re-scan QR on PC once to enable Built-in P2P over Mobile Data"
+            "p2p_pc_offline" -> "PC unreachable from outside — make sure PC is awake & Remote Hub / P2P is ON"
+            "lan_pc_offline" -> "RustyZip Desktop on PC is off — open RustyZip on PC"
+            "server_nonce" -> "Invalid response — re-scan QR on RustyZip Desktop"
+            "refused" -> "PC Link Server is off or port is blocked — open RustyZip Desktop"
+            "timeout" -> if (hasTailscale) {
+                "PC didn't respond — check Wi-Fi or turn on Tailscale"
+            } else {
+                "PC didn't respond — make sure PC is awake on the same Wi-Fi"
+            }
+            "unreachable" -> if (hasTailscale) {
+                "PC Link Server is off or not reachable on this Wi-Fi — enable Tailscale for remote access"
+            } else {
+                "PC not reachable — connect to the same Wi-Fi or set Tailscale IP"
+            }
+            "key_mismatch" -> "Pairing key mismatch — tap Scan QR to re-pair"
+            "connect_failed" -> if (hasTailscale) {
+                "Could not reach PC — check RustyZip Desktop or Tailscale"
+            } else {
+                "Could not reach PC — make sure RustyZip Desktop is open"
+            }
+            else -> if (hasTailscale) {
+                "PC Link Server is off or not reachable on this Wi-Fi — enable Tailscale for remote access"
+            } else {
+                "PC Link Server is off or not reachable on this Wi-Fi"
+            }
         }
     }
 
@@ -442,6 +511,10 @@ object PcLinkManager {
     fun friendlyConnectionErrorKind(rawError: String?): String {
         val lower = rawError?.trim()?.lowercase().orEmpty()
         return when {
+            lower == "no_internet" || lower.contains("no_internet") -> "no_internet"
+            lower == "p2p_needs_rescan" || lower.contains("p2p_needs_rescan") -> "p2p_needs_rescan"
+            lower == "p2p_pc_offline" || lower.contains("p2p_pc_offline") -> "p2p_pc_offline"
+            lower == "lan_pc_offline" || lower.contains("lan_pc_offline") -> "lan_pc_offline"
             lower.contains("server_nonce") ||
                 lower.contains("missing field") ||
                 lower.contains("unexpected response") ||
@@ -490,6 +563,7 @@ object PcLinkManager {
     fun normalizeHostPort(raw: String, defaultPort: Int = DEFAULT_PORT): String {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return ""
+        if (isP2pAddr(trimmed)) return trimmed
         return if (trimmed.contains(':')) trimmed else "$trimmed:$defaultPort"
     }
 
@@ -500,25 +574,34 @@ object PcLinkManager {
         val cleanUsb = normalizeUsbAddr(pc.usbAddr) ?: DEFAULT_USB_ADDR
         val lanCandidates = allCandidateLanAddrs(pc)
         val cleanLan = lanCandidates.firstOrNull()
-            ?: pc.lastAddr.takeIf { it.isNotBlank() && !isLoopbackAddr(it) }
+            ?: pc.lastAddr.takeIf { it.isNotBlank() && !isP2pAddr(it) && !isLoopbackAddr(it) }
             ?: cleanUsb
         val cleanTs = pc.tailscaleAddr.ifBlank {
             if (isTailscaleIp(pc.lastAddr)) pc.lastAddr else ""
         }
+        val cleanP2p = formatP2pAddr(pc.p2pNodeId, pc.p2pRelayUrl)
         return when (settings.routeMode) {
             LinkRouteMode.USB -> cleanUsb to "usb"
             LinkRouteMode.WIFI_LAN -> cleanLan to "lan"
-            LinkRouteMode.REMOTE_P2P -> if (cleanTs.isNotBlank()) cleanTs to "tailscale" else cleanLan to "p2p"
+            LinkRouteMode.REMOTE_P2P -> when {
+                cleanTs.isNotBlank() -> cleanTs to "tailscale"
+                cleanP2p.isNotBlank() -> cleanP2p to "p2p"
+                else -> cleanLan to "p2p"
+            }
             LinkRouteMode.AUTO -> {
                 when {
                     pc.lastRoute.equals("usb", ignoreCase = true) && settings.allowUsb ->
                         cleanUsb to "usb"
                     pc.lastRoute.equals("tailscale", ignoreCase = true) && cleanTs.isNotBlank() ->
                         cleanTs to "tailscale"
+                    pc.lastRoute.equals("p2p", ignoreCase = true) && cleanP2p.isNotBlank() ->
+                        cleanP2p to "p2p"
                     settings.allowLan && lanCandidates.isNotEmpty() ->
                         lanCandidates.first() to "lan"
                     cleanTs.isNotBlank() ->
                         cleanTs to "tailscale"
+                    cleanP2p.isNotBlank() ->
+                        cleanP2p to "p2p"
                     settings.allowUsb ->
                         cleanUsb to "usb"
                     settings.allowP2p ->
@@ -531,15 +614,17 @@ object PcLinkManager {
     }
 
     /**
-     * Builds the ordered, self-loopback-safe route candidate list:
-     *   0. USB (`127.0.0.1:47823`, 250ms) — auto-upgrades legacy `47821`, skips local receiver port
-     *   1. Every direct LAN IP in `pc.lanAddrs` (+ `lastAddr` if LAN, 450ms each)
-     *   2. Tailscale (`pc.tailscaleAddr`, 1500ms)
+     * Builds the ordered, self-loopback-safe route candidate list gated by [networkState]:
+     *   0. USB (`127.0.0.1:47823`, 250ms) — always checked, auto-upgrades legacy `47821`, skips local receiver port
+     *   1. Every direct LAN IP in `pc.lanAddrs` (+ `lastAddr` if LAN, 450ms each) — ONLY when `networkState.onWifi`
+     *   2. Tailscale (`pc.tailscaleAddr`, 1200ms) — ONLY when `networkState.hasVpn`
+     *   3. Built-in P2P (`p2p://<nodeId>?relay=...`, QUIC direct verify) — ONLY when `pc.p2pNodeId` is set & `networkState.hasInternet`
      */
     fun buildRouteCandidates(
         pc: PairedPc,
         localServerPort: Int = DEFAULT_PORT,
-        localServerRunning: Boolean = false
+        localServerRunning: Boolean = false,
+        networkState: NetworkState = NetworkState(hasInternet = true, onWifi = true, onCellular = false, hasVpn = false)
     ): List<RouteCandidate> {
         val seen = LinkedHashSet<String>()
         val result = ArrayList<RouteCandidate>()
@@ -553,21 +638,32 @@ object PcLinkManager {
             result.add(RouteCandidate(safeUsb, "usb", USB_PROBE_TIMEOUT_MS, priority = 0))
         }
 
-        allCandidateLanAddrs(pc).forEach { lan ->
-            val hitsLocal = localServerRunning && isLoopbackAddr(lan) && portOfAddr(lan) == localServerPort
-            if (!hitsLocal && seen.add(lan)) {
-                result.add(RouteCandidate(lan, "lan", LAN_PROBE_TIMEOUT_MS, priority = 1))
+        if (networkState.onWifi) {
+            allCandidateLanAddrs(pc).forEach { lan ->
+                val hitsLocal = localServerRunning && isLoopbackAddr(lan) && portOfAddr(lan) == localServerPort
+                if (!hitsLocal && seen.add(lan)) {
+                    result.add(RouteCandidate(lan, "lan", LAN_PROBE_TIMEOUT_MS, priority = 1))
+                }
             }
         }
 
-        val rawTs = pc.tailscaleAddr.ifBlank {
-            if (isTailscaleIp(pc.lastAddr)) pc.lastAddr else ""
+        if (networkState.hasVpn) {
+            val rawTs = pc.tailscaleAddr.ifBlank {
+                if (isTailscaleIp(pc.lastAddr)) pc.lastAddr else ""
+            }
+            val tsAddr = normalizeHostPort(rawTs, DEFAULT_PORT)
+            if (tsAddr.isNotBlank()) {
+                val hitsLocal = localServerRunning && isLoopbackAddr(tsAddr) && portOfAddr(tsAddr) == localServerPort
+                if (!hitsLocal && seen.add(tsAddr)) {
+                    result.add(RouteCandidate(tsAddr, "tailscale", TAILSCALE_PROBE_TIMEOUT_MS, priority = 2))
+                }
+            }
         }
-        val tsAddr = normalizeHostPort(rawTs, DEFAULT_PORT)
-        if (tsAddr.isNotBlank()) {
-            val hitsLocal = localServerRunning && isLoopbackAddr(tsAddr) && portOfAddr(tsAddr) == localServerPort
-            if (!hitsLocal && seen.add(tsAddr)) {
-                result.add(RouteCandidate(tsAddr, "tailscale", TAILSCALE_PROBE_TIMEOUT_MS, priority = 2))
+
+        if (networkState.hasInternet && pc.p2pNodeId.isNotBlank()) {
+            val p2pAddr = formatP2pAddr(pc.p2pNodeId, pc.p2pRelayUrl)
+            if (p2pAddr.isNotBlank() && seen.add(p2pAddr)) {
+                result.add(RouteCandidate(p2pAddr, "p2p", timeoutMs = 0, priority = 3))
             }
         }
 
@@ -576,7 +672,8 @@ object PcLinkManager {
 
     /**
      * Pure-Kotlin synchronous route prober for unit tests and simple fallback resolution.
-     * Priority: USB (250ms) -> all LAN IPs (450ms) -> UDP rediscovery -> Tailscale (1500ms).
+     * Priority: USB (250ms) -> Wi-Fi LAN (450ms, Wi-Fi only) -> UDP rediscovery (Wi-Fi only)
+     * -> Tailscale (1200ms, VPN only) -> Built-in P2P (QUIC, internet only).
      */
     inline fun probeCandidateRoutes(
         pc: PairedPc,
@@ -584,17 +681,22 @@ object PcLinkManager {
         tcpProbe: (addr: String, timeoutMs: Int) -> Boolean,
         lanRediscover: () -> String? = { null },
         localServerPort: Int = DEFAULT_PORT,
-        localServerRunning: Boolean = false
+        localServerRunning: Boolean = false,
+        networkState: NetworkState = NetworkState(hasInternet = true, onWifi = true, onCellular = false, hasVpn = false),
+        p2pProbe: (addr: String) -> Boolean = { false }
     ): Pair<String, String> {
         if (settings.routeMode != LinkRouteMode.AUTO) {
             return resolveTargetAddress(pc, settings)
         }
-        val candidates = buildRouteCandidates(pc, localServerPort, localServerRunning)
+        val candidates = buildRouteCandidates(pc, localServerPort, localServerRunning, networkState)
         val usb = candidates.firstOrNull { it.route == "usb" }
         if (settings.allowUsb && usb != null && tcpProbe(usb.addr, usb.timeoutMs)) {
             return usb.addr to "usb"
         }
-        if (settings.allowLan) {
+        if (!networkState.hasInternet && !networkState.onWifi) {
+            return resolveTargetAddress(pc, settings)
+        }
+        if (settings.allowLan && networkState.onWifi) {
             candidates.filter { it.route == "lan" }.forEach { lan ->
                 if (tcpProbe(lan.addr, lan.timeoutMs)) {
                     return lan.addr to "lan"
@@ -607,24 +709,35 @@ object PcLinkManager {
                 }
             }
         }
-        val ts = candidates.firstOrNull { it.route == "tailscale" }
-        if (ts != null && tcpProbe(ts.addr, ts.timeoutMs)) {
-            return ts.addr to "tailscale"
+        if (networkState.hasVpn) {
+            val ts = candidates.firstOrNull { it.route == "tailscale" }
+            if (ts != null && tcpProbe(ts.addr, ts.timeoutMs)) {
+                return ts.addr to "tailscale"
+            }
+        }
+        if (networkState.hasInternet) {
+            val p2p = candidates.firstOrNull { it.route == "p2p" }
+            if (p2p != null && p2pProbe(p2p.addr)) {
+                return p2p.addr to "p2p"
+            }
         }
         return resolveTargetAddress(pc, settings)
     }
 
     /**
-     * Probes USB, ALL LAN IPs, and Tailscale **in parallel** using `coroutineScope` + `async`,
-     * then verifies candidates in priority order (**USB > Wi-Fi LAN > Tailscale**) via [verifyPing]
-     * (checking `res.ok` and `deviceId` match when non-empty). Falls through immediately if a
-     * reachable candidate fails verification, and triggers fast 600ms UDP LAN rediscovery when no
-     * direct LAN candidate succeeds.
+     * Strict smart-priority route prober & verifier:
+     *   0. USB Direct (250ms) — checked even if Airplane Mode / no internet is active.
+     *      If USB misses AND `!hasInternet && !onWifi`, returns Offline `"no_internet"` immediately.
+     *   1. Wi-Fi LAN (450ms each, parallel + 600ms UDP rediscovery) — ONLY when `networkState.onWifi`.
+     *   2. Tailscale (1200ms) — ONLY when `networkState.hasVpn`.
+     *   3. Built-in P2P (`iroh` QUIC, direct [verifyPing], NO TCP probe) — ONLY when `pc.p2pNodeId`
+     *      is set AND `networkState.hasInternet`.
      */
     suspend fun probeAndVerifyRoutes(
         pc: PairedPc,
         localServerPort: Int = DEFAULT_PORT,
         localServerRunning: Boolean = false,
+        networkState: NetworkState = NetworkState(hasInternet = true, onWifi = true, onCellular = false, hasVpn = false),
         tcpProbe: suspend (addr: String, timeoutMs: Int) -> Boolean,
         verifyPing: suspend (addr: String) -> LinkPingResult,
         lanRediscover: suspend () -> List<DiscoveredPc> = { emptyList() },
@@ -634,21 +747,31 @@ object PcLinkManager {
             ((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(0L)
         }
     ): VerifiedRouteResult = coroutineScope {
-        val candidates = buildRouteCandidates(pc, localServerPort, localServerRunning)
+        val candidates = buildRouteCandidates(pc, localServerPort, localServerRunning, networkState)
         val hasTailscale = candidates.any { it.route == "tailscale" }
-        val deferreds = candidates.map { candidate ->
-            candidate to async { tcpProbe(candidate.addr, candidate.timeoutMs) }
-        }
+        val hasP2p = pc.p2pNodeId.isNotBlank()
+        val tcpCandidates = candidates.filterNot { it.route == "p2p" || isP2pAddr(it.addr) }
         val testedAddrs = HashSet<String>(candidates.map { it.addr })
         var lastError: String? = null
+
+        fun matchesDevice(res: LinkPingResult): Boolean {
+            return res.deviceId.isBlank() || pc.deviceId.isBlank() || res.deviceId == pc.deviceId
+        }
+
+        val deferreds = if (!networkState.hasInternet && !networkState.onWifi) {
+            // Fast offline exit: only probe USB cable (works in Airplane Mode).
+            tcpCandidates.filter { it.route == "usb" }.map { candidate ->
+                candidate to async { tcpProbe(candidate.addr, candidate.timeoutMs) }
+            }
+        } else {
+            tcpCandidates.map { candidate ->
+                candidate to async { tcpProbe(candidate.addr, candidate.timeoutMs) }
+            }
+        }
 
         fun cancelRemaining() {
             runCatching { onCancelProbes() }
             deferreds.forEach { (_, d) -> if (d.isActive) d.cancel() }
-        }
-
-        fun matchesDevice(res: LinkPingResult): Boolean {
-            return res.deviceId.isBlank() || pc.deviceId.isBlank() || res.deviceId == pc.deviceId
         }
 
         suspend fun verifyCandidate(addr: String, route: String, rediscoveredLan: String? = null): VerifiedRouteResult? {
@@ -677,45 +800,90 @@ object PcLinkManager {
             return null
         }
 
-        // 1. Check USB (priority 0)
+        // 0. Check USB Direct (priority 0 — always tried, even with no internet)
         for ((candidate, deferred) in deferreds.filter { it.first.route == "usb" }) {
             if (deferred.await()) {
                 verifyCandidate(candidate.addr, "usb")?.let { return@coroutineScope it }
             }
         }
 
-        // 2. Check all direct Wi-Fi LAN candidates (priority 1)
-        for ((candidate, deferred) in deferreds.filter { it.first.route == "lan" }) {
-            if (deferred.await()) {
-                verifyCandidate(candidate.addr, "lan")?.let { return@coroutineScope it }
-            }
-        }
-
-        // 2b. Fast 600ms UDP LAN rediscovery when direct LAN IPs didn't succeed
-        if (pc.deviceId.isNotBlank()) {
-            val found = runCatching { lanRediscover() }.getOrDefault(emptyList())
-            for (d in found) {
-                if (d.deviceId != pc.deviceId) continue
-                val full = normalizeHostPort(
-                    raw = if (d.addr.contains(':')) d.addr else "${d.addr}:${d.port}",
-                    defaultPort = DEFAULT_PORT
+        // Fast no-internet exit if USB wasn't reachable and neither internet nor Wi-Fi is active
+        if (!networkState.hasInternet && !networkState.onWifi) {
+            cancelRemaining()
+            val fallback = resolveTargetAddress(pc, PcLinkSettings(routeMode = LinkRouteMode.AUTO))
+            return@coroutineScope VerifiedRouteResult(
+                addr = fallback.first,
+                route = fallback.second,
+                ping = LinkPingResult(
+                    ok = false,
+                    error = "no_internet",
+                    activeRoute = fallback.second,
+                    activeAddr = fallback.first,
+                    latencyMs = -1L,
+                    friendlyReason = friendlyConnectionError("no_internet", hasTailscale)
                 )
-                val hitsLocal = localServerRunning && isLoopbackAddr(full) && portOfAddr(full) == localServerPort
-                if (full.isBlank() || hitsLocal || !testedAddrs.add(full)) continue
-                verifyCandidate(full, "lan", rediscoveredLan = full)?.let { return@coroutineScope it }
+            )
+        }
+
+        // 1. Check all direct Wi-Fi LAN candidates (priority 1 — ONLY when on Wi-Fi)
+        if (networkState.onWifi) {
+            for ((candidate, deferred) in deferreds.filter { it.first.route == "lan" }) {
+                if (deferred.await()) {
+                    verifyCandidate(candidate.addr, "lan")?.let { return@coroutineScope it }
+                }
+            }
+
+            // 1b. Fast 600ms UDP LAN rediscovery when direct LAN IPs didn't succeed
+            if (pc.deviceId.isNotBlank()) {
+                val found = runCatching { lanRediscover() }.getOrDefault(emptyList())
+                for (d in found) {
+                    if (d.deviceId != pc.deviceId) continue
+                    val full = normalizeHostPort(
+                        raw = if (d.addr.contains(':')) d.addr else "${d.addr}:${d.port}",
+                        defaultPort = DEFAULT_PORT
+                    )
+                    val hitsLocal = localServerRunning && isLoopbackAddr(full) && portOfAddr(full) == localServerPort
+                    if (full.isBlank() || hitsLocal || !testedAddrs.add(full)) continue
+                    verifyCandidate(full, "lan", rediscoveredLan = full)?.let { return@coroutineScope it }
+                }
             }
         }
 
-        // 3. Check Tailscale (priority 2)
-        for ((candidate, deferred) in deferreds.filter { it.first.route == "tailscale" }) {
-            if (deferred.await()) {
-                verifyCandidate(candidate.addr, "tailscale")?.let { return@coroutineScope it }
+        // 2. Check Tailscale (priority 2 — ONLY when VPN is active)
+        if (networkState.hasVpn) {
+            for ((candidate, deferred) in deferreds.filter { it.first.route == "tailscale" }) {
+                if (deferred.await()) {
+                    verifyCandidate(candidate.addr, "tailscale")?.let { return@coroutineScope it }
+                }
+            }
+        }
+
+        // 3. Check Built-in P2P (priority 3 — QUIC/UDP, verify directly without TCP probe)
+        if (networkState.hasInternet && hasP2p) {
+            for (candidate in candidates.filter { it.route == "p2p" }) {
+                verifyCandidate(candidate.addr, "p2p")?.let { return@coroutineScope it }
             }
         }
 
         cancelRemaining()
         val fallback = resolveTargetAddress(pc, PcLinkSettings(routeMode = LinkRouteMode.AUTO))
-        val effectiveError = lastError ?: lastProbeError()
+        val rawError = lastError ?: lastProbeError()
+        val rawKind = friendlyConnectionErrorKind(rawError)
+        val onCellularOutside = !networkState.onWifi && networkState.hasInternet
+        val effectiveError = when {
+            onCellularOutside && !networkState.hasVpn && !hasP2p -> "p2p_needs_rescan"
+            onCellularOutside && hasP2p -> {
+                if (rawKind == "key_mismatch" || rawKind == "server_nonce") rawError else "p2p_pc_offline"
+            }
+            networkState.onWifi -> {
+                if (rawKind == "key_mismatch" || rawKind == "server_nonce" || rawKind == "refused" || rawKind == "timeout") {
+                    rawError
+                } else {
+                    "lan_pc_offline"
+                }
+            }
+            else -> rawError
+        }
         VerifiedRouteResult(
             addr = fallback.first,
             route = fallback.second,
@@ -765,12 +933,15 @@ object PcLinkManager {
         val serverStatus = runCatching { NativeEngine.linkServerStatus() }.getOrNull()
         val localRunning = serverStatus?.running == true
         val localPort = serverStatus?.port?.takeIf { it in 1..65535 } ?: DEFAULT_PORT
+        val networkState = context?.let { currentNetworkState(it) }
+            ?: NetworkState(hasInternet = true, onWifi = true, onCellular = false, hasVpn = true)
         val lastSocketErr = AtomicReference<String?>(null)
         val activeSockets = ConcurrentHashMap<String, Socket>()
         val verified = probeAndVerifyRoutes(
             pc = pc,
             localServerPort = localPort,
             localServerRunning = localRunning,
+            networkState = networkState,
             tcpProbe = { addr, timeoutMs ->
                 withContext(Dispatchers.IO) {
                     tcpSocketProbe(addr, timeoutMs, activeSockets) { err ->
@@ -794,7 +965,12 @@ object PcLinkManager {
                     updatePcRouteAndLanAddr(context, pc.deviceId, newLan, verified.route)
                 verified.route == "lan" && verified.addr != pc.lastAddr ->
                     updatePcRouteAndLanAddr(context, pc.deviceId, verified.addr, verified.route)
-                verified.route != pc.lastRoute && (verified.route == "usb" || verified.route == "lan" || verified.route == "tailscale") ->
+                verified.route != pc.lastRoute && (
+                    verified.route == "usb" ||
+                        verified.route == "lan" ||
+                        verified.route == "tailscale" ||
+                        verified.route == "p2p"
+                    ) ->
                     updatePcRouteAndLanAddr(context, pc.deviceId, null, verified.route)
             }
         }
@@ -834,14 +1010,20 @@ object PcLinkManager {
         val tsAddr = payload.tailscaleIp.takeIf { it.isNotBlank() }?.let { ip ->
             normalizeHostPort(ip, payload.port)
         }
+        val p2pAddr = formatP2pAddr(payload.p2pNodeId, payload.p2pRelayUrl).takeIf { it.isNotBlank() }
         val usb = normalizeUsbAddr(payload.usbAddr) ?: DEFAULT_USB_ADDR
         return when (routeMode) {
             LinkRouteMode.USB -> usb to "usb"
             LinkRouteMode.WIFI_LAN -> (firstLan ?: usb) to "lan"
-            LinkRouteMode.REMOTE_P2P -> (tsAddr ?: firstLan ?: usb) to (if (tsAddr != null) "tailscale" else "p2p")
+            LinkRouteMode.REMOTE_P2P -> when {
+                tsAddr != null -> tsAddr to "tailscale"
+                p2pAddr != null -> p2pAddr to "p2p"
+                else -> (firstLan ?: usb) to "p2p"
+            }
             LinkRouteMode.AUTO -> when {
                 firstLan != null -> firstLan to "lan"
                 tsAddr != null -> tsAddr to "tailscale"
+                p2pAddr != null -> p2pAddr to "p2p"
                 else -> usb to "usb"
             }
         }
@@ -895,6 +1077,8 @@ object PcLinkManager {
                     put("pairedAtMs", pc.pairedAtMs)
                     put("tailscaleAddr", pc.tailscaleAddr)
                     put("lanAddrs", lanArr)
+                    put("p2pNodeId", pc.p2pNodeId)
+                    put("p2pRelayUrl", pc.p2pRelayUrl)
                 }
             )
         }
@@ -942,8 +1126,8 @@ object PcLinkManager {
         var changed = false
         val updated = pcs.map { pc ->
             if (pc.deviceId == deviceId) {
-                val targetLan = newLanAddr?.takeIf { it.isNotBlank() } ?: pc.lastAddr
-                val nextLanAddrs = if (!newLanAddr.isNullOrBlank() && !isLoopbackAddr(newLanAddr) && !isTailscaleIp(newLanAddr)) {
+                val targetLan = newLanAddr?.takeIf { it.isNotBlank() && !isP2pAddr(it) } ?: pc.lastAddr
+                val nextLanAddrs = if (!newLanAddr.isNullOrBlank() && !isP2pAddr(newLanAddr) && !isLoopbackAddr(newLanAddr) && !isTailscaleIp(newLanAddr)) {
                     normalizeLanAddrs(listOf(newLanAddr) + pc.lanAddrs, defaultPort = DEFAULT_PORT)
                 } else {
                     pc.lanAddrs
@@ -1112,14 +1296,16 @@ object PcLinkManager {
         usbAddr: String = DEFAULT_USB_ADDR,
         tailscaleAddr: String = "",
         lanAddrOverride: String = "",
-        lanAddrs: List<String> = emptyList()
+        lanAddrs: List<String> = emptyList(),
+        p2pNodeId: String = "",
+        p2pRelayUrl: String = ""
     ): LinkPairResult = withContext(Dispatchers.IO) {
         val myId = getOrCreatePhoneDeviceId(context)
         val myName = getPhoneDeviceName()
         val normalizedAddr = normalizeHostPort(addr, DEFAULT_PORT)
         val normalizedTs = when {
             tailscaleAddr.isNotBlank() -> normalizeHostPort(tailscaleAddr, DEFAULT_PORT)
-            isTailscaleIp(normalizedAddr) -> normalizedAddr
+            !isP2pAddr(normalizedAddr) && isTailscaleIp(normalizedAddr) -> normalizedAddr
             else -> ""
         }
         val safeUsb = normalizeUsbAddr(usbAddr) ?: DEFAULT_USB_ADDR
@@ -1127,14 +1313,14 @@ object PcLinkManager {
             rawLanAddrs = buildList {
                 addAll(lanAddrs)
                 if (lanAddrOverride.isNotBlank()) add(lanAddrOverride)
-                if (normalizedAddr.isNotBlank()) add(normalizedAddr)
+                if (normalizedAddr.isNotBlank() && !isP2pAddr(normalizedAddr)) add(normalizedAddr)
             },
             defaultPort = DEFAULT_PORT
         )
-        val effectiveRoute = if (isTailscaleIp(normalizedAddr) && preferredRoute.equals("lan", ignoreCase = true)) {
-            "tailscale"
-        } else {
-            preferredRoute
+        val effectiveRoute = when {
+            isP2pAddr(normalizedAddr) -> "p2p"
+            isTailscaleIp(normalizedAddr) && preferredRoute.equals("lan", ignoreCase = true) -> "tailscale"
+            else -> preferredRoute
         }
         val res = NativeEngine.linkPair(
             addr = normalizedAddr,
@@ -1150,12 +1336,46 @@ object PcLinkManager {
                 lastRoute = effectiveRoute.ifBlank { res.peer.lastRoute },
                 secretHex = res.secretHex?.ifBlank { res.peer.secretHex } ?: res.peer.secretHex,
                 tailscaleAddr = normalizedTs,
-                lanAddrs = normalizedLans
+                lanAddrs = normalizedLans,
+                p2pNodeId = p2pNodeId.trim().ifBlank { res.peer.p2pNodeId },
+                p2pRelayUrl = p2pRelayUrl.trim().ifBlank { res.peer.p2pRelayUrl }
             )
             upsertPairedPc(context, savedPeer)
             res.copy(peer = savedPeer)
         } else {
             res
+        }
+    }
+
+    /**
+     * Builds the ordered pairing attempts for a QR scan respecting the current [networkState]:
+     *   - LAN addrs (when on Wi-Fi or unknown)
+     *   - Tailscale addr (when VPN is active)
+     *   - Built-in P2P addr (when `p2pNodeId` is present and internet is available)
+     *   - USB addr (when reachable or no other attempt exists)
+     */
+    fun buildPairingAttempts(
+        payload: PairingQrPayload,
+        networkState: NetworkState = NetworkState(hasInternet = true, onWifi = true, onCellular = false, hasVpn = false),
+        usbSafeForProbe: String? = normalizeUsbAddr(payload.usbAddr),
+        usbReachable: Boolean = false
+    ): List<Pair<String, String>> {
+        val allLanAddrs = normalizeLanAddrs(payload.lanAddrs, defaultPort = payload.port)
+        val tsAddr = payload.tailscaleIp.takeIf { it.isNotBlank() }?.let { normalizeHostPort(it, payload.port) }.orEmpty()
+        val p2pAddr = formatP2pAddr(payload.p2pNodeId, payload.p2pRelayUrl)
+        return buildList {
+            if (networkState.onWifi) {
+                allLanAddrs.forEach { add(it to "lan") }
+            }
+            if (tsAddr.isNotBlank() && networkState.hasVpn) {
+                add(tsAddr to "tailscale")
+            }
+            if (p2pAddr.isNotBlank() && networkState.hasInternet) {
+                add(p2pAddr to "p2p")
+            }
+            if (usbSafeForProbe != null && usbReachable) {
+                add(usbSafeForProbe to "usb")
+            }
         }
     }
 
@@ -1172,18 +1392,24 @@ object PcLinkManager {
         val localRunning = serverStatus?.running == true
         val localPort = serverStatus?.port?.takeIf { it in 1..65535 } ?: DEFAULT_PORT
         val usbSafeForProbe = normalizeUsbAddr(payload.usbAddr, localPort, localRunning)
+        val networkState = currentNetworkState(context)
+        val usbReachable = usbSafeForProbe != null && tcpSocketProbe(usbSafeForProbe, USB_PROBE_TIMEOUT_MS)
 
-        val attempts = buildList {
-            allLanAddrs.forEach { add(it to "lan") }
-            if (tsAddr.isNotBlank()) add(tsAddr to "tailscale")
-            if (usbSafeForProbe != null && (isEmpty() || tcpSocketProbe(usbSafeForProbe, USB_PROBE_TIMEOUT_MS))) {
-                add(usbSafeForProbe to "usb")
-            }
-        }
+        val attempts = buildPairingAttempts(
+            payload = payload,
+            networkState = networkState,
+            usbSafeForProbe = usbSafeForProbe,
+            usbReachable = usbReachable
+        )
         if (attempts.isEmpty()) {
+            val reason = when {
+                !networkState.hasInternet && !networkState.onWifi -> "no_internet"
+                !networkState.onWifi && networkState.hasInternet && !networkState.hasVpn && payload.p2pNodeId.isBlank() -> "p2p_needs_rescan"
+                else -> "no reachable address"
+            }
             return@withContext LinkPairResult(
                 ok = false,
-                error = friendlyConnectionError("no reachable address", tsAddr.isNotBlank())
+                error = reason
             )
         }
 
@@ -1198,7 +1424,9 @@ object PcLinkManager {
                 usbAddr = safeUsb,
                 tailscaleAddr = tsAddr,
                 lanAddrOverride = if (route == "lan") addr else firstLan,
-                lanAddrs = allLanAddrs
+                lanAddrs = allLanAddrs,
+                p2pNodeId = payload.p2pNodeId,
+                p2pRelayUrl = payload.p2pRelayUrl
             )
             if (res.ok) return@withContext res
             lastResult = res

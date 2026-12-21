@@ -14,10 +14,11 @@ use rpr_core::archive::{
 use rpr_core::doc_reader::{is_supported_document, parse_document_file, parse_document_in_archive};
 use rpr_core::format::ArchiveFormat;
 use rpr_core::link::{
-    download_remote_file, get_local_lan_ips, list_remote_archives, list_remote_dir,
-    list_remote_drives, pair_with_peer, peek_remote_archive, ping_peer, pull_remote_entry,
-    remote_compress, remote_delete, remote_mkdir, remote_rename, resolve_best_route,
-    send_files_to_peer, send_files_to_peer_dir, LinkConfig, LinkEvent, LinkServer,
+    download_remote_file, format_p2p_addr, get_local_lan_ips, is_p2p_addr, list_remote_archives,
+    list_remote_dir, list_remote_drives, pair_with_peer, pair_with_peer_with_secret,
+    peek_remote_archive, ping_peer, pull_remote_entry, remote_compress, remote_delete,
+    remote_mkdir, remote_rename, reset_p2p_client, resolve_best_route, send_files_to_peer,
+    send_files_to_peer_dir, LinkConfig, LinkEvent, LinkServer,
 };
 use rpr_core::media_opt::optimize_and_strip_media;
 use rpr_core::models::CompressionMode;
@@ -2509,5 +2510,182 @@ fn scenario_18_universal_document_reader() {
 
     println!(
         "[Scenario 18 Universal Doc Reader] DOCX/PPTX/CSV/MD direct + from encrypted .rzx OK | zero leaked temp dirs"
+    );
+}
+
+#[test]
+fn scenario_17_p2p_iroh_e2e() {
+    let ws = TempWorkspace::new("p2p_iroh_e2e");
+    let save_dir = ws.path().join("received");
+    let shared_dir = ws.path().join("shared");
+    let src_dir = ws.path().join("client_src");
+    fs::create_dir_all(&save_dir).unwrap();
+    fs::create_dir_all(&shared_dir).unwrap();
+    fs::create_dir_all(&src_dir).unwrap();
+
+    // Default config must now enable P2P.
+    assert!(
+        LinkConfig::default().allow_p2p,
+        "LinkConfig::default().allow_p2p must be true"
+    );
+
+    let secret_a = "ab".repeat(32);
+    let secret_b = "cd".repeat(32);
+
+    let make_cfg = |secret_hex: &str, allow_p2p: bool| LinkConfig {
+        device_name: "P2P-Test-PC".to_string(),
+        save_dir: save_dir.to_string_lossy().to_string(),
+        shared_archive_dirs: vec![shared_dir.to_string_lossy().to_string()],
+        auto_accept: true,
+        auto_pack_rzx: false,
+        allow_lan: false,
+        allow_usb: false,
+        allow_p2p,
+        allow_full_browse: false,
+        allow_remote_delete: false,
+        pin: "731946".to_string(),
+        secret_hex: secret_hex.to_string(),
+    };
+
+    // 1. Determinism across server restart & rotation when secret_hex changes.
+    let srv_1 = LinkServer::start(make_cfg(&secret_a, true), 0, None).expect("start p2p server 1");
+    let info_1 = srv_1.pairing_info();
+    assert!(info_1.p2p_enabled);
+    assert_eq!(info_1.p2p_node_id.len(), 64);
+    assert!(info_1.p2p_node_id.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+    let info_json = serde_json::to_value(&info_1).expect("serialize PairingInfo");
+    assert!(info_json.get("p2pNodeId").is_some(), "missing p2pNodeId JSON field");
+    assert!(info_json.get("p2pRelayUrl").is_some(), "missing p2pRelayUrl JSON field");
+    let node_id_1 = info_1.p2p_node_id.clone();
+    srv_1.stop();
+
+    let server = LinkServer::start(make_cfg(&secret_a, true), 0, None).expect("start p2p server 2");
+    let info_2 = server.pairing_info();
+    assert_eq!(
+        info_2.p2p_node_id, node_id_1,
+        "p2p_node_id must be deterministic for the same secret_hex"
+    );
+
+    // Rotation check when secret_hex changes via update_config, then restore secret_a.
+    server.update_config(make_cfg(&secret_b, true));
+    let rotated_id = server.pairing_info().p2p_node_id;
+    assert_eq!(rotated_id.len(), 64);
+    assert_ne!(rotated_id, node_id_1, "p2p_node_id must rotate when secret_hex changes");
+
+    // Toggle allow_p2p OFF clears p2p_node_id, then restore ON with secret_a.
+    server.update_config(make_cfg(&secret_a, false));
+    assert!(server.pairing_info().p2p_node_id.is_empty());
+    server.update_config(make_cfg(&secret_a, true));
+    assert_eq!(server.pairing_info().p2p_node_id, node_id_1);
+
+    // Address helpers check.
+    let bare = format_p2p_addr(&node_id_1, None);
+    assert_eq!(bare, format!("p2p://{}", node_id_1));
+    assert!(is_p2p_addr(&bare));
+    assert!(!is_p2p_addr("127.0.0.1:47821"));
+
+    // Wait briefly (up to 6s) for a home relay URL to appear (works over real internet relay).
+    let relay_wait_start = Instant::now();
+    let mut relay_url = String::new();
+    while relay_wait_start.elapsed() < std::time::Duration::from_secs(6) {
+        relay_url = server.pairing_info().p2p_relay_url;
+        if !relay_url.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+
+    let direct_addrs = server.p2p_direct_addrs();
+    let p2p_addr = if !relay_url.is_empty() {
+        format_p2p_addr(&node_id_1, Some(&relay_url))
+    } else if !direct_addrs.is_empty() {
+        let mut s = format!("p2p://{}", node_id_1);
+        for (idx, a) in direct_addrs.iter().enumerate() {
+            s.push(if idx == 0 { '?' } else { '&' });
+            s.push_str("addr=");
+            s.push_str(a);
+        }
+        s
+    } else {
+        bare.clone()
+    };
+    assert!(is_p2p_addr(&p2p_addr));
+
+    // Also include loopback direct hint if relay-only takes longer or in offline CI.
+    let dial_addr = if relay_url.is_empty() {
+        p2p_addr.clone()
+    } else {
+        let mut s = p2p_addr.clone();
+        for a in &direct_addrs {
+            s.push_str("&addr=");
+            s.push_str(a);
+        }
+        s
+    };
+
+    // 2. Pair via PIN bootstrap (empty secret_hex), verify route == "p2p" and returned secret matches.
+    let (paired, returned_secret) =
+        pair_with_peer_with_secret(&dial_addr, "731946", "", "phone-p2p-1", "Pixel P2P")
+            .expect("pair_with_peer_with_secret over p2p://");
+    assert_eq!(paired.device_id, info_2.device_id);
+    assert_eq!(paired.device_name, "P2P-Test-PC");
+    assert_eq!(paired.last_route, "p2p");
+    assert_eq!(returned_secret, secret_a);
+
+    // 3. Ping over P2P.
+    let ping = ping_peer(&dial_addr, &secret_a).expect("ping_peer over p2p://");
+    assert_eq!(ping["ok"], serde_json::json!(true));
+    assert_eq!(ping["deviceName"], serde_json::json!("P2P-Test-PC"));
+
+    // 4. list_remote_drives over P2P (restricted mode returns shared_dir shortcut).
+    let drives = list_remote_drives(&dial_addr, &secret_a).expect("list_remote_drives over p2p://");
+    assert_eq!(drives.len(), 1);
+    assert_eq!(drives[0].kind, "shortcut");
+
+    // 5. send_files_to_peer over P2P with 100% SHA-256 verification.
+    let payload = src_dir.join("p2p_payload.bin");
+    write_incompressible_file(&payload, 768 * 1024, 3030);
+    let expected_sha = sha256_file(&payload);
+
+    let t_tx = Instant::now();
+    let recs = send_files_to_peer(
+        &dial_addr,
+        &secret_a,
+        "Pixel P2P",
+        &[payload.to_string_lossy().to_string()],
+        false,
+        "",
+        None,
+        None,
+    )
+    .expect("send_files_to_peer over p2p://");
+    let tx_ms = t_tx.elapsed().as_millis();
+    assert_eq!(recs.len(), 1);
+    assert_eq!(recs[0].status, "completed");
+    assert_eq!(recs[0].route, "p2p");
+    let saved_path = PathBuf::from(recs[0].saved_path.as_ref().expect("saved path"));
+    assert!(saved_path.exists());
+    assert_eq!(sha256_file(&saved_path), expected_sha);
+
+    // 6. reset_p2p_client() drops cached endpoint; next call transparently reconnects.
+    reset_p2p_client();
+    let ping_after_reset =
+        ping_peer(&dial_addr, &secret_a).expect("ping_peer after reset_p2p_client");
+    assert_eq!(ping_after_reset["ok"], serde_json::json!(true));
+
+    // 7. Stop server cleanly and verify subsequent P2P ping fails.
+    server.stop();
+    assert!(!server.status().running);
+    assert!(
+        ping_peer(&dial_addr, &secret_a).is_err(),
+        "Stopped server must reject P2P connections"
+    );
+
+    println!(
+        "[Scenario 17 P2P iroh E2E] node_id={}.. | relay={} | direct_addrs={} | 768KB SHA-256 OK in {}ms | reset+stop OK",
+        &node_id_1[..12],
+        if relay_url.is_empty() { "<offline>" } else { &relay_url },
+        direct_addrs.len(),
+        tx_ms
     );
 }

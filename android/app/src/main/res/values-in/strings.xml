@@ -622,4 +622,11 @@
     <string name="pc_err_key_mismatch">Kunci pairing tidak cocok — ketuk Scan QR untuk hubungkan ulang</string>
     <string name="pc_err_generic_ts">Server PC Link mati atau tidak terjangkau di Wi-Fi ini — aktifkan Tailscale untuk akses jarak jauh</string>
     <string name="pc_err_generic_no_ts">Server PC Link mati atau tidak terjangkau di Wi-Fi ini</string>
+
+    <!-- v3.0.0 True In-App P2P (iroh QUIC) Smart Auto-Switch & Precision Diagnostics -->
+    <string name="pc_connected_p2p">Terhubung · P2P · %1$s</string>
+    <string name="pc_err_no_internet">Tidak ada internet — nyalakan Wi-Fi atau Data Seluler</string>
+    <string name="pc_err_p2p_needs_rescan">Scan ulang QR di PC sekali untuk mengaktifkan P2P Bawaan lewat Data Seluler</string>
+    <string name="pc_err_p2p_pc_offline">PC tidak terjangkau dari luar — pastikan PC menyala &amp; Remote Hub / P2P aktif</string>
+    <string name="pc_err_lan_pc_offline">RustyZip Desktop di PC mati — buka RustyZip di PC</string>
 </resources>

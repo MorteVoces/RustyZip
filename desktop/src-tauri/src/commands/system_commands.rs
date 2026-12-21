@@ -95,10 +95,12 @@ pub fn get_desktop_settings_cmd(state: State<'_, AppState>) -> DesktopSettings {
 
 #[tauri::command]
 pub fn save_desktop_settings_cmd(
-    settings: DesktopSettings,
+    mut settings: DesktopSettings,
     state: State<'_, AppState>,
 ) -> DesktopSettings {
-    *state.settings.lock().unwrap() = settings.clone();
+    let mut guard = state.settings.lock().unwrap();
+    settings.p2p_migrated_v3 = settings.p2p_migrated_v3 || guard.p2p_migrated_v3;
+    *guard = settings.clone();
     state.save_settings(&settings);
     settings
 }

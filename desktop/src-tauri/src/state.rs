@@ -41,7 +41,8 @@ impl AppState {
             .unwrap_or_else(|_| std::env::temp_dir().join("rustyzip-desktop"));
         let _ = fs::create_dir_all(&config_dir);
 
-        let mut link_cfg: LinkConfig = load_json(&config_dir.join("link_config.json"));
+        let link_cfg_path = config_dir.join("link_config.json");
+        let mut link_cfg: LinkConfig = load_json(&link_cfg_path);
         if link_cfg.device_name.trim().is_empty() || link_cfg.device_name == "RustyZip Device" {
             link_cfg.device_name = default_device_name();
         }
@@ -50,7 +51,16 @@ impl AppState {
         }
 
         let trusted_peers: Vec<TrustedPeer> = load_json(&config_dir.join("trusted_peers.json"));
-        let settings: DesktopSettings = load_json(&config_dir.join("desktop_settings.json"));
+        let settings_path = config_dir.join("desktop_settings.json");
+        let mut settings: DesktopSettings = load_json(&settings_path);
+        if !settings.p2p_migrated_v3 {
+            if !link_cfg.allow_p2p {
+                link_cfg.allow_p2p = true;
+                save_json(&link_cfg_path, &link_cfg);
+            }
+            settings.p2p_migrated_v3 = true;
+            save_json(&settings_path, &settings);
+        }
 
         Self {
             app_handle,
@@ -281,6 +291,8 @@ impl AppState {
                     pin: cfg.pin.clone(),
                     secret_hex: cfg.secret_hex.clone(),
                     p2p_enabled: cfg.allow_p2p,
+                    p2p_node_id: String::new(),
+                    p2p_relay_url: String::new(),
                 },
                 config: cfg,
                 trusted_peers: persisted_peers,

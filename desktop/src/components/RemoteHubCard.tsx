@@ -17,6 +17,7 @@ import type { HubServiceSelection, RemoteHubStatus } from "../types/rustyzip";
 
 interface RemoteHubCardProps {
   linkRunning: boolean;
+  p2pActive?: boolean;
   onLinkStatusChanged: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
 }
@@ -52,6 +53,7 @@ function loadSelection(): HubServiceSelection {
 
 export const RemoteHubCard: React.FC<RemoteHubCardProps> = ({
   linkRunning,
+  p2pActive = false,
   onLinkStatusChanged,
   onNotify,
 }) => {
@@ -304,7 +306,13 @@ export const RemoteHubCard: React.FC<RemoteHubCardProps> = ({
               type="button"
               disabled={toggling || busyService !== null}
               onClick={() => void handleToggleSingle("link", effectiveLinkOn, true)}
-              title={effectiveLinkOn ? "Click to stop Link Server" : "Click to start Link Server"}
+              title={
+                effectiveLinkOn
+                  ? p2pActive
+                    ? "Link Server ON (LAN + Built-in P2P) — click to stop"
+                    : "Click to stop Link Server"
+                  : "Click to start Link Server"
+              }
               className={`px-2.5 py-1 rounded-full border text-[11px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60 ${pillClass(
                 true,
                 effectiveLinkOn

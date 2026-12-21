@@ -622,4 +622,11 @@
     <string name="pc_err_key_mismatch">Pairing key mismatch — tap Scan QR to re-pair</string>
     <string name="pc_err_generic_ts">PC Link Server is off or not reachable on this Wi-Fi — enable Tailscale for remote access</string>
     <string name="pc_err_generic_no_ts">PC Link Server is off or not reachable on this Wi-Fi</string>
+
+    <!-- v3.0.0 True In-App P2P (iroh QUIC) Smart Auto-Switch & Precision Diagnostics -->
+    <string name="pc_connected_p2p">Connected · P2P · %1$s</string>
+    <string name="pc_err_no_internet">No internet — turn on Wi-Fi or Mobile Data</string>
+    <string name="pc_err_p2p_needs_rescan">Re-scan QR on PC once to enable Built-in P2P over Mobile Data</string>
+    <string name="pc_err_p2p_pc_offline">PC unreachable from outside — make sure PC is awake &amp; Remote Hub / P2P is ON</string>
+    <string name="pc_err_lan_pc_offline">RustyZip Desktop on PC is off — open RustyZip on PC</string>
 </resources>

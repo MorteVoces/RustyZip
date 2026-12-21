@@ -208,6 +208,8 @@ pub struct DesktopSettings {
     pub minimize_to_tray: bool,
     #[serde(default)]
     pub start_with_windows: bool,
+    #[serde(default)]
+    pub p2p_migrated_v3: bool,
     pub recent_archives: Vec<String>,
 }
 
@@ -221,6 +223,7 @@ impl Default for DesktopSettings {
             auto_start_link: true,
             minimize_to_tray: false,
             start_with_windows: false,
+            p2p_migrated_v3: false,
             recent_archives: Vec::new(),
         }
     }

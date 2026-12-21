@@ -18,6 +18,7 @@ import com.rustyzip.app.core.Formatters
 import com.rustyzip.app.core.LinkPingResult
 import com.rustyzip.app.core.LinkRouteMode
 import com.rustyzip.app.core.NativeEngine
+import com.rustyzip.app.core.NetworkState
 import com.rustyzip.app.core.PairedPc
 import com.rustyzip.app.core.PcLinkManager
 import com.rustyzip.app.core.PcLinkSettings
@@ -996,7 +997,8 @@ class CoreModulesTest {
         assertEquals("100.88.12.34:47821" to "tailscale", PcLinkManager.resolveTargetAddress(pc, autoSettings.copy(routeMode = LinkRouteMode.REMOTE_P2P)))
         assertEquals("100.88.12.34:47821" to "tailscale", PcLinkManager.resolveTargetAddress(pc, autoSettings.copy(allowLan = false)))
 
-        // 4. probeCandidateRoutes priority order: USB (250ms) -> LAN (450ms) -> UDP rediscovery -> Tailscale (1500ms)
+        // 4. probeCandidateRoutes priority order: USB (250ms) -> LAN (450ms) -> UDP rediscovery -> Tailscale (1200ms, VPN only)
+        val vpnOnWifi = NetworkState(hasInternet = true, onWifi = true, onCellular = false, hasVpn = true)
         val probedOrder = mutableListOf<Pair<String, Int>>()
         val tsWinner = PcLinkManager.probeCandidateRoutes(
             pc = pc,
@@ -1005,14 +1007,15 @@ class CoreModulesTest {
                 probedOrder.add(addr to timeoutMs)
                 addr == "100.88.12.34:47821"
             },
-            lanRediscover = { null }
+            lanRediscover = { null },
+            networkState = vpnOnWifi
         )
         assertEquals("100.88.12.34:47821" to "tailscale", tsWinner)
         assertEquals(
             listOf(
                 "127.0.0.1:47823" to 250,
                 "192.168.1.50:47821" to 450,
-                "100.88.12.34:47821" to 1500
+                "100.88.12.34:47821" to 1200
             ),
             probedOrder
         )
@@ -1021,7 +1024,8 @@ class CoreModulesTest {
         val usbWinner = PcLinkManager.probeCandidateRoutes(
             pc = pc,
             settings = autoSettings,
-            tcpProbe = { addr, _ -> addr == "127.0.0.1:47823" }
+            tcpProbe = { addr, _ -> addr == "127.0.0.1:47823" },
+            networkState = vpnOnWifi
         )
         assertEquals("127.0.0.1:47823" to "usb", usbWinner)
 
@@ -1029,7 +1033,8 @@ class CoreModulesTest {
         val lanWinner = PcLinkManager.probeCandidateRoutes(
             pc = pc,
             settings = autoSettings,
-            tcpProbe = { addr, _ -> addr == "192.168.1.50:47821" }
+            tcpProbe = { addr, _ -> addr == "192.168.1.50:47821" },
+            networkState = vpnOnWifi
         )
         assertEquals("192.168.1.50:47821" to "lan", lanWinner)
 
@@ -1038,7 +1043,8 @@ class CoreModulesTest {
             pc = pc,
             settings = autoSettings,
             tcpProbe = { addr, _ -> addr == "100.88.12.34:47821" },
-            lanRediscover = { "192.168.1.99:47821" }
+            lanRediscover = { "192.168.1.99:47821" },
+            networkState = vpnOnWifi
         )
         assertEquals("192.168.1.99:47821" to "lan", rediscoveredWinner)
     }
@@ -1101,14 +1107,15 @@ class CoreModulesTest {
                 tailscaleAddr = "100.90.10.1:47821"
             ),
             localServerPort = 47821,
-            localServerRunning = true
+            localServerRunning = true,
+            networkState = NetworkState(hasInternet = true, onWifi = true, onCellular = false, hasVpn = true)
         )
         assertFalse(candidatesWithLocalServer.any { it.addr == "127.0.0.1:47821" })
         assertEquals(
             listOf("127.0.0.1:47823", "192.168.1.44:47821", "192.168.0.55:47821", "100.90.10.1:47821"),
             candidatesWithLocalServer.map { it.addr }
         )
-        assertEquals(listOf(250, 450, 450, 1500), candidatesWithLocalServer.map { it.timeoutMs })
+        assertEquals(listOf(250, 450, 450, 1200), candidatesWithLocalServer.map { it.timeoutMs })
 
         // 4. Parallel verified probing: skips candidate failing linkPing / deviceId mismatch and picks next verified route
         val multiPc = PairedPc(
@@ -1516,5 +1523,257 @@ class CoreModulesTest {
         assertEquals(0.5f, PdfMarkupHelper.laserFadeAlpha(1000L, 2000L), 0.001f)
         assertEquals(0.0f, PdfMarkupHelper.laserFadeAlpha(1000L, 3000L), 0.001f)
         assertEquals(0.0f, PdfMarkupHelper.laserFadeAlpha(1000L, 4500L), 0.001f)
+    }
+
+    @Test
+    fun pcLinkManager_v3P2pFormatting_qrAndPairedPcBackwardsCompat() {
+        val nodeId = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
+        val relay = "https://usw1-1.relay.n0.iroh.link./"
+
+        // formatP2pAddr / isP2pAddr
+        assertEquals("", PcLinkManager.formatP2pAddr(""))
+        assertEquals("", PcLinkManager.formatP2pAddr("   ", relay))
+        assertEquals("p2p://$nodeId", PcLinkManager.formatP2pAddr(" $nodeId ", "  "))
+        val encoded = PcLinkManager.formatP2pAddr(nodeId, relay)
+        assertEquals(
+            "p2p://$nodeId?relay=https%3A%2F%2Fusw1-1.relay.n0.iroh.link.%2F",
+            encoded
+        )
+        assertTrue(PcLinkManager.isP2pAddr(encoded))
+        assertTrue(PcLinkManager.isP2pAddr("P2P://$nodeId"))
+        assertFalse(PcLinkManager.isP2pAddr("192.168.1.10:47821"))
+        assertFalse(PcLinkManager.isLoopbackAddr(encoded))
+        assertEquals(encoded, PcLinkManager.normalizeHostPort(encoded))
+
+        // QR parsing with p2pNodeId + p2pRelayUrl
+        val qrV3 = PcLinkManager.parsePairingQrJson(
+            """
+            {
+              "version": 3,
+              "deviceId": "win-p2p-01",
+              "deviceName": "Home Workstation",
+              "lanAddrs": ["192.168.1.50:47821"],
+              "usbAddr": "127.0.0.1:47823",
+              "tailscaleIp": "100.88.12.34",
+              "port": 47821,
+              "pin": "123456",
+              "secretHex": "0011223344556677",
+              "p2pEnabled": true,
+              "p2pNodeId": "$nodeId",
+              "p2pRelayUrl": "$relay"
+            }
+            """.trimIndent()
+        )!!
+        assertEquals(nodeId, qrV3.p2pNodeId)
+        assertEquals(relay, qrV3.p2pRelayUrl)
+        assertTrue(qrV3.p2pEnabled)
+
+        // Pre-v3.0 QR without p2pNodeId / p2pRelayUrl defaults to ""
+        val qrLegacy = PcLinkManager.parsePairingQrJson(
+            """{"deviceId":"win-old","deviceName":"Old PC","lanAddrs":["192.168.1.9"],"port":47821,"pin":"111222","secretHex":"aa"}"""
+        )!!
+        assertEquals("", qrLegacy.p2pNodeId)
+        assertEquals("", qrLegacy.p2pRelayUrl)
+
+        // PairedPc JSON: v3.0 preserves P2P fields, excludes p2p:// from lanAddrs, pre-v3.0 defaults to ""
+        val parsed = PcLinkManager.parsePairedPcsJson(
+            """
+            [
+              {
+                "deviceId": "pc-legacy",
+                "deviceName": "Legacy PC",
+                "lastAddr": "192.168.1.20:47821",
+                "secretHex": "deadbeef"
+              },
+              {
+                "deviceId": "pc-v3",
+                "deviceName": "P2P PC",
+                "lastAddr": "192.168.1.50:47821",
+                "secretHex": "cafebabe",
+                "lanAddrs": ["192.168.1.50:47821", "$encoded"],
+                "p2pNodeId": "$nodeId",
+                "p2pRelayUrl": "$relay"
+              }
+            ]
+            """.trimIndent()
+        )
+        assertEquals(2, parsed.size)
+        assertEquals("", parsed[0].p2pNodeId)
+        assertEquals("", parsed[0].p2pRelayUrl)
+        assertEquals(nodeId, parsed[1].p2pNodeId)
+        assertEquals(relay, parsed[1].p2pRelayUrl)
+        assertEquals(listOf("192.168.1.50:47821"), parsed[1].lanAddrs)
+
+        // Pairing attempts on Cellular skip stale LAN & skip Tailscale when VPN is OFF
+        val cellularState = NetworkState(hasInternet = true, onWifi = false, onCellular = true, hasVpn = false)
+        assertEquals(
+            listOf(encoded to "p2p"),
+            PcLinkManager.buildPairingAttempts(qrV3, cellularState, usbSafeForProbe = "127.0.0.1:47823", usbReachable = false)
+        )
+        // Legacy QR on Cellular with no VPN & no USB has empty attempts (so pairFromQr emits p2p_needs_rescan)
+        assertTrue(
+            PcLinkManager.buildPairingAttempts(qrLegacy, cellularState, usbSafeForProbe = "127.0.0.1:47823", usbReachable = false).isEmpty()
+        )
+        // Airplane mode with USB cable plugged in still pairs via USB
+        val airplaneState = NetworkState(hasInternet = false, onWifi = false, onCellular = false, hasVpn = false)
+        assertEquals(
+            listOf("127.0.0.1:47823" to "usb"),
+            PcLinkManager.buildPairingAttempts(qrV3, airplaneState, usbSafeForProbe = "127.0.0.1:47823", usbReachable = true)
+        )
+        assertTrue(
+            PcLinkManager.buildPairingAttempts(qrV3, airplaneState, usbSafeForProbe = "127.0.0.1:47823", usbReachable = false).isEmpty()
+        )
+    }
+
+    @Test
+    fun pcLinkManager_v3SmartAutoSwitchAndPrecisionOfflineDiagnostics() = runTest {
+        val nodeId = "f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f"
+        val relay = "https://usw1-1.relay.n0.iroh.link./"
+        val p2pAddr = PcLinkManager.formatP2pAddr(nodeId, relay)
+        val pc = PairedPc(
+            deviceId = "win-smart-01",
+            deviceName = "Studio PC",
+            lastAddr = "192.168.1.50:47821",
+            usbAddr = PcLinkManager.DEFAULT_USB_ADDR,
+            lastRoute = "p2p", // Simulate returning home after using P2P on cellular!
+            secretHex = "abcdef01",
+            tailscaleAddr = "100.88.12.34:47821",
+            lanAddrs = listOf("192.168.1.50:47821"),
+            p2pNodeId = nodeId,
+            p2pRelayUrl = relay
+        )
+        val legacyPc = pc.copy(p2pNodeId = "", p2pRelayUrl = "", lastRoute = "lan")
+
+        // 1. At home on Wi-Fi (VPN OFF): Wi-Fi LAN wins over P2P even when lastRoute == "p2p" (anti-stick!)
+        val homeWifi = NetworkState(hasInternet = true, onWifi = true, onCellular = false, hasVpn = false)
+        val homeTcpProbed = mutableListOf<String>()
+        val homePinged = mutableListOf<String>()
+        val homeRes = PcLinkManager.probeAndVerifyRoutes(
+            pc = pc,
+            networkState = homeWifi,
+            tcpProbe = { addr, _ ->
+                homeTcpProbed.add(addr)
+                addr == "192.168.1.50:47821"
+            },
+            verifyPing = { addr ->
+                homePinged.add(addr)
+                LinkPingResult(ok = true, deviceId = "win-smart-01", deviceName = "Studio PC")
+            },
+            elapsedMsSince = { 3L }
+        )
+        assertTrue(homeRes.ping.ok)
+        assertEquals("lan", homeRes.route)
+        assertEquals("192.168.1.50:47821", homeRes.addr)
+        assertEquals(3L, homeRes.ping.latencyMs)
+        assertFalse(homeTcpProbed.contains("100.88.12.34:47821")) // Tailscale skipped (VPN off)
+        assertFalse(homeTcpProbed.any { PcLinkManager.isP2pAddr(it) }) // Never TCP-probe P2P
+        assertEquals(listOf("192.168.1.50:47821"), homePinged) // P2P never touched!
+
+        // 2. Outside on pure Cellular (VPN OFF): skips LAN, UDP rediscovery, and Tailscale; connects directly to P2P
+        val cellularNoVpn = NetworkState(hasInternet = true, onWifi = false, onCellular = true, hasVpn = false)
+        val cellTcpProbed = mutableListOf<String>()
+        val cellPinged = mutableListOf<String>()
+        var cellUdpCalled = false
+        val cellRes = PcLinkManager.probeAndVerifyRoutes(
+            pc = pc,
+            networkState = cellularNoVpn,
+            tcpProbe = { addr, _ ->
+                cellTcpProbed.add(addr)
+                false
+            },
+            verifyPing = { addr ->
+                cellPinged.add(addr)
+                LinkPingResult(ok = addr == p2pAddr, deviceId = "win-smart-01", deviceName = "Studio PC")
+            },
+            lanRediscover = {
+                cellUdpCalled = true
+                emptyList()
+            },
+            elapsedMsSince = { 42L }
+        )
+        assertTrue(cellRes.ping.ok)
+        assertEquals("p2p", cellRes.route)
+        assertEquals(p2pAddr, cellRes.addr)
+        assertEquals(42L, cellRes.ping.latencyMs)
+        assertEquals(listOf("127.0.0.1:47823"), cellTcpProbed) // Only USB TCP-probed; LAN, Tailscale, P2P skipped!
+        assertFalse(cellUdpCalled) // UDP rediscovery skipped on cellular!
+        assertEquals(listOf(p2pAddr), cellPinged)
+
+        // 3. Airplane mode / no internet: returns "no_internet" immediately when USB misses
+        val noInternet = NetworkState(hasInternet = false, onWifi = false, onCellular = false, hasVpn = false)
+        val offlineTcpProbed = mutableListOf<String>()
+        val offlinePinged = mutableListOf<String>()
+        var offlineUdpCalled = false
+        val noNetRes = PcLinkManager.probeAndVerifyRoutes(
+            pc = pc,
+            networkState = noInternet,
+            tcpProbe = { addr, _ ->
+                offlineTcpProbed.add(addr)
+                false
+            },
+            verifyPing = { addr ->
+                offlinePinged.add(addr)
+                LinkPingResult(ok = false)
+            },
+            lanRediscover = {
+                offlineUdpCalled = true
+                emptyList()
+            }
+        )
+        assertFalse(noNetRes.ping.ok)
+        assertEquals("no_internet", noNetRes.ping.error)
+        assertEquals("no_internet", PcLinkManager.friendlyConnectionErrorKind(noNetRes.ping.error))
+        assertTrue(noNetRes.ping.friendlyReason!!.contains("No internet", ignoreCase = true))
+        assertEquals(listOf("127.0.0.1:47823"), offlineTcpProbed)
+        assertTrue(offlinePinged.isEmpty())
+        assertFalse(offlineUdpCalled)
+
+        // 3b. Airplane mode WITH USB cable plugged in still connects via USB Direct
+        val usbInAirplane = PcLinkManager.probeAndVerifyRoutes(
+            pc = pc,
+            networkState = noInternet,
+            tcpProbe = { addr, _ -> addr == "127.0.0.1:47823" },
+            verifyPing = { LinkPingResult(ok = true, deviceId = "win-smart-01", deviceName = "Studio PC") },
+            elapsedMsSince = { 1L }
+        )
+        assertTrue(usbInAirplane.ping.ok)
+        assertEquals("usb", usbInAirplane.route)
+
+        // 4. Legacy PC without p2pNodeId on Cellular (VPN OFF) -> "p2p_needs_rescan"
+        val rescanRes = PcLinkManager.probeAndVerifyRoutes(
+            pc = legacyPc,
+            networkState = cellularNoVpn,
+            tcpProbe = { _, _ -> false },
+            verifyPing = { LinkPingResult(ok = false) }
+        )
+        assertFalse(rescanRes.ping.ok)
+        assertEquals("p2p_needs_rescan", rescanRes.ping.error)
+        assertEquals("p2p_needs_rescan", PcLinkManager.friendlyConnectionErrorKind(rescanRes.ping.error))
+        assertTrue(rescanRes.ping.friendlyReason!!.contains("Re-scan QR", ignoreCase = true))
+
+        // 5. PC with p2pNodeId on Cellular where P2P fails -> "p2p_pc_offline"
+        val p2pOfflineRes = PcLinkManager.probeAndVerifyRoutes(
+            pc = pc,
+            networkState = cellularNoVpn,
+            tcpProbe = { _, _ -> false },
+            verifyPing = { LinkPingResult(ok = false, error = "relay unreachable") }
+        )
+        assertFalse(p2pOfflineRes.ping.ok)
+        assertEquals("p2p_pc_offline", p2pOfflineRes.ping.error)
+        assertEquals("p2p_pc_offline", PcLinkManager.friendlyConnectionErrorKind(p2pOfflineRes.ping.error))
+        assertTrue(p2pOfflineRes.ping.friendlyReason!!.contains("Remote Hub / P2P", ignoreCase = true))
+
+        // 6. Wi-Fi LAN unreachable without explicit refusal -> "lan_pc_offline"
+        val lanOfflineRes = PcLinkManager.probeAndVerifyRoutes(
+            pc = legacyPc,
+            networkState = homeWifi,
+            tcpProbe = { _, _ -> false },
+            verifyPing = { LinkPingResult(ok = false) },
+            lastProbeError = { "failed to connect to /192.168.1.50:47821" }
+        )
+        assertFalse(lanOfflineRes.ping.ok)
+        assertEquals("lan_pc_offline", lanOfflineRes.ping.error)
+        assertEquals("lan_pc_offline", PcLinkManager.friendlyConnectionErrorKind(lanOfflineRes.ping.error))
+        assertTrue(lanOfflineRes.ping.friendlyReason!!.contains("RustyZip Desktop on PC is off", ignoreCase = true))
     }
 }

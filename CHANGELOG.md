@@ -2,6 +2,17 @@
 
 All notable changes to **RustyZip** are documented in this file.
 
+## [3.0.0] - 2026-12-21
+
+### Added
+- **True In-App P2P (`iroh 1.7` Pure-Rust QUIC) — Zero VPN, Zero Setup, Works Over Mobile Data:**
+  - **Unified `LinkStream` Engine (`rust-core`):** Pure-Rust `iroh 1.7` + `rustls-pq-rustcrypto` (zero OpenSSL / `ring` C deps) bridges QUIC streams directly into RustyZip's existing RPC protocol — so **Send/Receive Files, Browse PC Files, Resumable Download, Upload Here, Peek Archive, Remote Compress, and Universal Document Reading** all work seamlessly over 4G/5G Mobile Data or external Wi-Fi without Tailscale or port forwarding.
+  - **Permanent Deterministic P2P Identity + Double-Lock Security:** PC's Ed25519 `p2pNodeId` is deterministically derived from `secretHex` via BLAKE3 (stays permanent across PC restarts and rotates automatically on PIN/Key regeneration), protected by exclusive ALPN `rustyzip/link/1`, QUIC TLS 1.3, and `XChaCha20-Poly1305` E2E encryption.
+  - **Cached P2P Client with 60s Auto-Idle Shutdown:** Fast `< 80 ms` subsequent browsing on Mobile Data with **0 KB background quota & 0% battery** when idle; `nativeLinkResetP2pClient()` drops stale QUIC sockets immediately on network switches.
+  - **Smart Auto-Switch Priority (Android):** Automatically selects **USB Direct (`250 ms`) > Wi-Fi LAN (`450 ms` + UDP rediscovery) > Tailscale *(only when VPN active)* > Built-in P2P (`iroh`)**. Returning home to Wi-Fi automatically resets P2P and switches back to local Wi-Fi LAN; leaving home onto Mobile Data transitions seamlessly to P2P (while strictly respecting `PC Link: OFF`).
+  - **Precision Offline Diagnostics (Android):** Inspects Android `ConnectivityManager` to show exact, actionable reasons (`No internet — turn on Wi-Fi or Mobile Data`, `Re-scan QR on PC once to enable P2P`, `PC unreachable — make sure PC is awake & Remote Hub / P2P is ON`, or `RustyZip Desktop on PC is off`).
+  - **Windows Desktop v3.0.0:** One-time migration enables **Built-in P2P (Mobile Data)** by default for existing users, QR code automatically embeds `p2pNodeId` & `p2pRelayUrl`, `RemoteHubCard` shows `LAN + Built-in P2P` status, and `Connection Options ▾` provides a clean toggle + 1-click Copy Node ID.
+
 ## [2.8.1] - 2026-12-21
 
 ### Fixed
