@@ -4,7 +4,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use rpr_core::link::{
-    LinkConfig, LinkEvent, LinkServer, PairingInfo, TransferRecord, TrustedPeer, DEFAULT_LINK_PORT,
+    LinkConfig, LinkEvent, LinkServer, PairingInfo, TransferRecord, TrustedPeer,
+    DEFAULT_LINK_PORT, DEFAULT_USB_REVERSE_PORT,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -274,7 +275,7 @@ impl AppState {
                     device_id: String::new(),
                     device_name: cfg.device_name.clone(),
                     lan_addrs: rpr_core::link::get_local_lan_ips(),
-                    usb_addr: format!("127.0.0.1:{}", DEFAULT_LINK_PORT),
+                    usb_addr: format!("127.0.0.1:{}", DEFAULT_USB_REVERSE_PORT),
                     tailscale_ip: rpr_core::link::detect_tailscale_ip(),
                     port: DEFAULT_LINK_PORT,
                     pin: cfg.pin.clone(),

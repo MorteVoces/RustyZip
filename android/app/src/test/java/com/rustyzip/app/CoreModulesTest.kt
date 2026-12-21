@@ -12,8 +12,10 @@ import com.rustyzip.app.core.CacheManager
 import com.rustyzip.app.core.CompressResult
 import com.rustyzip.app.core.CompressionMode
 import com.rustyzip.app.core.DefaultArchiveJobRunner
+import com.rustyzip.app.core.DiscoveredPc
 import com.rustyzip.app.core.FakeArchiveEngine
 import com.rustyzip.app.core.Formatters
+import com.rustyzip.app.core.LinkPingResult
 import com.rustyzip.app.core.LinkRouteMode
 import com.rustyzip.app.core.NativeEngine
 import com.rustyzip.app.core.PairedPc
@@ -712,7 +714,7 @@ class CoreModulesTest {
               "deviceId": "win-pc-01",
               "deviceName": "Workstation \"Pro\"",
               "lanAddrs": ["192.168.1.42:47821", "10.0.0.5:47821"],
-              "usbAddr": "127.0.0.1:47821",
+              "usbAddr": "127.0.0.1:47823",
               "port": 47821,
               "pin": "482910",
               "secretHex": "0123456789abcdef0123456789abcdef",
@@ -726,11 +728,17 @@ class CoreModulesTest {
         assertEquals("win-pc-01", parsed.deviceId)
         assertEquals("Workstation \"Pro\"", parsed.deviceName)
         assertEquals(listOf("192.168.1.42:47821", "10.0.0.5:47821"), parsed.lanAddrs)
-        assertEquals("127.0.0.1:47821", parsed.usbAddr)
+        assertEquals("127.0.0.1:47823", parsed.usbAddr)
         assertEquals(47821, parsed.port)
         assertEquals("482910", parsed.pin)
         assertEquals("0123456789abcdef0123456789abcdef", parsed.secretHex)
         assertTrue(parsed.p2pEnabled)
+
+        // Legacy QR with usbAddr pointing to phone receiver port 47821 upgrades automatically to 47823
+        val legacyQr = PcLinkManager.parsePairingQrJson(
+            """{"deviceId":"pc-old","deviceName":"Old PC","lanAddrs":["192.168.1.7"],"usbAddr":"127.0.0.1:47821","port":47821,"pin":"111222","secretHex":"aa"}"""
+        )!!
+        assertEquals(PcLinkManager.DEFAULT_USB_ADDR, legacyQr.usbAddr)
 
         // Invalid / incomplete payloads return null
         assertNull(PcLinkManager.parsePairingQrJson(""))
@@ -762,17 +770,20 @@ class CoreModulesTest {
             deviceId = "win-1",
             deviceName = "My Windows PC",
             lastAddr = "192.168.1.20:47821",
-            usbAddr = "127.0.0.1:47821",
+            usbAddr = PcLinkManager.DEFAULT_USB_ADDR,
             lastRoute = "lan",
             secretHex = "aabbcc"
         )
+
+        assertEquals(47823, PcLinkManager.DEFAULT_USB_PORT)
+        assertEquals("127.0.0.1:47823", PcLinkManager.DEFAULT_USB_ADDR)
 
         assertEquals(
             "192.168.1.20:47821" to "lan",
             PcLinkManager.resolveTargetAddress(pc, defaults)
         )
         assertEquals(
-            "127.0.0.1:47821" to "usb",
+            "127.0.0.1:47823" to "usb",
             PcLinkManager.resolveTargetAddress(pc, defaults.copy(routeMode = LinkRouteMode.USB))
         )
         assertEquals(
@@ -781,16 +792,16 @@ class CoreModulesTest {
         )
         // AUTO falls back to USB when LAN is disabled
         assertEquals(
-            "127.0.0.1:47821" to "usb",
+            "127.0.0.1:47823" to "usb",
             PcLinkManager.resolveTargetAddress(pc, defaults.copy(allowLan = false, allowUsb = true))
         )
 
         // Pairing QR route resolution
         val qr = PcLinkManager.parsePairingQrJson(
-            """{"deviceId":"win-1","deviceName":"PC","lanAddrs":["192.168.1.99"],"usbAddr":"127.0.0.1:47821","port":47821,"pin":"111222","secretHex":"ff"}"""
+            """{"deviceId":"win-1","deviceName":"PC","lanAddrs":["192.168.1.99"],"usbAddr":"127.0.0.1:47823","port":47821,"pin":"111222","secretHex":"ff"}"""
         )!!
         assertEquals("192.168.1.99:47821" to "lan", PcLinkManager.resolvePairingAddress(qr, LinkRouteMode.AUTO))
-        assertEquals("127.0.0.1:47821" to "usb", PcLinkManager.resolvePairingAddress(qr, LinkRouteMode.USB))
+        assertEquals("127.0.0.1:47823" to "usb", PcLinkManager.resolvePairingAddress(qr, LinkRouteMode.USB))
     }
 
     @Test
@@ -976,7 +987,7 @@ class CoreModulesTest {
             deviceId = "win-home-01",
             deviceName = "Home Desktop",
             lastAddr = "192.168.1.50:47821",
-            usbAddr = "127.0.0.1:47821",
+            usbAddr = PcLinkManager.DEFAULT_USB_ADDR,
             lastRoute = "lan",
             secretHex = "abcdef",
             tailscaleAddr = "100.88.12.34:47821"
@@ -985,7 +996,7 @@ class CoreModulesTest {
         assertEquals("100.88.12.34:47821" to "tailscale", PcLinkManager.resolveTargetAddress(pc, autoSettings.copy(routeMode = LinkRouteMode.REMOTE_P2P)))
         assertEquals("100.88.12.34:47821" to "tailscale", PcLinkManager.resolveTargetAddress(pc, autoSettings.copy(allowLan = false)))
 
-        // 4. probeCandidateRoutes priority order: USB (200ms) -> LAN (400ms) -> UDP rediscovery -> Tailscale (1500ms)
+        // 4. probeCandidateRoutes priority order: USB (250ms) -> LAN (450ms) -> UDP rediscovery -> Tailscale (1500ms)
         val probedOrder = mutableListOf<Pair<String, Int>>()
         val tsWinner = PcLinkManager.probeCandidateRoutes(
             pc = pc,
@@ -999,8 +1010,8 @@ class CoreModulesTest {
         assertEquals("100.88.12.34:47821" to "tailscale", tsWinner)
         assertEquals(
             listOf(
-                "127.0.0.1:47821" to 200,
-                "192.168.1.50:47821" to 400,
+                "127.0.0.1:47823" to 250,
+                "192.168.1.50:47821" to 450,
                 "100.88.12.34:47821" to 1500
             ),
             probedOrder
@@ -1010,9 +1021,9 @@ class CoreModulesTest {
         val usbWinner = PcLinkManager.probeCandidateRoutes(
             pc = pc,
             settings = autoSettings,
-            tcpProbe = { addr, _ -> addr == "127.0.0.1:47821" }
+            tcpProbe = { addr, _ -> addr == "127.0.0.1:47823" }
         )
-        assertEquals("127.0.0.1:47821" to "usb", usbWinner)
+        assertEquals("127.0.0.1:47823" to "usb", usbWinner)
 
         // LAN wins when USB fails and LAN succeeds
         val lanWinner = PcLinkManager.probeCandidateRoutes(
@@ -1030,6 +1041,169 @@ class CoreModulesTest {
             lanRediscover = { "192.168.1.99:47821" }
         )
         assertEquals("192.168.1.99:47821" to "lan", rediscoveredWinner)
+    }
+
+    @Test
+    fun pcLinkManager_multiLanBackwardsCompat_loopbackProtection_parallelVerify_andFriendlyErrors() = runTest {
+        // 1. DEFAULT_USB_PORT / DEFAULT_USB_ADDR must never collide with phone receiver port 47821
+        assertEquals(47823, PcLinkManager.DEFAULT_USB_PORT)
+        assertEquals("127.0.0.1:47823", PcLinkManager.DEFAULT_USB_ADDR)
+
+        // 2. Legacy JSON backwards compatibility: missing lanAddrs + legacy usbAddr 127.0.0.1:47821
+        val legacyJson = """
+            [
+              {
+                "deviceId": "win-legacy",
+                "deviceName": "Legacy Desktop",
+                "lastAddr": "192.168.1.44:47821",
+                "usbAddr": "127.0.0.1:47821",
+                "lastRoute": "lan",
+                "secretHex": "deadbeef"
+              },
+              {
+                "deviceId": "win-ts-only",
+                "deviceName": "Remote Desktop",
+                "lastAddr": "100.80.1.2:47821",
+                "secretHex": "cafebabe",
+                "tailscaleAddr": "100.80.1.2:47821"
+              },
+              {
+                "deviceId": "win-multi",
+                "deviceName": "Multi NIC PC",
+                "lastAddr": "192.168.1.10:47821",
+                "usbAddr": "127.0.0.1:47823",
+                "secretHex": "112233",
+                "lanAddrs": ["192.168.1.10", "10.0.0.25:47821", "127.0.0.1:47821", "100.88.1.9:47821", "192.168.1.10:47821"]
+              }
+            ]
+        """.trimIndent()
+        val parsedList = PcLinkManager.parsePairedPcsJson(legacyJson)
+        assertEquals(3, parsedList.size)
+        // Legacy LAN PC gets lanAddrs populated from lastAddr and usbAddr upgraded to 47823
+        assertEquals(listOf("192.168.1.44:47821"), parsedList[0].lanAddrs)
+        assertEquals("127.0.0.1:47823", parsedList[0].usbAddr)
+        // Tailscale-only PC does not pollute lanAddrs with Tailscale IP
+        assertTrue(parsedList[1].lanAddrs.isEmpty())
+        // Multi-LAN PC normalizes, deduplicates, and filters loopback/Tailscale
+        assertEquals(listOf("192.168.1.10:47821", "10.0.0.25:47821"), parsedList[2].lanAddrs)
+
+        // 3. Self-loopback port 47821 protection
+        assertEquals(
+            "127.0.0.1:47823",
+            PcLinkManager.normalizeUsbAddr("127.0.0.1:47821", localServerPort = 47821, localServerRunning = true)
+        )
+        assertNull(
+            PcLinkManager.normalizeUsbAddr("127.0.0.1:47823", localServerPort = 47823, localServerRunning = true)
+        )
+        val candidatesWithLocalServer = PcLinkManager.buildRouteCandidates(
+            pc = parsedList[0].copy(
+                lanAddrs = listOf("192.168.1.44:47821", "192.168.0.55:47821"),
+                tailscaleAddr = "100.90.10.1:47821"
+            ),
+            localServerPort = 47821,
+            localServerRunning = true
+        )
+        assertFalse(candidatesWithLocalServer.any { it.addr == "127.0.0.1:47821" })
+        assertEquals(
+            listOf("127.0.0.1:47823", "192.168.1.44:47821", "192.168.0.55:47821", "100.90.10.1:47821"),
+            candidatesWithLocalServer.map { it.addr }
+        )
+        assertEquals(listOf(250, 450, 450, 1500), candidatesWithLocalServer.map { it.timeoutMs })
+
+        // 4. Parallel verified probing: skips candidate failing linkPing / deviceId mismatch and picks next verified route
+        val multiPc = PairedPc(
+            deviceId = "pc-expected",
+            deviceName = "Work PC",
+            lastAddr = "192.168.1.10:47821",
+            usbAddr = "127.0.0.1:47821", // legacy port — auto-upgraded to 47823
+            secretHex = "secret",
+            tailscaleAddr = "100.77.88.99:47821",
+            lanAddrs = listOf("192.168.1.10:47821", "10.0.0.25:47821")
+        )
+        val pingedAddrs = mutableListOf<String>()
+        val verifiedFallback = PcLinkManager.probeAndVerifyRoutes(
+            pc = multiPc,
+            localServerPort = 47821,
+            localServerRunning = true,
+            tcpProbe = { addr, _ ->
+                // Simulate USB (wrong server_nonce), LAN1 (wrong deviceId), LAN2 (valid PC), Tailscale (reachable)
+                addr in setOf(
+                    "127.0.0.1:47823",
+                    "192.168.1.10:47821",
+                    "10.0.0.25:47821",
+                    "100.77.88.99:47821"
+                )
+            },
+            verifyPing = { addr ->
+                pingedAddrs.add(addr)
+                when (addr) {
+                    "127.0.0.1:47823" -> LinkPingResult(ok = false, error = "missing field `server_nonce`")
+                    "192.168.1.10:47821" -> LinkPingResult(ok = true, deviceId = "wrong-pc-id")
+                    "10.0.0.25:47821" -> LinkPingResult(ok = true, deviceId = "pc-expected", deviceName = "Work PC")
+                    else -> LinkPingResult(ok = true, deviceId = "pc-expected", deviceName = "Work PC")
+                }
+            },
+            elapsedMsSince = { 7L }
+        )
+        assertTrue(verifiedFallback.ping.ok)
+        assertEquals("10.0.0.25:47821", verifiedFallback.addr)
+        assertEquals("lan", verifiedFallback.route)
+        assertEquals(7L, verifiedFallback.ping.latencyMs)
+        assertEquals(
+            listOf("127.0.0.1:47823", "192.168.1.10:47821", "10.0.0.25:47821"),
+            pingedAddrs
+        )
+
+        // UDP rediscovery catches changed router IP and surfaces rediscoveredLan
+        val rediscovered = PcLinkManager.probeAndVerifyRoutes(
+            pc = multiPc,
+            tcpProbe = { addr, _ -> addr == "100.77.88.99:47821" },
+            verifyPing = { addr ->
+                LinkPingResult(ok = true, deviceId = "pc-expected", deviceName = "Work PC", activeAddr = addr)
+            },
+            lanRediscover = {
+                listOf(
+                    DiscoveredPc(
+                        deviceId = "pc-expected",
+                        deviceName = "Work PC",
+                        addr = "192.168.1.200",
+                        port = 47821,
+                        route = "lan"
+                    )
+                )
+            },
+            elapsedMsSince = { 4L }
+        )
+        assertTrue(rediscovered.ping.ok)
+        assertEquals("192.168.1.200:47821", rediscovered.addr)
+        assertEquals("192.168.1.200:47821", rediscovered.rediscoveredLan)
+        assertEquals("lan", rediscovered.route)
+        assertEquals(4L, rediscovered.ping.latencyMs)
+
+        // All probes fail -> returns friendlyReason
+        val offline = PcLinkManager.probeAndVerifyRoutes(
+            pc = multiPc,
+            tcpProbe = { _, _ -> false },
+            verifyPing = { LinkPingResult(ok = false) },
+            lastProbeError = { "os error 10061: actively refused" }
+        )
+        assertFalse(offline.ping.ok)
+        assertEquals(-1L, offline.ping.latencyMs)
+        assertTrue(offline.ping.friendlyReason!!.contains("PC Link Server is off", ignoreCase = true))
+
+        // 5. friendlyConnectionError translations
+        assertTrue(PcLinkManager.friendlyConnectionError("os error 10061", false).contains("PC Link Server is off", ignoreCase = true))
+        assertTrue(PcLinkManager.friendlyConnectionError("actively refused it", true).contains("PC Link Server is off", ignoreCase = true))
+        assertTrue(PcLinkManager.friendlyConnectionError("missing field `server_nonce`", false).contains("re-scan QR", ignoreCase = true))
+        assertTrue(PcLinkManager.friendlyConnectionError("connect timed out", true).contains("Tailscale", ignoreCase = true))
+        assertTrue(PcLinkManager.friendlyConnectionError("connect timed out", false).contains("same Wi-Fi", ignoreCase = true))
+        assertTrue(PcLinkManager.friendlyConnectionError("Network is unreachable", true).contains("Tailscale", ignoreCase = true))
+        assertTrue(PcLinkManager.friendlyConnectionError("failed to connect to host", false).contains("RustyZip Desktop", ignoreCase = true))
+        assertEquals("server_nonce", PcLinkManager.friendlyConnectionErrorKind("missing field server_nonce"))
+        assertEquals("refused", PcLinkManager.friendlyConnectionErrorKind("Connection refused (10061)"))
+        assertEquals("timeout", PcLinkManager.friendlyConnectionErrorKind("Socket timeout"))
+        assertEquals("unreachable", PcLinkManager.friendlyConnectionErrorKind("Host unreachable"))
+        assertEquals("connect_failed", PcLinkManager.friendlyConnectionErrorKind("failed to connect"))
     }
 
     @Test

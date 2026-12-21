@@ -1564,7 +1564,10 @@ fn scenario_16_encrypted_pc_phone_link_protocol_and_security() {
     assert_eq!(info.version, 1);
     assert_eq!(info.pin, "482913");
     assert_eq!(info.secret_hex.len(), 64);
-    assert_eq!(info.usb_addr, format!("127.0.0.1:{}", port));
+    assert_eq!(
+        info.usb_addr,
+        format!("127.0.0.1:{}", rpr_core::link::DEFAULT_USB_REVERSE_PORT)
+    );
 
     let _lan_ips = get_local_lan_ips();
     let addr = format!("127.0.0.1:{}", port);

@@ -247,7 +247,7 @@ fn run_elevated_service_batch(commands: &[String]) -> Result<(), String> {
         return Ok(());
     }
     let ps1_path = unique_temp_path("rustyzip-hub", "ps1");
-    let mut script = String::from("$ErrorActionPreference = 'Stop'\r\n");
+    let mut script = String::from("$ErrorActionPreference = 'Continue'\r\n");
     for line in commands {
         script.push_str(line);
         script.push_str("\r\n");
@@ -323,38 +323,46 @@ pub fn set_remote_hub_enabled_internal(
     let mut svc_commands: Vec<String> = Vec::new();
 
     if include.sunshine {
+        let sunshine_proc_running = is_process_running("sunshine.exe");
         if sunshine_svc_installed {
             if enabled && !sunshine_svc_running {
-                svc_commands.push("Start-Service -Name 'SunshineService' -ErrorAction Stop".to_string());
-            } else if !enabled && sunshine_svc_running {
-                svc_commands.push("Stop-Service -Name 'SunshineService' -Force -ErrorAction Stop".to_string());
+                svc_commands.push("Start-Service -Name 'SunshineService' -ErrorAction Continue".to_string());
+            } else if !enabled && (sunshine_svc_running || sunshine_proc_running) {
+                svc_commands.push("Stop-Service -Name 'SunshineService' -Force -ErrorAction SilentlyContinue".to_string());
+                svc_commands.push("Stop-Process -Name 'sunshine' -Force -ErrorAction SilentlyContinue".to_string());
             }
         } else if let Some(exe) = resolve_addon_exe(app, "sunshine") {
-            let running = is_process_running("sunshine.exe");
-            if enabled && !running {
+            if enabled && !sunshine_proc_running {
                 let _ = std::process::Command::new(&exe).spawn();
-            } else if !enabled && running {
+            } else if !enabled && sunshine_proc_running {
                 #[cfg(target_os = "windows")]
                 let _ = silent_cmd("taskkill").args(["/IM", "sunshine.exe", "/F"]).output();
             }
+        } else if !enabled && sunshine_proc_running {
+            #[cfg(target_os = "windows")]
+            let _ = silent_cmd("taskkill").args(["/IM", "sunshine.exe", "/F"]).output();
         }
     }
 
     if include.rustdesk {
+        let rustdesk_proc_running = is_process_running("rustdesk.exe");
         if rustdesk_svc_installed {
             if enabled && !rustdesk_svc_running {
-                svc_commands.push("Start-Service -Name 'RustDesk' -ErrorAction Stop".to_string());
-            } else if !enabled && rustdesk_svc_running {
-                svc_commands.push("Stop-Service -Name 'RustDesk' -Force -ErrorAction Stop".to_string());
+                svc_commands.push("Start-Service -Name 'RustDesk' -ErrorAction Continue".to_string());
+            } else if !enabled && (rustdesk_svc_running || rustdesk_proc_running) {
+                svc_commands.push("Stop-Service -Name 'RustDesk' -Force -ErrorAction SilentlyContinue".to_string());
+                svc_commands.push("Stop-Process -Name 'rustdesk' -Force -ErrorAction SilentlyContinue".to_string());
             }
         } else if let Some(exe) = resolve_addon_exe(app, "rustdesk") {
-            let running = is_process_running("rustdesk.exe");
-            if enabled && !running {
+            if enabled && !rustdesk_proc_running {
                 let _ = std::process::Command::new(&exe).spawn();
-            } else if !enabled && running {
+            } else if !enabled && rustdesk_proc_running {
                 #[cfg(target_os = "windows")]
                 let _ = silent_cmd("taskkill").args(["/IM", "rustdesk.exe", "/F"]).output();
             }
+        } else if !enabled && rustdesk_proc_running {
+            #[cfg(target_os = "windows")]
+            let _ = silent_cmd("taskkill").args(["/IM", "rustdesk.exe", "/F"]).output();
         }
     }
 
@@ -363,6 +371,19 @@ pub fn set_remote_hub_enabled_internal(
         if let Err(e) = run_elevated_service_batch(&svc_commands) {
             errors.push(e);
         }
+    }
+
+    // Ensure user-session RustDesk tray process always closes cleanly on OFF
+    if !enabled && include.rustdesk {
+        #[cfg(target_os = "windows")]
+        if is_process_running("rustdesk.exe") {
+            let _ = silent_cmd("taskkill").args(["/IM", "rustdesk.exe", "/F"]).output();
+        }
+    }
+
+    // Allow OS process table to reflect stopped processes/services before refreshing status
+    if !enabled {
+        std::thread::sleep(Duration::from_millis(350));
     }
 
     let _ = app.emit("link-event", ());
@@ -396,6 +417,58 @@ pub async fn set_remote_hub_enabled_cmd(
     })
     .await
     .map_err(|e| format!("Remote Hub toggle task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn toggle_single_hub_service_cmd(
+    service: String,
+    enabled: bool,
+    app: AppHandle,
+) -> Result<RemoteHubStatus, String> {
+    let include = match service.trim().to_ascii_lowercase().as_str() {
+        "link" | "linkserver" | "link_server" => HubServiceSelection {
+            link_server: true,
+            tailscale: false,
+            sunshine: false,
+            rustdesk: false,
+            mirror: false,
+        },
+        "tailscale" => HubServiceSelection {
+            link_server: false,
+            tailscale: true,
+            sunshine: false,
+            rustdesk: false,
+            mirror: false,
+        },
+        "sunshine" => HubServiceSelection {
+            link_server: false,
+            tailscale: false,
+            sunshine: true,
+            rustdesk: false,
+            mirror: false,
+        },
+        "rustdesk" => HubServiceSelection {
+            link_server: false,
+            tailscale: false,
+            sunshine: false,
+            rustdesk: true,
+            mirror: false,
+        },
+        "mirror" => HubServiceSelection {
+            link_server: false,
+            tailscale: false,
+            sunshine: false,
+            rustdesk: false,
+            mirror: true,
+        },
+        other => return Err(format!("Unknown Remote Hub service: {other}")),
+    };
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        set_remote_hub_enabled_internal(&app_clone, enabled, include)
+    })
+    .await
+    .map_err(|e| format!("Remote Hub service toggle task failed: {e}"))?
 }
 
 fn split_curl_body_and_status(stdout: &[u8]) -> (String, u16) {

@@ -4,6 +4,8 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Eye,
   FolderOpen,
@@ -17,6 +19,7 @@ import {
   Radio,
   RefreshCw,
   Send,
+  SlidersHorizontal,
   Smartphone,
   Square,
   Trash2,
@@ -27,6 +30,7 @@ import {
 import {
   api,
   formatBytes,
+  formatFriendlyError,
   formatSpeed,
   formatTimeAgo,
   isArchivePath,
@@ -85,6 +89,7 @@ export const PhoneLinkView: React.FC<PhoneLinkViewProps> = ({
   const [qrDataUrl, setQrDataUrl] = useState<string>("");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [dragHoverPeerId, setDragHoverPeerId] = useState<string | null>(null);
+  const [showConnectionOptions, setShowConnectionOptions] = useState(false);
 
   // Outgoing pair form
   const [pairAddr, setPairAddr] = useState("");
@@ -190,7 +195,7 @@ export const PhoneLinkView: React.FC<PhoneLinkViewProps> = ({
       onClosePairModal();
       await onRefreshStatus();
     } catch (err) {
-      onNotify(String(err), true);
+      onNotify(formatFriendlyError(err), true);
     } finally {
       setPairLoading(false);
     }
@@ -231,7 +236,7 @@ export const PhoneLinkView: React.FC<PhoneLinkViewProps> = ({
         onNotify("Phone did not respond to ping", true);
       }
     } catch (err) {
-      onNotify(`Ping failed: ${String(err)}`, true);
+      onNotify(`Ping failed: ${formatFriendlyError(err)}`, true);
     }
   };
 
@@ -245,7 +250,7 @@ export const PhoneLinkView: React.FC<PhoneLinkViewProps> = ({
       const list = await api.listRemoteArchives(addr, "");
       setRemoteArchives(list);
     } catch (err) {
-      onNotify(`Remote Peek failed: ${String(err)}`, true);
+      onNotify(`Remote Peek failed: ${formatFriendlyError(err)}`, true);
       setRemoteArchives([]);
     } finally {
       setRemoteLoading(false);
@@ -260,7 +265,7 @@ export const PhoneLinkView: React.FC<PhoneLinkViewProps> = ({
       const list = await api.peekRemoteArchive(peekTarget.addr, item.path, null, "");
       setRemoteEntries(list);
     } catch (err) {
-      onNotify(String(err), true);
+      onNotify(formatFriendlyError(err), true);
     } finally {
       setRemoteLoading(false);
     }
@@ -281,12 +286,24 @@ export const PhoneLinkView: React.FC<PhoneLinkViewProps> = ({
       );
       onNotify(`Pulled ${entry.name} to ${saved}`);
     } catch (err) {
-      onNotify(String(err), true);
+      onNotify(formatFriendlyError(err), true);
     }
   };
 
   const trustedPeers = linkStatus?.trustedPeers ?? [];
   const transfers = linkStatus?.transfers ?? [];
+  const connectionSummary = config
+    ? [
+        `Auto-Accept ${config.autoAccept ? "ON" : "OFF"}`,
+        `Full PC Browse ${config.allowFullBrowse ?? true ? "ON" : "OFF"}`,
+        config.allowRemoteDelete ? "Remote Delete ON" : null,
+        config.sharedArchiveDirs.length > 0
+          ? `${config.sharedArchiveDirs.length} shared folder${config.sharedArchiveDirs.length === 1 ? "" : "s"}`
+          : null,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : "";
 
   return (
     <div className="space-y-4">
@@ -592,176 +609,203 @@ export const PhoneLinkView: React.FC<PhoneLinkViewProps> = ({
       {/* Multi-Device & Remote PC Add-ons (Deskflow, Sunshine, RustDesk) */}
       <AddonsSection compact onNotify={onNotify} />
 
-      {/* Middle Row: Easy Toggle Settings & Remote Peek Shared Folders */}
+      {/* Collapsed Connection Options Accordion (Routes, Transfer Behavior & Shared Folders) */}
       {config && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <div className="lg:col-span-6 rounded-xl bg-[#1E2026] border border-[#2A2D36] p-4 space-y-3">
-            <h3 className="text-[13px] font-semibold text-[#F1F3F5]">
-              Link Routes &amp; Transfer Behavior
-            </h3>
+        <div className="rounded-xl bg-[#1E2026] border border-[#2A2D36] overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowConnectionOptions((v) => !v)}
+            className="w-full px-4 py-3 flex items-center justify-between gap-3 hover:bg-white/[0.02] cursor-pointer text-left"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <SlidersHorizontal className="w-4 h-4 text-[#8B93A4] shrink-0" />
+              <span className="text-[13px] font-semibold text-[#F1F3F5] shrink-0">
+                Connection Options
+              </span>
+              {connectionSummary && (
+                <span className="text-[11px] text-[#8B93A4] truncate">
+                  {connectionSummary}
+                </span>
+              )}
+            </div>
+            {showConnectionOptions ? (
+              <ChevronUp className="w-4 h-4 text-[#8B93A4] shrink-0" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-[#8B93A4] shrink-0" />
+            )}
+          </button>
 
-            <div className="grid grid-cols-3 gap-2">
-              {[
-                { key: "allowLan" as const, label: "Wi-Fi LAN", icon: Wifi },
-                { key: "allowUsb" as const, label: "USB Direct", icon: Usb },
-                { key: "allowP2p" as const, label: "Remote P2P", icon: Radio },
-              ].map((route) => {
-                const Icon = route.icon;
-                const active = config[route.key];
-                return (
-                  <button
-                    key={route.key}
-                    type="button"
-                    onClick={() => void handleToggleConfigFlag(route.key)}
-                    className={`p-2.5 rounded-xl border text-[12px] font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
-                      active
-                        ? "bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)]"
-                        : "bg-[#151619] border-[#2A2D36] text-[#8B93A4]"
+          {showConnectionOptions && (
+            <div className="p-4 border-t border-[#2A2D36] bg-[#151619]/40 grid grid-cols-1 lg:grid-cols-12 gap-4">
+              <div className="lg:col-span-6 rounded-xl bg-[#1E2026] border border-[#2A2D36] p-4 space-y-3">
+                <h3 className="text-[13px] font-semibold text-[#F1F3F5]">
+                  Link Routes &amp; Transfer Behavior
+                </h3>
+
+                <div className="grid grid-cols-3 gap-2">
+                  {[
+                    { key: "allowLan" as const, label: "Wi-Fi LAN", icon: Wifi },
+                    { key: "allowUsb" as const, label: "USB Direct", icon: Usb },
+                    { key: "allowP2p" as const, label: "Remote P2P", icon: Radio },
+                  ].map((route) => {
+                    const Icon = route.icon;
+                    const active = config[route.key];
+                    return (
+                      <button
+                        key={route.key}
+                        type="button"
+                        onClick={() => void handleToggleConfigFlag(route.key)}
+                        className={`p-2.5 rounded-xl border text-[12px] font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                          active
+                            ? "bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)]"
+                            : "bg-[#151619] border-[#2A2D36] text-[#8B93A4]"
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                        {route.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <label className="flex items-center justify-between p-2.5 rounded-xl bg-[#151619] border border-[#2A2D36] cursor-pointer">
+                    <span className="text-[12px] text-[#D1D5DB]">Auto-Accept</span>
+                    <input
+                      type="checkbox"
+                      checked={config.autoAccept}
+                      onChange={() => void handleToggleConfigFlag("autoAccept")}
+                      className="accent-[var(--accent)] w-4 h-4"
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between p-2.5 rounded-xl bg-[#151619] border border-[#2A2D36] cursor-pointer">
+                    <span className="text-[12px] text-[#D1D5DB]">Auto-Pack .rzx</span>
+                    <input
+                      type="checkbox"
+                      checked={config.autoPackRzx}
+                      onChange={() => void handleToggleConfigFlag("autoPackRzx")}
+                      className="accent-[var(--accent)] w-4 h-4"
+                    />
+                  </label>
+                </div>
+
+                <div className="space-y-2 pt-1">
+                  <label className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-[#151619] border border-[#2A2D36] cursor-pointer">
+                    <div className="min-w-0">
+                      <div className="text-[12px] font-medium text-[#D1D5DB]">
+                        Allow Full PC Browse
+                      </div>
+                      <div className="text-[10.5px] text-[#8B93A4]">
+                        Lets paired phones browse drives and folders beyond shared dirs.
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={config.allowFullBrowse ?? true}
+                      onChange={() => void handleToggleConfigFlag("allowFullBrowse")}
+                      className="accent-[var(--accent)] w-4 h-4 shrink-0"
+                    />
+                  </label>
+
+                  <label
+                    className={`flex items-center justify-between gap-3 p-2.5 rounded-xl border cursor-pointer transition-colors duration-150 ${
+                      config.allowRemoteDelete
+                        ? "bg-amber-500/10 border-amber-500/35"
+                        : "bg-[#151619] border-[#2A2D36]"
                     }`}
                   >
-                    <Icon className="w-3.5 h-3.5" />
-                    {route.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="grid grid-cols-2 gap-2 pt-1">
-              <label className="flex items-center justify-between p-2.5 rounded-xl bg-[#151619] border border-[#2A2D36] cursor-pointer">
-                <span className="text-[12px] text-[#D1D5DB]">Auto-Accept</span>
-                <input
-                  type="checkbox"
-                  checked={config.autoAccept}
-                  onChange={() => void handleToggleConfigFlag("autoAccept")}
-                  className="accent-[var(--accent)] w-4 h-4"
-                />
-              </label>
-
-              <label className="flex items-center justify-between p-2.5 rounded-xl bg-[#151619] border border-[#2A2D36] cursor-pointer">
-                <span className="text-[12px] text-[#D1D5DB]">Auto-Pack .rzx</span>
-                <input
-                  type="checkbox"
-                  checked={config.autoPackRzx}
-                  onChange={() => void handleToggleConfigFlag("autoPackRzx")}
-                  className="accent-[var(--accent)] w-4 h-4"
-                />
-              </label>
-            </div>
-
-            <div className="space-y-2 pt-1">
-              <label className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-[#151619] border border-[#2A2D36] cursor-pointer">
-                <div className="min-w-0">
-                  <div className="text-[12px] font-medium text-[#D1D5DB]">
-                    Allow Full PC Browse
-                  </div>
-                  <div className="text-[10.5px] text-[#8B93A4]">
-                    Lets paired phones browse drives and folders beyond shared dirs.
-                  </div>
+                    <div className="min-w-0">
+                      <div className="text-[12px] font-medium text-[#D1D5DB]">
+                        Allow Remote Delete from Phone
+                      </div>
+                      <div className="text-[10.5px] text-amber-400">
+                        Warning: lets paired phones permanently delete files on this PC.
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={config.allowRemoteDelete ?? false}
+                      onChange={() => void handleToggleConfigFlag("allowRemoteDelete")}
+                      className="accent-amber-500 w-4 h-4 shrink-0"
+                    />
+                  </label>
                 </div>
-                <input
-                  type="checkbox"
-                  checked={config.allowFullBrowse ?? true}
-                  onChange={() => void handleToggleConfigFlag("allowFullBrowse")}
-                  className="accent-[var(--accent)] w-4 h-4 shrink-0"
-                />
-              </label>
 
-              <label
-                className={`flex items-center justify-between gap-3 p-2.5 rounded-xl border cursor-pointer transition-colors duration-150 ${
-                  config.allowRemoteDelete
-                    ? "bg-amber-500/10 border-amber-500/35"
-                    : "bg-[#151619] border-[#2A2D36]"
-                }`}
-              >
-                <div className="min-w-0">
-                  <div className="text-[12px] font-medium text-[#D1D5DB]">
-                    Allow Remote Delete from Phone
+                <div>
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#8B93A4] mb-1.5">
+                    Incoming Save Folder
                   </div>
-                  <div className="text-[10.5px] text-amber-400">
-                    Warning: lets paired phones permanently delete files on this PC.
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={config.allowRemoteDelete ?? false}
-                  onChange={() => void handleToggleConfigFlag("allowRemoteDelete")}
-                  className="accent-amber-500 w-4 h-4 shrink-0"
-                />
-              </label>
-            </div>
-
-            <div>
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-[#8B93A4] mb-1.5">
-                Incoming Save Folder
-              </div>
-              <div className="flex items-center gap-2">
-                <div className="flex-1 bg-[#151619] border border-[#2A2D36] rounded-xl px-3 py-1.5 text-[12px] text-[#D1D5DB] truncate">
-                  {config.saveDir}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void handlePickSaveFolder()}
-                  className="px-3 py-1.5 rounded-xl bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[12px] text-[#E5E7EB] cursor-pointer"
-                >
-                  Change
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void api.openInExplorer(config.saveDir)}
-                  className="p-1.5 rounded-xl bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[#9CA3AF] hover:text-white cursor-pointer"
-                >
-                  <FolderOpen className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div className="lg:col-span-6 rounded-xl bg-[#1E2026] border border-[#2A2D36] p-4 flex flex-col gap-3">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-[13px] font-semibold text-[#F1F3F5]">
-                  Remote Peek Shared Folders
-                </h3>
-                <p className="text-[11px] text-[#7C8494]">
-                  Paired phones can browse &amp; pull entries from archives inside these folders.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => void handleAddSharedFolder()}
-                className="px-3 py-1.5 rounded-xl bg-[var(--accent-soft)] hover:bg-[var(--accent)]/25 text-[var(--accent)] text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer"
-              >
-                <FolderPlus className="w-3.5 h-3.5" />
-                Add Folder
-              </button>
-            </div>
-
-            {config.sharedArchiveDirs.length === 0 ? (
-              <div className="flex-1 flex items-center justify-center p-5 rounded-xl border border-dashed border-[#2F3440] text-[12px] text-[#7C8494]">
-                No folders shared yet. Add a folder to let your phone peek inside PC archives.
-              </div>
-            ) : (
-              <div className="space-y-1.5 max-h-40 overflow-y-auto">
-                {config.sharedArchiveDirs.map((dir) => (
-                  <div
-                    key={dir}
-                    className="px-3 py-2 rounded-xl bg-[#151619] border border-[#2A2D36] flex items-center justify-between gap-2"
-                  >
-                    <span className="text-[12px] text-[#D1D5DB] truncate" title={dir}>
-                      {dir}
-                    </span>
+                  <div className="flex items-center gap-2">
+                    <div className="flex-1 bg-[#151619] border border-[#2A2D36] rounded-xl px-3 py-1.5 text-[12px] text-[#D1D5DB] truncate">
+                      {config.saveDir}
+                    </div>
                     <button
                       type="button"
-                      onClick={() => void handleRemoveSharedFolder(dir)}
-                      className="p-1 text-[#7C8494] hover:text-red-400 cursor-pointer"
+                      onClick={() => void handlePickSaveFolder()}
+                      className="px-3 py-1.5 rounded-xl bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[12px] text-[#E5E7EB] cursor-pointer"
                     >
-                      <X className="w-3.5 h-3.5" />
+                      Change
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void api.openInExplorer(config.saveDir)}
+                      className="p-1.5 rounded-xl bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[#9CA3AF] hover:text-white cursor-pointer"
+                    >
+                      <FolderOpen className="w-4 h-4" />
                     </button>
                   </div>
-                ))}
+                </div>
               </div>
-            )}
-          </div>
+
+              <div className="lg:col-span-6 rounded-xl bg-[#1E2026] border border-[#2A2D36] p-4 flex flex-col gap-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="text-[13px] font-semibold text-[#F1F3F5]">
+                      Remote Peek Shared Folders
+                    </h3>
+                    <p className="text-[11px] text-[#7C8494]">
+                      Paired phones can browse &amp; pull entries from archives inside these folders.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleAddSharedFolder()}
+                    className="px-3 py-1.5 rounded-xl bg-[var(--accent-soft)] hover:bg-[var(--accent)]/25 text-[var(--accent)] text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <FolderPlus className="w-3.5 h-3.5" />
+                    Add Folder
+                  </button>
+                </div>
+
+                {config.sharedArchiveDirs.length === 0 ? (
+                  <div className="flex-1 flex items-center justify-center p-5 rounded-xl border border-dashed border-[#2F3440] text-[12px] text-[#7C8494]">
+                    No folders shared yet. Add a folder to let your phone peek inside PC archives.
+                  </div>
+                ) : (
+                  <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                    {config.sharedArchiveDirs.map((dir) => (
+                      <div
+                        key={dir}
+                        className="px-3 py-2 rounded-xl bg-[#151619] border border-[#2A2D36] flex items-center justify-between gap-2"
+                      >
+                        <span className="text-[12px] text-[#D1D5DB] truncate" title={dir}>
+                          {dir}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleRemoveSharedFolder(dir)}
+                          className="p-1 text-[#7C8494] hover:text-red-400 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -815,7 +859,9 @@ export const PhoneLinkView: React.FC<PhoneLinkViewProps> = ({
                         · {formatSpeed(tx.speedBytesPerSec)} · {formatTimeAgo(tx.timestampMs)}
                       </div>
                       {tx.error && (
-                        <div className="text-[11px] text-red-400 mt-0.5">{tx.error}</div>
+                        <div className="text-[11px] text-red-400 mt-0.5">
+                          {formatFriendlyError(tx.error)}
+                        </div>
                       )}
                     </div>
                   </div>

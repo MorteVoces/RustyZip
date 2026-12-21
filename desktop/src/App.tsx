@@ -14,6 +14,7 @@ import {
   api,
   buildConvertedOutputPath,
   formatBytes,
+  formatFriendlyError,
   getBaseName,
   getParentDir,
   isArchivePath,
@@ -91,7 +92,7 @@ export function App() {
   const [drives, setDrives] = useState<DriveInfo[]>([]);
   const [defaultPaths, setDefaultPaths] = useState<DefaultPathsInfo | null>(null);
   const [settings, setSettings] = useState<DesktopSettings>(DEFAULT_SETTINGS);
-  const [appVersion, setAppVersion] = useState<string>("2.8.0");
+  const [appVersion, setAppVersion] = useState<string>("2.8.1");
   const [remoteHubActive, setRemoteHubActive] = useState<boolean>(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState<boolean>(false);
   const [contextMenuEnabled, setContextMenuEnabled] = useState(false);
@@ -202,7 +203,7 @@ export function App() {
       const st = await api.getLinkStatus();
       setLinkStatus(st);
     } catch (err) {
-      notify(String(err), true);
+      notify(formatFriendlyError(err), true);
     }
   }, [notify]);
 
@@ -306,7 +307,7 @@ export function App() {
       await refreshLinkStatus();
       notify(target ? "Remote Hub enabled" : "Remote Hub disabled");
     } catch (err) {
-      notify(String(err), true);
+      notify(formatFriendlyError(err), true);
     }
   }, [notify, refreshLinkStatus, remoteHubActive]);
 
@@ -540,7 +541,7 @@ export function App() {
         api.getDesktopSettings(),
         api.getContextMenuStatus(),
         api.getLinkStatus(),
-        api.getAppVersion().catch(() => "2.8.0"),
+        api.getAppVersion().catch(() => "2.8.1"),
       ]);
       setDrives(drv);
       setDefaultPaths(paths);
@@ -666,7 +667,7 @@ export function App() {
         notify(`Sent ${recs.length} transfer(s) to phone`);
         await refreshLinkStatus();
       } catch (err) {
-        notify(String(err), true);
+        notify(formatFriendlyError(err), true);
       } finally {
         setActiveJob(null);
       }
@@ -1270,7 +1271,7 @@ export function App() {
         notify(`Found ${found.length} nearby device(s)`);
       }
     } catch (err) {
-      notify(String(err), true);
+      notify(formatFriendlyError(err), true);
     } finally {
       setDiscoveringPhones(false);
     }

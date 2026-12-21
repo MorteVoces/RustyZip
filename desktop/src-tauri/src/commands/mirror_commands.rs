@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use rpr_core::archive;
-use rpr_core::link::DEFAULT_LINK_PORT;
+use rpr_core::link::{DEFAULT_LINK_PORT, DEFAULT_USB_REVERSE_PORT};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 
@@ -373,7 +373,7 @@ pub fn start_mirror_cmd(
             let _ = rev
                 .args([
                     "reverse",
-                    &format!("tcp:{DEFAULT_LINK_PORT}"),
+                    &format!("tcp:{DEFAULT_USB_REVERSE_PORT}"),
                     &format!("tcp:{DEFAULT_LINK_PORT}"),
                 ])
                 .output();
@@ -571,14 +571,15 @@ pub async fn enable_usb_direct_link_cmd(
         if let Some(s) = serial.as_deref().filter(|v| !v.trim().is_empty()) {
             cmd.args(["-s", s]);
         }
-        let spec = format!("tcp:{DEFAULT_LINK_PORT}");
+        let remote_spec = format!("tcp:{DEFAULT_USB_REVERSE_PORT}");
+        let local_spec = format!("tcp:{DEFAULT_LINK_PORT}");
         let out = cmd
-            .args(["reverse", &spec, &spec])
+            .args(["reverse", &remote_spec, &local_spec])
             .output()
             .map_err(|e| format!("Failed to run adb reverse: {e}"))?;
         if out.status.success() {
             Ok(format!(
-                "USB Direct tunnel active on 127.0.0.1:{DEFAULT_LINK_PORT}"
+                "USB Direct tunnel active: 127.0.0.1:{DEFAULT_USB_REVERSE_PORT} → PC {DEFAULT_LINK_PORT}"
             ))
         } else {
             let err = String::from_utf8_lossy(&out.stderr).trim().to_string();

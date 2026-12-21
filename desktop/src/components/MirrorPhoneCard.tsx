@@ -348,7 +348,7 @@ export const MirrorPhoneCard: React.FC<MirrorPhoneCardProps> = ({
                 type="button"
                 disabled={busy || readyDevices.length === 0}
                 onClick={() => void handleEnableUsbDirect()}
-                title="Runs adb reverse tcp:47821 for ultra-fast USB file transfer"
+                title="Runs adb reverse tcp:47823 tcp:47821 for ultra-fast USB file transfer"
                 className="px-3 py-2 rounded-xl bg-[#151619] hover:bg-[#252831] disabled:opacity-50 border border-[#2A2D36] text-[12px] text-[#D1D5DB] flex items-center gap-1.5 cursor-pointer"
               >
                 <Usb className="w-3.5 h-3.5 text-sky-400" />

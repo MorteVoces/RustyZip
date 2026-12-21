@@ -597,4 +597,29 @@
     <string name="doc_reader_save_copy_success">Saved %1$s to %2$s</string>
     <string name="doc_reader_save_copy_failed">Failed to save copy</string>
     <string name="doc_reader_preparing_file">Preparing document…</string>
+
+    <!-- v2.8.1 Smart Route Engine & Simplified ComputerTab -->
+    <string name="pc_action_scan_qr">Scan QR PC</string>
+    <string name="pc_master_on_title">PC Link: ON</string>
+    <string name="pc_master_off_title">PC Link: OFF</string>
+    <string name="pc_connected_lan">Connected · Wi-Fi LAN · %1$s</string>
+    <string name="pc_connected_tailscale">Connected · Tailscale · %1$s</string>
+    <string name="pc_connected_usb">Connected · USB Direct</string>
+    <string name="pc_status_offline_pill">Offline</string>
+    <string name="pc_status_tap_refresh">Tap status to refresh</string>
+    <string name="pc_quick_remote">Remote PC</string>
+    <string name="pc_quick_remote_sub">Trackpad &amp; keys</string>
+    <string name="pc_advanced_title">Advanced</string>
+    <string name="pc_advanced_subtitle">Manual pairing, discovery, Tailscale &amp; preferences</string>
+    <string name="pc_err_server_nonce">Invalid response — re-scan QR on RustyZip Desktop</string>
+    <string name="pc_err_refused">PC Link Server is off or port is blocked — open RustyZip Desktop</string>
+    <string name="pc_err_timeout_ts">PC didn\'t respond — check Wi-Fi or turn on Tailscale</string>
+    <string name="pc_err_timeout_no_ts">PC didn\'t respond — make sure PC is awake on the same Wi-Fi</string>
+    <string name="pc_err_unreachable_ts">PC Link Server is off or not reachable on this Wi-Fi — enable Tailscale for remote access</string>
+    <string name="pc_err_unreachable_no_ts">PC not reachable — connect to the same Wi-Fi or set Tailscale IP</string>
+    <string name="pc_err_connect_failed_ts">Could not reach PC — check RustyZip Desktop or Tailscale</string>
+    <string name="pc_err_connect_failed_no_ts">Could not reach PC — make sure RustyZip Desktop is open</string>
+    <string name="pc_err_key_mismatch">Pairing key mismatch — tap Scan QR to re-pair</string>
+    <string name="pc_err_generic_ts">PC Link Server is off or not reachable on this Wi-Fi — enable Tailscale for remote access</string>
+    <string name="pc_err_generic_no_ts">PC Link Server is off or not reachable on this Wi-Fi</string>
 </resources>

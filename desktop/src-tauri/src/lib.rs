@@ -284,6 +284,7 @@ pub fn run() {
             mirror_commands::enable_usb_direct_link_cmd,
             hub_commands::get_remote_hub_status_cmd,
             hub_commands::set_remote_hub_enabled_cmd,
+            hub_commands::toggle_single_hub_service_cmd,
             hub_commands::sunshine_pair_pin_cmd,
             hub_commands::sunshine_optimize_gpu_cmd,
         ])

@@ -597,4 +597,29 @@
     <string name="doc_reader_save_copy_success">Tersimpan %1$s ke %2$s</string>
     <string name="doc_reader_save_copy_failed">Gagal menyimpan salinan</string>
     <string name="doc_reader_preparing_file">Menyiapkan dokumen…</string>
+
+    <!-- v2.8.1 Smart Route Engine & Simplified ComputerTab -->
+    <string name="pc_action_scan_qr">Scan QR PC</string>
+    <string name="pc_master_on_title">PC Link: ON</string>
+    <string name="pc_master_off_title">PC Link: OFF</string>
+    <string name="pc_connected_lan">Terhubung · Wi-Fi LAN · %1$s</string>
+    <string name="pc_connected_tailscale">Terhubung · Tailscale · %1$s</string>
+    <string name="pc_connected_usb">Terhubung · USB Langsung</string>
+    <string name="pc_status_offline_pill">Offline</string>
+    <string name="pc_status_tap_refresh">Ketuk status untuk segarkan</string>
+    <string name="pc_quick_remote">Remote PC</string>
+    <string name="pc_quick_remote_sub">Trackpad &amp; tombol</string>
+    <string name="pc_advanced_title">Lanjutan</string>
+    <string name="pc_advanced_subtitle">Pairing manual, pindai, Tailscale &amp; preferensi</string>
+    <string name="pc_err_server_nonce">Respons tidak valid — scan ulang QR di RustyZip Desktop</string>
+    <string name="pc_err_refused">Server PC Link mati atau terblokir firewall — buka RustyZip Desktop</string>
+    <string name="pc_err_timeout_ts">PC tidak merespons — cek Wi-Fi atau aktifkan Tailscale</string>
+    <string name="pc_err_timeout_no_ts">PC tidak merespons — pastikan PC menyala di Wi-Fi yang sama</string>
+    <string name="pc_err_unreachable_ts">Server PC Link mati atau tidak terjangkau di Wi-Fi ini — aktifkan Tailscale untuk akses jarak jauh</string>
+    <string name="pc_err_unreachable_no_ts">PC tidak terjangkau — sambungkan ke Wi-Fi yang sama atau atur IP Tailscale</string>
+    <string name="pc_err_connect_failed_ts">Gagal terhubung ke PC — cek RustyZip Desktop atau Tailscale</string>
+    <string name="pc_err_connect_failed_no_ts">Gagal terhubung ke PC — pastikan RustyZip Desktop terbuka</string>
+    <string name="pc_err_key_mismatch">Kunci pairing tidak cocok — ketuk Scan QR untuk hubungkan ulang</string>
+    <string name="pc_err_generic_ts">Server PC Link mati atau tidak terjangkau di Wi-Fi ini — aktifkan Tailscale untuk akses jarak jauh</string>
+    <string name="pc_err_generic_no_ts">Server PC Link mati atau tidak terjangkau di Wi-Fi ini</string>
 </resources>

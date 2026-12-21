@@ -8,11 +8,11 @@ import {
   Gamepad2,
   Loader2,
   Power,
-  RefreshCw,
   Send,
+  SlidersHorizontal,
   Zap,
 } from "lucide-react";
-import { api } from "../api/tauri";
+import { api, formatFriendlyError } from "../api/tauri";
 import type { HubServiceSelection, RemoteHubStatus } from "../types/rustyzip";
 
 interface RemoteHubCardProps {
@@ -20,6 +20,8 @@ interface RemoteHubCardProps {
   onLinkStatusChanged: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
 }
+
+type SingleHubService = "link" | "tailscale" | "sunshine" | "rustdesk";
 
 const SELECTION_STORAGE_KEY = "rustyzip.hubSelection";
 
@@ -54,13 +56,13 @@ export const RemoteHubCard: React.FC<RemoteHubCardProps> = ({
   onNotify,
 }) => {
   const [status, setStatus] = useState<RemoteHubStatus | null>(null);
-  const [loading, setLoading] = useState(false);
   const [toggling, setToggling] = useState(false);
+  const [busyService, setBusyService] = useState<SingleHubService | null>(null);
   const [selection, setSelection] = useState<HubServiceSelection>(loadSelection);
   const [copiedIp, setCopiedIp] = useState(false);
 
-  // Collapsible Sunshine Controls
-  const [showSunshine, setShowSunshine] = useState(false);
+  // Single collapsed Options drawer (Follow Master Switch + Sunshine Controls)
+  const [showOptions, setShowOptions] = useState(false);
   const [pin, setPin] = useState("");
   const [deviceName, setDeviceName] = useState("");
   const [sunshineUser, setSunshineUser] = useState("admin");
@@ -72,14 +74,11 @@ export const RemoteHubCard: React.FC<RemoteHubCardProps> = ({
   } | null>(null);
 
   const refresh = useCallback(async () => {
-    setLoading(true);
     try {
       const next = await api.getRemoteHubStatus();
       setStatus(next);
     } catch (e) {
-      onNotify(e instanceof Error ? e.message : String(e), true);
-    } finally {
-      setLoading(false);
+      onNotify(formatFriendlyError(e), true);
     }
   }, [onNotify]);
 
@@ -110,15 +109,29 @@ export const RemoteHubCard: React.FC<RemoteHubCardProps> = ({
 
   const effectiveLinkOn = status?.linkServerRunning ?? linkRunning;
 
-  const isHubActive = Boolean(
-    (selection.linkServer && effectiveLinkOn) ||
-      (selection.tailscale && status?.tailscaleConnected) ||
-      (selection.sunshine && status?.sunshineRunning) ||
-      (selection.rustdesk && status?.rustdeskRunning)
-  );
+  const trackedStates: boolean[] = [];
+  if (selection.linkServer) trackedStates.push(effectiveLinkOn);
+  if (selection.tailscale && status?.tailscaleInstalled) {
+    trackedStates.push(Boolean(status.tailscaleConnected));
+  }
+  if (selection.sunshine && status?.sunshineInstalled) {
+    trackedStates.push(Boolean(status.sunshineRunning));
+  }
+  if (selection.rustdesk && status?.rustdeskInstalled) {
+    trackedStates.push(Boolean(status.rustdeskRunning));
+  }
+
+  const activeCount = trackedStates.filter(Boolean).length;
+  const hubState: "on" | "partial" | "off" =
+    trackedStates.length > 0 && activeCount === trackedStates.length
+      ? "on"
+      : activeCount > 0
+      ? "partial"
+      : "off";
 
   const handleToggleHub = async () => {
-    const targetEnabled = !isHubActive;
+    // ON or Partial -> turn everything OFF cleanly; OFF -> turn everything ON
+    const targetEnabled = hubState === "off";
     setToggling(true);
     try {
       const next = await api.setRemoteHubEnabled(targetEnabled, selection);
@@ -130,7 +143,7 @@ export const RemoteHubCard: React.FC<RemoteHubCardProps> = ({
           : "Remote Hub turned off for selected services."
       );
     } catch (e) {
-      onNotify(e instanceof Error ? e.message : String(e), true);
+      onNotify(formatFriendlyError(e), true);
       await refresh();
       await onLinkStatusChanged();
     } finally {
@@ -138,11 +151,34 @@ export const RemoteHubCard: React.FC<RemoteHubCardProps> = ({
     }
   };
 
-  const handleCopyTailscaleIp = async () => {
+  const handleToggleSingle = async (
+    service: SingleHubService,
+    currentlyRunning: boolean,
+    installed: boolean
+  ) => {
+    if (!installed || toggling || busyService !== null) return;
+    const targetEnabled = !currentlyRunning;
+    setBusyService(service);
+    try {
+      const next = await api.toggleSingleHubService(service, targetEnabled);
+      setStatus(next);
+      await onLinkStatusChanged();
+    } catch (e) {
+      onNotify(formatFriendlyError(e), true);
+      await refresh();
+      await onLinkStatusChanged();
+    } finally {
+      setBusyService(null);
+    }
+  };
+
+  const handleCopyTailscaleIp = async (e: React.MouseEvent) => {
+    e.stopPropagation();
     if (!status?.tailscaleIp) return;
     try {
       await navigator.clipboard.writeText(status.tailscaleIp);
       setCopiedIp(true);
+      onNotify(`Copied Tailscale IP: ${status.tailscaleIp}`);
       setTimeout(() => setCopiedIp(false), 1500);
     } catch {
       onNotify("Failed to copy Tailscale IP", true);
@@ -172,7 +208,7 @@ export const RemoteHubCard: React.FC<RemoteHubCardProps> = ({
       setPin("");
       onNotify(msg);
     } catch (err) {
-      const text = err instanceof Error ? err.message : String(err);
+      const text = formatFriendlyError(err);
       setSunshineFeedback({ text, isError: true });
       onNotify(text, true);
     } finally {
@@ -192,7 +228,7 @@ export const RemoteHubCard: React.FC<RemoteHubCardProps> = ({
       onNotify(msg);
       setTimeout(() => void refresh(), 2000);
     } catch (err) {
-      const text = err instanceof Error ? err.message : String(err);
+      const text = formatFriendlyError(err);
       setSunshineFeedback({ text, isError: true });
       onNotify(text, true);
     } finally {
@@ -209,279 +245,348 @@ export const RemoteHubCard: React.FC<RemoteHubCardProps> = ({
 
   const pillClass = (installed: boolean, running: boolean) =>
     running
-      ? "bg-emerald-500/12 border-emerald-500/30 text-emerald-300"
+      ? "bg-emerald-500/12 border-emerald-500/30 text-emerald-300 hover:border-emerald-400/60"
       : installed
-      ? "bg-[#151619] border-[#2A2D36] text-[#D1D5DB]"
-      : "bg-[#151619]/60 border-[#2A2D36]/70 text-[#7C8494]";
+      ? "bg-[#151619] border-[#2A2D36] text-[#D1D5DB] hover:border-[#3B404E]"
+      : "bg-[#151619]/60 border-[#2A2D36]/70 text-[#7C8494] opacity-70 cursor-not-allowed";
+
+  const masterButtonClass =
+    hubState === "on"
+      ? "bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/35 text-emerald-300"
+      : hubState === "partial"
+      ? "bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/35 text-amber-300"
+      : "bg-[#151619] hover:bg-[#252831] border-[#2A2D36] text-[#E5E7EB]";
+
+  const masterLabel = toggling
+    ? hubState === "off"
+      ? "Starting Hub..."
+      : "Stopping Hub..."
+    : hubState === "on"
+    ? "Remote Hub: ON"
+    : hubState === "partial"
+    ? "Remote Hub: Partial"
+    : "Remote Hub: OFF";
+
+  const tailscaleInstalled = Boolean(status?.tailscaleInstalled);
+  const tailscaleConnected = Boolean(status?.tailscaleConnected);
+  const sunshineInstalled = Boolean(status?.sunshineInstalled);
+  const sunshineRunning = Boolean(status?.sunshineRunning);
+  const rustdeskInstalled = Boolean(status?.rustdeskInstalled);
+  const rustdeskRunning = Boolean(status?.rustdeskRunning);
 
   return (
     <div className="rounded-xl bg-[#1E2026] border border-[#2A2D36] overflow-hidden">
-      {/* Master Switch Bar */}
-      <div className="p-4 flex flex-col gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5">
+      {/* Single Clean Master Bar */}
+      <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={toggling || busyService !== null}
+            onClick={() => void handleToggleHub()}
+            title={
+              hubState === "off"
+                ? "Turn selected Remote Hub services ON"
+                : "Turn selected Remote Hub services OFF"
+            }
+            className={`px-3.5 py-2 rounded-xl text-[12px] font-semibold flex items-center gap-2 cursor-pointer transition-all disabled:opacity-60 border ${masterButtonClass}`}
+          >
+            {toggling ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Power className="w-3.5 h-3.5" />
+            )}
+            {masterLabel}
+          </button>
+
+          {/* 4 Compact Clickable Service Status Pills */}
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              disabled={toggling}
-              onClick={() => void handleToggleHub()}
-              className={`px-3.5 py-2 rounded-xl text-[12px] font-semibold flex items-center gap-2 cursor-pointer transition-all disabled:opacity-60 border ${
-                isHubActive
-                  ? "bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/35 text-emerald-300"
-                  : "bg-[var(--accent)] hover:bg-[var(--accent-hover)] border-transparent text-[#151619]"
-              }`}
+              disabled={toggling || busyService !== null}
+              onClick={() => void handleToggleSingle("link", effectiveLinkOn, true)}
+              title={effectiveLinkOn ? "Click to stop Link Server" : "Click to start Link Server"}
+              className={`px-2.5 py-1 rounded-full border text-[11px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60 ${pillClass(
+                true,
+                effectiveLinkOn
+              )}`}
             >
-              {toggling ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              {busyService === "link" ? (
+                <Loader2 className="w-2.5 h-2.5 animate-spin" />
               ) : (
-                <Power className="w-3.5 h-3.5" />
-              )}
-              {toggling
-                ? isHubActive
-                  ? "Stopping Hub..."
-                  : "Starting Hub..."
-                : isHubActive
-                ? "Remote Hub: ON"
-                : "Remote Hub: OFF"}
-            </button>
-
-            <button
-              type="button"
-              disabled={loading}
-              onClick={() => void refresh()}
-              title="Refresh service status"
-              className="p-2 rounded-xl bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[#9CA3AF] hover:text-white cursor-pointer"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-            </button>
-
-            {/* Live Colored Status Pills */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span
-                className={`px-2.5 py-1 rounded-full border text-[11px] font-medium flex items-center gap-1.5 ${pillClass(
-                  true,
-                  effectiveLinkOn
-                )}`}
-              >
                 <span className={`w-1.5 h-1.5 rounded-full ${pillDot(true, effectiveLinkOn)}`} />
-                Link
-              </span>
+              )}
+              Link
+            </button>
 
-              {status?.tailscaleConnected && status.tailscaleIp ? (
+            <div
+              className={`rounded-full border text-[11px] font-medium flex items-center transition-colors ${pillClass(
+                tailscaleInstalled,
+                tailscaleConnected
+              )} ${toggling || busyService !== null ? "opacity-60" : ""}`}
+            >
+              <button
+                type="button"
+                disabled={!tailscaleInstalled || toggling || busyService !== null}
+                onClick={() =>
+                  void handleToggleSingle("tailscale", tailscaleConnected, tailscaleInstalled)
+                }
+                title={
+                  tailscaleConnected && status?.tailscaleIp
+                    ? `Tailscale ${status.tailscaleIp} — click to disconnect`
+                    : tailscaleInstalled
+                    ? "Click to connect Tailscale"
+                    : "Tailscale not installed"
+                }
+                className={`px-2.5 py-1 flex items-center gap-1.5 ${
+                  tailscaleInstalled ? "cursor-pointer" : "cursor-not-allowed"
+                } ${tailscaleConnected && status?.tailscaleIp ? "pr-1.5" : ""}`}
+              >
+                {busyService === "tailscale" ? (
+                  <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                ) : (
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${pillDot(
+                      tailscaleInstalled,
+                      tailscaleConnected
+                    )}`}
+                  />
+                )}
+                Tailscale
+              </button>
+              {tailscaleConnected && status?.tailscaleIp && (
                 <button
                   type="button"
-                  onClick={() => void handleCopyTailscaleIp()}
-                  title="Copy Tailscale IP"
-                  className="px-2.5 py-1 rounded-full border text-[11px] font-medium flex items-center gap-1.5 cursor-pointer bg-emerald-500/12 border-emerald-500/30 text-emerald-300 hover:border-emerald-400/60 font-mono"
+                  onClick={(e) => void handleCopyTailscaleIp(e)}
+                  title={`Copy ${status.tailscaleIp}`}
+                  className="pr-2 pl-1 py-1 border-l border-emerald-500/25 hover:text-white cursor-pointer flex items-center"
                 >
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                  Tailscale {status.tailscaleIp}
                   {copiedIp ? (
                     <Check className="w-3 h-3" />
                   ) : (
-                    <Copy className="w-3 h-3 opacity-70" />
+                    <Copy className="w-3 h-3 opacity-75" />
                   )}
                 </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              disabled={!sunshineInstalled || toggling || busyService !== null}
+              onClick={() =>
+                void handleToggleSingle("sunshine", sunshineRunning, sunshineInstalled)
+              }
+              title={
+                sunshineRunning
+                  ? "Click to stop Sunshine"
+                  : sunshineInstalled
+                  ? "Click to start Sunshine"
+                  : "Sunshine not installed"
+              }
+              className={`px-2.5 py-1 rounded-full border text-[11px] font-medium flex items-center gap-1.5 transition-colors disabled:opacity-60 ${
+                sunshineInstalled ? "cursor-pointer" : "cursor-not-allowed"
+              } ${pillClass(sunshineInstalled, sunshineRunning)}`}
+            >
+              {busyService === "sunshine" ? (
+                <Loader2 className="w-2.5 h-2.5 animate-spin" />
               ) : (
                 <span
-                  className={`px-2.5 py-1 rounded-full border text-[11px] font-medium flex items-center gap-1.5 ${pillClass(
-                    Boolean(status?.tailscaleInstalled),
-                    false
+                  className={`w-1.5 h-1.5 rounded-full ${pillDot(
+                    sunshineInstalled,
+                    sunshineRunning
                   )}`}
-                >
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full ${pillDot(
-                      Boolean(status?.tailscaleInstalled),
-                      false
-                    )}`}
-                  />
-                  Tailscale
-                </span>
+                />
               )}
+              Sunshine
+            </button>
 
-              <span
-                className={`px-2.5 py-1 rounded-full border text-[11px] font-medium flex items-center gap-1.5 ${pillClass(
-                  Boolean(status?.sunshineInstalled),
-                  Boolean(status?.sunshineRunning)
-                )}`}
-              >
-                <span
-                  className={`w-1.5 h-1.5 rounded-full ${pillDot(
-                    Boolean(status?.sunshineInstalled),
-                    Boolean(status?.sunshineRunning)
-                  )}`}
-                />
-                Sunshine
-              </span>
-
-              <span
-                className={`px-2.5 py-1 rounded-full border text-[11px] font-medium flex items-center gap-1.5 ${pillClass(
-                  Boolean(status?.rustdeskInstalled),
-                  Boolean(status?.rustdeskRunning)
-                )}`}
-              >
-                <span
-                  className={`w-1.5 h-1.5 rounded-full ${pillDot(
-                    Boolean(status?.rustdeskInstalled),
-                    Boolean(status?.rustdeskRunning)
-                  )}`}
-                />
-                RustDesk
-              </span>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setShowSunshine((v) => !v)}
-            className="px-3 py-1.5 rounded-xl bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[12px] font-medium text-[#E5E7EB] flex items-center gap-1.5 cursor-pointer"
-          >
-            <Gamepad2 className="w-3.5 h-3.5 text-amber-400" />
-            Sunshine Controls
-            {showSunshine ? (
-              <ChevronUp className="w-3.5 h-3.5 text-[#8B93A4]" />
-            ) : (
-              <ChevronDown className="w-3.5 h-3.5 text-[#8B93A4]" />
-            )}
-          </button>
-        </div>
-
-        {/* Compact Checkboxes for Master Switch Membership */}
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-2 border-t border-[#2A2D36] text-[11px] text-[#9CA3AF]">
-          <span className="uppercase tracking-wider font-semibold text-[#7C8494]">
-            Follow Switch:
-          </span>
-          {(
-            [
-              { key: "linkServer", label: "Link Server" },
-              { key: "tailscale", label: "Tailscale" },
-              { key: "sunshine", label: "Sunshine" },
-              { key: "rustdesk", label: "RustDesk" },
-              { key: "mirror", label: "Stop Mirror on OFF" },
-            ] as const
-          ).map((item) => (
-            <label
-              key={item.key}
-              className="flex items-center gap-1.5 cursor-pointer hover:text-[#E5E7EB]"
+            <button
+              type="button"
+              disabled={!rustdeskInstalled || toggling || busyService !== null}
+              onClick={() =>
+                void handleToggleSingle("rustdesk", rustdeskRunning, rustdeskInstalled)
+              }
+              title={
+                rustdeskRunning
+                  ? "Click to stop RustDesk"
+                  : rustdeskInstalled
+                  ? "Click to start RustDesk"
+                  : "RustDesk not installed"
+              }
+              className={`px-2.5 py-1 rounded-full border text-[11px] font-medium flex items-center gap-1.5 transition-colors disabled:opacity-60 ${
+                rustdeskInstalled ? "cursor-pointer" : "cursor-not-allowed"
+              } ${pillClass(rustdeskInstalled, rustdeskRunning)}`}
             >
-              <input
-                type="checkbox"
-                checked={selection[item.key]}
-                onChange={() => updateSelection(item.key)}
-                className="accent-[var(--accent)] w-3.5 h-3.5 cursor-pointer"
-              />
-              <span>{item.label}</span>
-            </label>
-          ))}
+              {busyService === "rustdesk" ? (
+                <Loader2 className="w-2.5 h-2.5 animate-spin" />
+              ) : (
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${pillDot(
+                    rustdeskInstalled,
+                    rustdeskRunning
+                  )}`}
+                />
+              )}
+              RustDesk
+            </button>
+          </div>
         </div>
+
+        <button
+          type="button"
+          onClick={() => setShowOptions((v) => !v)}
+          className="px-3 py-1.5 rounded-xl bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[12px] font-medium text-[#E5E7EB] flex items-center gap-1.5 cursor-pointer"
+        >
+          <SlidersHorizontal className="w-3.5 h-3.5 text-[#8B93A4]" />
+          Options
+          {showOptions ? (
+            <ChevronUp className="w-3.5 h-3.5 text-[#8B93A4]" />
+          ) : (
+            <ChevronDown className="w-3.5 h-3.5 text-[#8B93A4]" />
+          )}
+        </button>
       </div>
 
-      {/* Collapsible Sunshine Controls Panel */}
-      {showSunshine && (
-        <form
-          onSubmit={handleSendPin}
-          className="px-4 py-3.5 bg-[#151619]/75 border-t border-[#2A2D36] space-y-3"
-        >
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-            <div>
-              <label className="block text-[10px] font-semibold uppercase tracking-wider text-[#8B93A4] mb-1">
-                Moonlight 4-Digit PIN
+      {/* Collapsible Options Drawer: Follow Master Switch + Sunshine Controls */}
+      {showOptions && (
+        <div className="border-t border-[#2A2D36] bg-[#151619]/65 divide-y divide-[#2A2D36]">
+          {/* Follow Master Switch Checkboxes */}
+          <div className="px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-[11px] text-[#9CA3AF]">
+            <span className="uppercase tracking-wider font-semibold text-[#7C8494]">
+              Follow Master Switch:
+            </span>
+            {(
+              [
+                { key: "linkServer", label: "Link Server" },
+                { key: "tailscale", label: "Tailscale" },
+                { key: "sunshine", label: "Sunshine" },
+                { key: "rustdesk", label: "RustDesk" },
+                { key: "mirror", label: "Stop Mirror on OFF" },
+              ] as const
+            ).map((item) => (
+              <label
+                key={item.key}
+                className="flex items-center gap-1.5 cursor-pointer hover:text-[#E5E7EB]"
+              >
+                <input
+                  type="checkbox"
+                  checked={selection[item.key]}
+                  onChange={() => updateSelection(item.key)}
+                  className="accent-[var(--accent)] w-3.5 h-3.5 cursor-pointer"
+                />
+                <span>{item.label}</span>
               </label>
-              <input
-                type="text"
-                inputMode="numeric"
-                maxLength={4}
-                value={pin}
-                onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
-                placeholder="1234"
-                className="w-full bg-[#1E2026] border border-[#2A2D36] focus:border-[var(--accent)] rounded-xl px-3 py-1.5 text-[13px] font-mono tracking-[0.2em] text-[#F1F3F5] outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="block text-[10px] font-semibold uppercase tracking-wider text-[#8B93A4] mb-1">
-                Device Name
-              </label>
-              <input
-                type="text"
-                value={deviceName}
-                onChange={(e) => setDeviceName(e.target.value)}
-                placeholder="Phone (Moonlight)"
-                className="w-full bg-[#1E2026] border border-[#2A2D36] focus:border-[var(--accent)] rounded-xl px-3 py-1.5 text-[13px] text-[#F1F3F5] outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="block text-[10px] font-semibold uppercase tracking-wider text-[#8B93A4] mb-1">
-                Sunshine Username
-              </label>
-              <input
-                type="text"
-                value={sunshineUser}
-                onChange={(e) => setSunshineUser(e.target.value)}
-                placeholder="admin"
-                className="w-full bg-[#1E2026] border border-[#2A2D36] focus:border-[var(--accent)] rounded-xl px-3 py-1.5 text-[13px] text-[#F1F3F5] outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="block text-[10px] font-semibold uppercase tracking-wider text-[#8B93A4] mb-1">
-                Sunshine Password
-              </label>
-              <input
-                type="password"
-                value={sunshinePass}
-                onChange={(e) => setSunshinePass(e.target.value)}
-                placeholder="Password"
-                className="w-full bg-[#1E2026] border border-[#2A2D36] focus:border-[var(--accent)] rounded-xl px-3 py-1.5 text-[13px] text-[#F1F3F5] outline-none"
-              />
-            </div>
+            ))}
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-[11px] text-[#7C8494]">
-              Connects to <span className="font-mono text-[#9CA3AF]">https://localhost:47990</span> · Credentials stay in memory only.
-            </p>
-            <div className="flex items-center gap-2">
-              <button
-                type="submit"
-                disabled={sunshineBusy !== null || pin.trim().length !== 4}
-                className="px-3.5 py-1.5 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-[#151619] text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer"
-              >
-                {sunshineBusy === "pin" ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Send className="w-3.5 h-3.5" />
-                )}
-                Send PIN
-              </button>
-              <button
-                type="button"
-                disabled={sunshineBusy !== null}
-                onClick={() => void handleOptimizeGpu()}
-                className="px-3.5 py-1.5 rounded-xl bg-[#1E2026] hover:bg-[#252831] disabled:opacity-50 border border-[#2A2D36] text-[12px] font-semibold text-amber-300 flex items-center gap-1.5 cursor-pointer"
-              >
-                {sunshineBusy === "gpu" ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Zap className="w-3.5 h-3.5" />
-                )}
-                1-Click Optimize GPU
-              </button>
+          {/* Sunshine Controls */}
+          <form onSubmit={handleSendPin} className="px-4 py-3.5 space-y-3">
+            <div className="flex items-center gap-2 text-[12px] font-semibold text-[#E5E7EB]">
+              <Gamepad2 className="w-3.5 h-3.5 text-amber-400" />
+              Sunshine Controls
             </div>
-          </div>
 
-          {sunshineFeedback && (
-            <div
-              className={`rounded-xl border px-3 py-2 text-[12px] ${
-                sunshineFeedback.isError
-                  ? "bg-red-500/10 border-red-500/30 text-red-300"
-                  : "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
-              }`}
-            >
-              {sunshineFeedback.text}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              <div>
+                <label className="block text-[10px] font-semibold uppercase tracking-wider text-[#8B93A4] mb-1">
+                  Moonlight 4-Digit PIN
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={4}
+                  value={pin}
+                  onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                  placeholder="1234"
+                  className="w-full bg-[#1E2026] border border-[#2A2D36] focus:border-[var(--accent)] rounded-xl px-3 py-1.5 text-[13px] font-mono tracking-[0.2em] text-[#F1F3F5] outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-semibold uppercase tracking-wider text-[#8B93A4] mb-1">
+                  Device Name
+                </label>
+                <input
+                  type="text"
+                  value={deviceName}
+                  onChange={(e) => setDeviceName(e.target.value)}
+                  placeholder="Phone (Moonlight)"
+                  className="w-full bg-[#1E2026] border border-[#2A2D36] focus:border-[var(--accent)] rounded-xl px-3 py-1.5 text-[13px] text-[#F1F3F5] outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-semibold uppercase tracking-wider text-[#8B93A4] mb-1">
+                  Sunshine Username
+                </label>
+                <input
+                  type="text"
+                  value={sunshineUser}
+                  onChange={(e) => setSunshineUser(e.target.value)}
+                  placeholder="admin"
+                  className="w-full bg-[#1E2026] border border-[#2A2D36] focus:border-[var(--accent)] rounded-xl px-3 py-1.5 text-[13px] text-[#F1F3F5] outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-semibold uppercase tracking-wider text-[#8B93A4] mb-1">
+                  Sunshine Password
+                </label>
+                <input
+                  type="password"
+                  value={sunshinePass}
+                  onChange={(e) => setSunshinePass(e.target.value)}
+                  placeholder="Password"
+                  className="w-full bg-[#1E2026] border border-[#2A2D36] focus:border-[var(--accent)] rounded-xl px-3 py-1.5 text-[13px] text-[#F1F3F5] outline-none"
+                />
+              </div>
             </div>
-          )}
-        </form>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[11px] text-[#7C8494]">
+                Connects to <span className="font-mono text-[#9CA3AF]">https://localhost:47990</span> · Credentials stay in memory only.
+              </p>
+              <div className="flex items-center gap-2">
+                <button
+                  type="submit"
+                  disabled={sunshineBusy !== null || pin.trim().length !== 4}
+                  className="px-3.5 py-1.5 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-[#151619] text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  {sunshineBusy === "pin" ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Send className="w-3.5 h-3.5" />
+                  )}
+                  Send PIN
+                </button>
+                <button
+                  type="button"
+                  disabled={sunshineBusy !== null}
+                  onClick={() => void handleOptimizeGpu()}
+                  className="px-3.5 py-1.5 rounded-xl bg-[#1E2026] hover:bg-[#252831] disabled:opacity-50 border border-[#2A2D36] text-[12px] font-semibold text-amber-300 flex items-center gap-1.5 cursor-pointer"
+                >
+                  {sunshineBusy === "gpu" ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Zap className="w-3.5 h-3.5" />
+                  )}
+                  1-Click Optimize GPU
+                </button>
+              </div>
+            </div>
+
+            {sunshineFeedback && (
+              <div
+                className={`rounded-xl border px-3 py-2 text-[12px] ${
+                  sunshineFeedback.isError
+                    ? "bg-red-500/10 border-red-500/30 text-red-300"
+                    : "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                }`}
+              >
+                {sunshineFeedback.text}
+              </div>
+            )}
+          </form>
+        </div>
       )}
     </div>
   );

@@ -9,6 +9,12 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -24,12 +30,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.filled.Backup
@@ -40,19 +45,21 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.NetworkCheck
+import androidx.compose.material.icons.filled.Pin
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Public
-import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Upload
-import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material3.AlertDialog
@@ -63,13 +70,12 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -81,18 +87,19 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -102,11 +109,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.rustyzip.app.R
-import com.rustyzip.app.core.ArchiveEntry
 import com.rustyzip.app.core.ArchiveFormat
 import com.rustyzip.app.core.DiscoveredPc
 import com.rustyzip.app.core.Formatters
@@ -115,7 +124,6 @@ import com.rustyzip.app.core.LinkTransferItem
 import com.rustyzip.app.core.PairedPc
 import com.rustyzip.app.core.PcLinkManager
 import com.rustyzip.app.core.PcLinkSettings
-import com.rustyzip.app.core.RemoteArchive
 import com.rustyzip.app.core.StorageModule
 import com.rustyzip.app.ui.components.FolderPickerDialog
 import kotlinx.coroutines.Dispatchers
@@ -149,6 +157,7 @@ fun ComputerTab(
     onOpenFolder: (File) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
@@ -162,17 +171,20 @@ fun ComputerTab(
     var onlineStatus by remember { mutableStateOf<Boolean?>(null) }
     var activeRoute by remember { mutableStateOf<String?>(null) }
     var activeAddr by remember { mutableStateOf<String?>(null) }
+    var activeLatencyMs by remember { mutableLongStateOf(-1L) }
+    var offlineRawError by remember { mutableStateOf<String?>(null) }
     var networkChangeTick by remember { mutableIntStateOf(0) }
+    var resumeRefreshTick by remember { mutableIntStateOf(0) }
     var isCheckingOnline by remember { mutableStateOf(false) }
     var serverRunning by remember { mutableStateOf(false) }
     var serverPort by remember { mutableIntStateOf(PcLinkManager.DEFAULT_PORT) }
     var knownIncomingCount by remember { mutableIntStateOf(-1) }
     var incomingBanner by remember { mutableStateOf<Pair<String, File>?>(null) }
 
+    var advancedExpanded by remember { mutableStateOf(false) }
     var showPairDialog by remember { mutableStateOf(false) }
     var pairPrefillAddr by remember { mutableStateOf("") }
     var showTailscaleDialog by remember { mutableStateOf(false) }
-    var showRemotePeekSheet by remember { mutableStateOf(false) }
     var showBackupFolderPicker by remember { mutableStateOf(false) }
     var showSaveDirPicker by remember { mutableStateOf(false) }
 
@@ -212,7 +224,28 @@ fun ComputerTab(
         }
     }
 
-    // Watch OS network transitions (home Wi-Fi <-> 4G/5G / Tailscale VPN) and trigger silent re-probe
+    // Auto-refresh silently on ON_RESUME (e.g. returning from Tailscale or WhatsApp)
+    DisposableEffect(lifecycleOwner) {
+        var pausedOnce = false
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> pausedOnce = true
+                Lifecycle.Event.ON_RESUME -> {
+                    if (pausedOnce) {
+                        pausedOnce = false
+                        resumeRefreshTick++
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    // Watch OS network transitions (home Wi-Fi <-> cellular / Tailscale VPN) and trigger silent re-probe
     DisposableEffect(activePc?.deviceId) {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         val callback = if (activePc != null && cm != null) {
@@ -242,15 +275,13 @@ fun ComputerTab(
         }
     }
 
-    // Auto-ping active PC silently on open or when active PC / route / network changes
+    // Auto-probe active PC silently on open, PC switch, Tailscale update, network change, or ON_RESUME
     LaunchedEffect(
         activePc?.deviceId,
         activePc?.tailscaleAddr,
-        settings.routeMode,
-        settings.allowLan,
-        settings.allowUsb,
-        settings.allowP2p,
-        networkChangeTick
+        activePc?.lanAddrs,
+        networkChangeTick,
+        resumeRefreshTick
     ) {
         val target = activePc ?: return@LaunchedEffect
         if (networkChangeTick > 0) {
@@ -260,9 +291,11 @@ fun ComputerTab(
         val res = PcLinkManager.pingPc(target, settings, context)
         isCheckingOnline = false
         onlineStatus = res.ok
+        activeLatencyMs = if (res.ok) res.latencyMs else -1L
+        offlineRawError = if (res.ok) null else res.error
         if (res.activeRoute.isNotBlank()) activeRoute = res.activeRoute
         if (res.activeAddr.isNotBlank()) activeAddr = res.activeAddr
-        if (res.activeRoute == "lan" && res.activeAddr.isNotBlank() && res.activeAddr != target.lastAddr) {
+        if (res.ok && res.activeRoute == "lan" && res.activeAddr.isNotBlank() && res.activeAddr != target.lastAddr) {
             pairedPcs = withContext(Dispatchers.IO) { PcLinkManager.getPairedPcs(context) }
         }
     }
@@ -319,15 +352,44 @@ fun ComputerTab(
         }
     }
 
+    fun refreshActivePc(target: PairedPc, showToast: Boolean = false) {
+        if (isCheckingOnline) return
+        scope.launch {
+            isCheckingOnline = true
+            val res = PcLinkManager.pingPc(target, settings, context)
+            isCheckingOnline = false
+            onlineStatus = res.ok
+            activeLatencyMs = if (res.ok) res.latencyMs else -1L
+            offlineRawError = if (res.ok) null else res.error
+            if (res.activeRoute.isNotBlank()) activeRoute = res.activeRoute
+            if (res.activeAddr.isNotBlank()) activeAddr = res.activeAddr
+            if (res.ok && res.activeRoute == "lan" && res.activeAddr.isNotBlank() && res.activeAddr != target.lastAddr) {
+                pairedPcs = withContext(Dispatchers.IO) { PcLinkManager.getPairedPcs(context) }
+            }
+            if (showToast) {
+                val msg = if (res.ok) {
+                    context.getString(
+                        R.string.pc_ping_ok,
+                        res.deviceName.ifBlank { target.deviceName },
+                        res.sharedArchiveCount
+                    )
+                } else {
+                    formatLocalizedOfflineReason(context, res.error, target.tailscaleAddr.isNotBlank())
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     fun handlePairedPc(pc: PairedPc) {
         scope.launch {
-            val nextSettings = if (!settings.receiveServerEnabled) {
-                settings.copy(receiveServerEnabled = true).also {
-                    withContext(Dispatchers.IO) { PcLinkManager.saveSettings(context, it) }
-                }
-            } else {
-                settings
-            }
+            val nextSettings = settings.copy(
+                routeMode = LinkRouteMode.AUTO,
+                allowLan = true,
+                allowUsb = true,
+                receiveServerEnabled = true
+            )
+            withContext(Dispatchers.IO) { PcLinkManager.saveSettings(context, nextSettings) }
             settings = nextSettings
             val receiverStatus = withContext(Dispatchers.IO) {
                 PcLinkManager.startOrStopPhoneReceiver(context, true, nextSettings)
@@ -336,8 +398,12 @@ fun ComputerTab(
             pairedPcs = refreshed
             activePcId = pc.deviceId
             onlineStatus = true
+            activeRoute = pc.lastRoute
+            activeAddr = pc.lastAddr
+            offlineRawError = null
             serverRunning = receiverStatus.running
             serverPort = receiverStatus.port
+            refreshActivePc(pc, showToast = false)
         }
         Toast.makeText(
             context,
@@ -369,11 +435,12 @@ fun ComputerTab(
                     if (res.ok && res.peer != null) {
                         handlePairedPc(res.peer)
                     } else {
-                        Toast.makeText(
+                        val friendly = formatLocalizedOfflineReason(
                             context,
-                            res.error ?: context.getString(R.string.pc_qr_invalid),
-                            Toast.LENGTH_LONG
-                        ).show()
+                            res.error,
+                            parsed.tailscaleIp.isNotBlank()
+                        )
+                        Toast.makeText(context, friendly, Toast.LENGTH_LONG).show()
                     }
                 }
             }
@@ -386,30 +453,6 @@ fun ComputerTab(
                 pairPrefillAddr = ""
                 showPairDialog = true
             }
-    }
-
-    fun pingActivePc(target: PairedPc) {
-        scope.launch {
-            isCheckingOnline = true
-            val res = PcLinkManager.pingPc(target, settings, context)
-            isCheckingOnline = false
-            onlineStatus = res.ok
-            if (res.activeRoute.isNotBlank()) activeRoute = res.activeRoute
-            if (res.activeAddr.isNotBlank()) activeAddr = res.activeAddr
-            if (res.activeRoute == "lan" && res.activeAddr.isNotBlank() && res.activeAddr != target.lastAddr) {
-                pairedPcs = withContext(Dispatchers.IO) { PcLinkManager.getPairedPcs(context) }
-            }
-            val msg = if (res.ok) {
-                context.getString(
-                    R.string.pc_ping_ok,
-                    res.deviceName.ifBlank { target.deviceName },
-                    res.sharedArchiveCount
-                )
-            } else {
-                context.getString(R.string.pc_ping_failed, res.error ?: "Offline")
-            }
-            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-        }
     }
 
     Scaffold(
@@ -429,19 +472,20 @@ fun ComputerTab(
                     }
                 },
                 actions = {
-                    IconButton(
-                        onClick = {
-                            if (activePc != null) {
-                                pingActivePc(activePc)
+                    if (activePc != null) {
+                        IconButton(
+                            enabled = !isCheckingOnline,
+                            onClick = { refreshActivePc(activePc, showToast = true) }
+                        ) {
+                            if (isCheckingOnline) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                             } else {
-                                showPairDialog = true
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = stringResource(R.string.action_refresh)
+                                )
                             }
                         }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = stringResource(R.string.action_refresh)
-                        )
                     }
                 }
             )
@@ -522,7 +566,7 @@ fun ComputerTab(
                 }
             }
 
-            // 0b. PC Link Master Switch (ON/OFF)
+            // 1. Master Switch: PC Link ON / OFF
             item(key = "pc_master_switch") {
                 PcLinkMasterSwitchCard(
                     serverRunning = serverRunning,
@@ -531,7 +575,69 @@ fun ComputerTab(
                 )
             }
 
-            // 0c. Compact Control Center Quick Row (Tailscale, Moonlight, RustDesk, Copy TS IP)
+            // 2. Single Clean PC Status Hero Card (1-Step Camera QR Pairing)
+            item(key = "pc_hero_card") {
+                PcStatusHeroCard(
+                    activePc = activePc,
+                    onlineStatus = onlineStatus,
+                    liveRoute = activeRoute,
+                    latencyMs = activeLatencyMs,
+                    offlineRawError = offlineRawError,
+                    isCheckingOnline = isCheckingOnline,
+                    onScanQr = ::launchCameraQrScanner,
+                    onRefreshStatus = { activePc?.let { refreshActivePc(it, showToast = false) } }
+                )
+            }
+
+            // 3. 4 Clean Main Action Tiles (2x2 Grid)
+            item(key = "pc_quick_actions") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        PcActionTile(
+                            icon = Icons.Default.Folder,
+                            title = stringResource(R.string.pc_quick_browse_files),
+                            subtitle = stringResource(R.string.pc_quick_browse_files_sub),
+                            enabled = activePc != null,
+                            modifier = Modifier.weight(1f),
+                            onClick = { activePc?.let { onBrowsePcFiles(it, settings) } }
+                        )
+                        PcActionTile(
+                            icon = Icons.AutoMirrored.Rounded.Send,
+                            title = stringResource(R.string.pc_quick_send),
+                            subtitle = stringResource(R.string.pc_quick_send_sub),
+                            enabled = activePc != null && activeTransfer == null,
+                            modifier = Modifier.weight(1f),
+                            onClick = { activePc?.let { onPickFilesToSend(it, settings) } }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        PcActionTile(
+                            icon = Icons.Default.TouchApp,
+                            title = stringResource(R.string.pc_quick_remote),
+                            subtitle = stringResource(R.string.pc_quick_remote_sub),
+                            enabled = activePc != null,
+                            modifier = Modifier.weight(1f),
+                            onClick = { activePc?.let { onOpenRemoteControl(it, settings) } }
+                        )
+                        PcActionTile(
+                            icon = Icons.Default.Backup,
+                            title = stringResource(R.string.pc_quick_backup),
+                            subtitle = stringResource(R.string.pc_quick_backup_sub),
+                            enabled = activePc != null && activeTransfer == null,
+                            modifier = Modifier.weight(1f),
+                            onClick = { showBackupFolderPicker = true }
+                        )
+                    }
+                }
+            }
+
+            // 4. Compact 1-Tap Quick Row: Tailscale / Moonlight / RustDesk
             item(key = "pc_control_center_row") {
                 ControlCenterQuickRow(
                     activePc = activePc,
@@ -550,24 +656,34 @@ fun ComputerTab(
                 )
             }
 
-            // 1. PC Connection & Pairing Card
-            item(key = "pc_connection_card") {
-                PcConnectionCard(
+            // 5. Transfer Progress & Recent History Card
+            if (activeTransfer != null || transfers.isNotEmpty()) {
+                item(key = "pc_transfers_card") {
+                    TransferHistoryCard(
+                        activeTransfer = activeTransfer,
+                        transfers = transfers,
+                        onCancelTransfer = onCancelTransfer,
+                        onOpenArchive = onOpenArchive,
+                        onOpenFile = onOpenFile,
+                        onOpenFolder = onOpenFolder
+                    )
+                }
+            }
+
+            // 6. Collapsible Advanced Accordion (collapsed by default)
+            item(key = "pc_advanced_accordion") {
+                AdvancedSectionCard(
+                    expanded = advancedExpanded,
+                    onToggleExpanded = { advancedExpanded = !advancedExpanded },
                     activePc = activePc,
-                    settings = settings,
-                    onlineStatus = onlineStatus,
-                    liveRoute = activeRoute,
-                    liveAddr = activeAddr,
-                    isCheckingOnline = isCheckingOnline,
-                    isDiscovering = isDiscovering,
-                    discoveredPcs = discoveredPcs,
                     pairedPcs = pairedPcs,
-                    onScanQr = { launchCameraQrScanner() },
-                    onOpenPairDialog = { prefill ->
+                    discoveredPcs = discoveredPcs,
+                    isDiscovering = isDiscovering,
+                    settings = settings,
+                    onOpenManualPair = { prefill ->
                         pairPrefillAddr = prefill
                         showPairDialog = true
                     },
-                    onEditTailscaleIp = { showTailscaleDialog = true },
                     onDiscover = {
                         scope.launch {
                             isDiscovering = true
@@ -583,16 +699,18 @@ fun ComputerTab(
                             }
                         }
                     },
+                    onEditTailscaleIp = { showTailscaleDialog = true },
                     onSelectPc = { pc ->
                         activePcId = pc.deviceId
                         onlineStatus = null
                         activeRoute = null
                         activeAddr = null
+                        activeLatencyMs = -1L
+                        offlineRawError = null
                         scope.launch(Dispatchers.IO) {
                             PcLinkManager.setActivePcId(context, pc.deviceId)
                         }
                     },
-                    onPingPc = { pc -> pingActivePc(pc) },
                     onRemovePc = { pc ->
                         scope.launch {
                             val updated = withContext(Dispatchers.IO) {
@@ -603,106 +721,10 @@ fun ComputerTab(
                             onlineStatus = null
                             activeRoute = null
                             activeAddr = null
+                            activeLatencyMs = -1L
+                            offlineRawError = null
                         }
-                    }
-                )
-            }
-
-            // 2. 1-Tap Quick Actions Row
-            item(key = "pc_quick_actions") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = stringResource(R.string.pc_quick_actions_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        PcQuickActionTile(
-                            icon = Icons.AutoMirrored.Rounded.Send,
-                            title = stringResource(R.string.pc_quick_send),
-                            subtitle = stringResource(R.string.pc_quick_send_sub),
-                            enabled = activePc != null && activeTransfer == null,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                activePc?.let { onPickFilesToSend(it, settings) }
-                            }
-                        )
-                        PcQuickActionTile(
-                            icon = Icons.Default.Visibility,
-                            title = stringResource(R.string.pc_quick_peek),
-                            subtitle = stringResource(R.string.pc_quick_peek_sub),
-                            enabled = activePc != null,
-                            modifier = Modifier.weight(1f),
-                            onClick = { showRemotePeekSheet = true }
-                        )
-                        PcQuickActionTile(
-                            icon = Icons.Default.Backup,
-                            title = stringResource(R.string.pc_quick_backup),
-                            subtitle = stringResource(R.string.pc_quick_backup_sub),
-                            enabled = activePc != null && activeTransfer == null,
-                            modifier = Modifier.weight(1f),
-                            onClick = { showBackupFolderPicker = true }
-                        )
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Button(
-                        enabled = activePc != null,
-                        onClick = { activePc?.let { onBrowsePcFiles(it, settings) } },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = stringResource(R.string.pc_quick_browse_files),
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    FilledTonalButton(
-                        enabled = activePc != null,
-                        onClick = { activePc?.let { onOpenRemoteControl(it, settings) } },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Icon(Icons.Default.TouchApp, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = stringResource(R.string.pc_quick_control),
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-            }
-
-            // 3. Live Transfer Progress & History Card
-            item(key = "pc_transfers_card") {
-                TransferHistoryCard(
-                    activeTransfer = activeTransfer,
-                    transfers = transfers,
-                    onCancelTransfer = onCancelTransfer,
-                    onOpenArchive = onOpenArchive,
-                    onOpenFile = onOpenFile,
-                    onOpenFolder = onOpenFolder
-                )
-            }
-
-            // 4. Easy Connection Settings Card
-            item(key = "pc_settings_card") {
-                ConnectionSettingsCard(
-                    settings = settings,
-                    serverRunning = serverRunning,
-                    serverPort = serverPort,
-                    onToggleReceiveServer = ::toggleReceiveServer,
-                    onSelectRoute = { mode ->
-                        updateSettings(settings.copy(routeMode = mode))
                     },
-                    onToggleAllowLan = { v -> updateSettings(settings.copy(allowLan = v)) },
-                    onToggleAllowUsb = { v -> updateSettings(settings.copy(allowUsb = v)) },
-                    onToggleAllowP2p = { v -> updateSettings(settings.copy(allowP2p = v)) },
                     onToggleAutoPack = { v -> updateSettings(settings.copy(autoPackRzx = v)) },
                     onToggleAutoAccept = { v -> updateSettings(settings.copy(autoAcceptFromPc = v)) },
                     onPickSaveDir = { showSaveDirPicker = true }
@@ -747,14 +769,6 @@ fun ComputerTab(
         )
     }
 
-    if (showRemotePeekSheet && activePc != null) {
-        RemotePeekBottomSheet(
-            pc = activePc,
-            settings = settings,
-            onDismiss = { showRemotePeekSheet = false }
-        )
-    }
-
     if (showBackupFolderPicker && activePc != null) {
         FolderPickerDialog(
             title = stringResource(R.string.pc_backup_pick_folder),
@@ -786,6 +800,26 @@ fun ComputerTab(
 private const val PKG_TAILSCALE = "com.tailscale.ipn"
 private const val PKG_MOONLIGHT = "com.limelight"
 private const val PKG_RUSTDESK = "com.carriez.flutter_hbb"
+
+private fun formatLatency(ms: Long): String = if (ms <= 0L) "<1 ms" else "$ms ms"
+
+private fun offlineReasonResId(rawError: String?, hasTailscale: Boolean): Int {
+    return when (PcLinkManager.friendlyConnectionErrorKind(rawError)) {
+        "server_nonce" -> R.string.pc_err_server_nonce
+        "refused" -> R.string.pc_err_refused
+        "timeout" -> if (hasTailscale) R.string.pc_err_timeout_ts else R.string.pc_err_timeout_no_ts
+        "unreachable" -> if (hasTailscale) R.string.pc_err_unreachable_ts else R.string.pc_err_unreachable_no_ts
+        "key_mismatch" -> R.string.pc_err_key_mismatch
+        "connect_failed" -> if (hasTailscale) R.string.pc_err_connect_failed_ts else R.string.pc_err_connect_failed_no_ts
+        else -> if (hasTailscale) R.string.pc_err_generic_ts else R.string.pc_err_generic_no_ts
+    }
+}
+
+private fun formatLocalizedOfflineReason(
+    context: Context,
+    rawError: String?,
+    hasTailscale: Boolean
+): String = context.getString(offlineReasonResId(rawError, hasTailscale))
 
 private fun launchAppOrPlayStore(context: Context, packageName: String) {
     val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName)
@@ -857,7 +891,11 @@ private fun PcLinkMasterSwitchCard(
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = stringResource(R.string.pc_master_switch_title),
+                    text = if (serverRunning) {
+                        stringResource(R.string.pc_master_on_title)
+                    } else {
+                        stringResource(R.string.pc_master_off_title)
+                    },
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
@@ -882,6 +920,274 @@ private fun PcLinkMasterSwitchCard(
                     onToggle(enabled)
                 }
             )
+        }
+    }
+}
+
+@Composable
+private fun PcStatusHeroCard(
+    activePc: PairedPc?,
+    onlineStatus: Boolean?,
+    liveRoute: String?,
+    latencyMs: Long,
+    offlineRawError: String?,
+    isCheckingOnline: Boolean,
+    onScanQr: () -> Unit,
+    onRefreshStatus: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (activePc == null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.size(50.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Computer,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.pc_no_active_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = stringResource(R.string.pc_no_active_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Button(
+                    onClick = onScanQr,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.QrCodeScanner,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.pc_action_scan_qr),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            } else {
+                val hasTailscale = activePc.tailscaleAddr.isNotBlank()
+                val route = liveRoute?.takeIf { it.isNotBlank() } ?: activePc.lastRoute
+                val dotColor: Color
+                val pillBg: Color
+                val pillFg: Color
+                val pillText: String
+
+                when {
+                    isCheckingOnline || onlineStatus == null -> {
+                        dotColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        pillBg = MaterialTheme.colorScheme.surfaceContainerHigh
+                        pillFg = MaterialTheme.colorScheme.onSurfaceVariant
+                        pillText = stringResource(R.string.pc_status_checking)
+                    }
+                    onlineStatus && route.equals("usb", ignoreCase = true) -> {
+                        dotColor = Color(0xFF1E88E5)
+                        pillBg = Color(0xFF1565C0).copy(alpha = 0.14f)
+                        pillFg = Color(0xFF1565C0)
+                        pillText = stringResource(R.string.pc_connected_usb)
+                    }
+                    onlineStatus && route.equals("tailscale", ignoreCase = true) -> {
+                        dotColor = Color(0xFF9C27B0)
+                        pillBg = Color(0xFF7B1FA2).copy(alpha = 0.15f)
+                        pillFg = Color(0xFF8E24AA)
+                        pillText = stringResource(R.string.pc_connected_tailscale, formatLatency(latencyMs))
+                    }
+                    onlineStatus -> {
+                        dotColor = Color(0xFF2E7D32)
+                        pillBg = Color(0xFF2E7D32).copy(alpha = 0.14f)
+                        pillFg = Color(0xFF2E7D32)
+                        pillText = stringResource(R.string.pc_connected_lan, formatLatency(latencyMs))
+                    }
+                    else -> {
+                        dotColor = Color(0xFFD32F2F)
+                        pillBg = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+                        pillFg = MaterialTheme.colorScheme.error
+                        pillText = stringResource(R.string.pc_status_offline_pill)
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.size(50.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Computer,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = activePc.deviceName,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Surface(
+                            color = pillBg,
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(20.dp))
+                                .clickable(enabled = !isCheckingOnline, onClick = onRefreshStatus)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (isCheckingOnline || onlineStatus == null) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(11.dp),
+                                        strokeWidth = 1.6.dp,
+                                        color = pillFg
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(dotColor)
+                                    )
+                                }
+                                Text(
+                                    text = pillText,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = pillFg,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                    FilledTonalIconButton(onClick = onScanQr) {
+                        Icon(
+                            imageVector = Icons.Default.QrCodeScanner,
+                            contentDescription = stringResource(R.string.pc_action_scan_qr),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                if (onlineStatus == false && !isCheckingOnline) {
+                    Text(
+                        text = stringResource(offlineReasonResId(offlineRawError, hasTailscale)),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PcActionTile(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Card(
+        onClick = onClick,
+        enabled = enabled,
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.45f)
+        ),
+        shape = RoundedCornerShape(16.dp),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                color = if (enabled) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.size(40.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = if (enabled) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                        },
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
@@ -935,6 +1241,352 @@ private fun ControlCenterQuickRow(
 }
 
 @Composable
+private fun AdvancedSectionCard(
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    activePc: PairedPc?,
+    pairedPcs: List<PairedPc>,
+    discoveredPcs: List<DiscoveredPc>,
+    isDiscovering: Boolean,
+    settings: PcLinkSettings,
+    onOpenManualPair: (String) -> Unit,
+    onDiscover: () -> Unit,
+    onEditTailscaleIp: () -> Unit,
+    onSelectPc: (PairedPc) -> Unit,
+    onRemovePc: (PairedPc) -> Unit,
+    onToggleAutoPack: (Boolean) -> Unit,
+    onToggleAutoAccept: (Boolean) -> Unit,
+    onPickSaveDir: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggleExpanded)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Tune,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.pc_advanced_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = stringResource(R.string.pc_advanced_subtitle),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    HorizontalDivider()
+
+                    // Manual IP & PIN + Discover Nearby PC
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { onOpenManualPair("") },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Icon(Icons.Default.Pin, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.pc_pair_manual_pin),
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = onDiscover,
+                            enabled = !isDiscovering,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            if (isDiscovering) {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Default.Radar, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (isDiscovering) {
+                                    stringResource(R.string.pc_discovering)
+                                } else {
+                                    stringResource(R.string.pc_action_discover)
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    // Discovered Nearby PCs
+                    if (discoveredPcs.isNotEmpty()) {
+                        Text(
+                            text = stringResource(R.string.pc_discovered_title),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        discoveredPcs.forEach { d ->
+                            val fullAddr = if (d.addr.contains(':')) d.addr else "${d.addr}:${d.port}"
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenManualPair(fullAddr) }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Default.Link,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = d.deviceName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        Text(
+                                            text = "$fullAddr • ${d.route.uppercase()}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Text(
+                                        text = stringResource(R.string.pc_pair_connect),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Edit Tailscale IP (only when a PC is paired)
+                    if (activePc != null) {
+                        val tsHost = activePc.tailscaleAddr.trim().substringBefore(':')
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(onClick = onEditTailscaleIp)
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.VpnKey,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (tsHost.isNotBlank()) {
+                                        stringResource(R.string.pc_edit_tailscale_ip, tsHost)
+                                    } else {
+                                        stringResource(R.string.pc_set_tailscale_ip)
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = stringResource(R.string.pc_tailscale_dialog_hint),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    // Trusted PCs management
+                    if (pairedPcs.isNotEmpty()) {
+                        HorizontalDivider()
+                        Text(
+                            text = stringResource(R.string.pc_trusted_title),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        pairedPcs.forEach { pc ->
+                            val isActive = pc.deviceId == activePc?.deviceId
+                            Surface(
+                                color = if (isActive) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelectPc(pc) }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = if (isActive) Icons.Default.CheckCircle else Icons.Rounded.Computer,
+                                        contentDescription = null,
+                                        tint = if (isActive) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = pc.deviceName,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (isActive) {
+                                                Text(
+                                                    text = stringResource(R.string.pc_active_badge),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                        val lanSummary = PcLinkManager.allCandidateLanAddrs(pc).firstOrNull() ?: pc.lastAddr
+                                        Text(
+                                            text = lanSummary,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    IconButton(onClick = { onRemovePc(pc) }) {
+                                        Icon(
+                                            Icons.Default.Delete,
+                                            contentDescription = stringResource(R.string.pc_remove_action),
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    // Auto-Pack .rzx, Auto-Accept, Save Folder
+                    SettingToggleRow(
+                        title = stringResource(R.string.pc_setting_autopack),
+                        subtitle = stringResource(R.string.pc_setting_autopack_sub),
+                        checked = settings.autoPackRzx,
+                        onCheckedChange = onToggleAutoPack
+                    )
+
+                    SettingToggleRow(
+                        title = stringResource(R.string.pc_setting_autoaccept),
+                        subtitle = stringResource(R.string.pc_setting_autoaccept_sub),
+                        checked = settings.autoAcceptFromPc,
+                        onCheckedChange = onToggleAutoAccept
+                    )
+
+                    HorizontalDivider()
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onPickSaveDir)
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Default.Folder,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.pc_setting_savedir),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = StorageModule.relativePath(
+                                    File(settings.saveDir.ifBlank { PcLinkManager.defaultReceiveDir().absolutePath })
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SetTailscaleIpDialog(
     pc: PairedPc,
     onDismiss: () -> Unit,
@@ -974,456 +1626,6 @@ private fun SetTailscaleIpDialog(
             }
         }
     )
-}
-
-@Composable
-private fun PcConnectionCard(
-    activePc: PairedPc?,
-    settings: PcLinkSettings,
-    onlineStatus: Boolean?,
-    liveRoute: String?,
-    liveAddr: String?,
-    isCheckingOnline: Boolean,
-    isDiscovering: Boolean,
-    discoveredPcs: List<DiscoveredPc>,
-    pairedPcs: List<PairedPc>,
-    onScanQr: () -> Unit,
-    onOpenPairDialog: (String) -> Unit,
-    onEditTailscaleIp: () -> Unit,
-    onDiscover: () -> Unit,
-    onSelectPc: (PairedPc) -> Unit,
-    onPingPc: (PairedPc) -> Unit,
-    onRemovePc: (PairedPc) -> Unit
-) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            if (activePc == null) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Computer,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        }
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.pc_no_active_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = stringResource(R.string.pc_no_active_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            } else {
-                val (fallbackAddr, fallbackRoute) = remember(activePc, settings) {
-                    PcLinkManager.resolveTargetAddress(activePc, settings)
-                }
-                val displayedRoute = liveRoute?.takeIf { it.isNotBlank() } ?: fallbackRoute
-                val displayedAddr = liveAddr?.takeIf { it.isNotBlank() } ?: fallbackAddr
-                val routeBadgeText = when (displayedRoute) {
-                    "usb" -> stringResource(R.string.pc_route_pill_usb)
-                    "tailscale" -> stringResource(R.string.pc_route_pill_tailscale)
-                    "p2p" -> stringResource(R.string.pc_route_badge_p2p)
-                    else -> stringResource(R.string.pc_route_pill_lan)
-                }
-                val routePillBg = when (displayedRoute) {
-                    "usb" -> Color(0xFF1565C0).copy(alpha = 0.16f)
-                    "tailscale" -> Color(0xFF7B1FA2).copy(alpha = 0.18f)
-                    "lan" -> Color(0xFF2E7D32).copy(alpha = 0.16f)
-                    else -> MaterialTheme.colorScheme.secondaryContainer
-                }
-                val routePillFg = when (displayedRoute) {
-                    "usb" -> Color(0xFF1E88E5)
-                    "tailscale" -> Color(0xFFAB47BC)
-                    "lan" -> Color(0xFF43A047)
-                    else -> MaterialTheme.colorScheme.onSecondaryContainer
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Computer,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        }
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = activePc.deviceName,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            Surface(
-                                color = routePillBg,
-                                shape = RoundedCornerShape(8.dp)
-                            ) {
-                                Text(
-                                    text = routeBadgeText,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = routePillFg,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(2.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = displayedAddr,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            val statusLabel = when {
-                                isCheckingOnline -> stringResource(R.string.pc_status_checking)
-                                onlineStatus == true -> stringResource(R.string.pc_status_online)
-                                onlineStatus == false -> stringResource(R.string.pc_status_offline)
-                                else -> null
-                            }
-                            if (statusLabel != null) {
-                                Text(
-                                    text = "• $statusLabel",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = when (onlineStatus) {
-                                        true -> MaterialTheme.colorScheme.primary
-                                        false -> MaterialTheme.colorScheme.error
-                                        null -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                )
-                            }
-                        }
-                    }
-                    IconButton(onClick = { onPingPc(activePc) }) {
-                        if (isCheckingOnline) {
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(
-                                imageVector = Icons.Default.NetworkCheck,
-                                contentDescription = stringResource(R.string.pc_ping_action),
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                }
-                val tsHost = activePc.tailscaleAddr.trim().substringBefore(':')
-                AssistChip(
-                    onClick = onEditTailscaleIp,
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Default.VpnKey,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    },
-                    label = {
-                        Text(
-                            text = if (tsHost.isNotBlank()) {
-                                stringResource(R.string.pc_edit_tailscale_ip, tsHost)
-                            } else {
-                                stringResource(R.string.pc_set_tailscale_ip)
-                            },
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                    }
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Button(
-                    onClick = onScanQr,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.pc_action_pair), maxLines = 1)
-                }
-                FilledTonalButton(
-                    onClick = onDiscover,
-                    enabled = !isDiscovering,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    if (isDiscovering) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Default.Radar, contentDescription = null, modifier = Modifier.size(18.dp))
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = if (isDiscovering) {
-                            stringResource(R.string.pc_discovering)
-                        } else {
-                            stringResource(R.string.pc_action_discover)
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            TextButton(
-                onClick = { onOpenPairDialog("") },
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
-            ) {
-                Text(
-                    text = stringResource(R.string.pc_pair_manual_pin),
-                    style = MaterialTheme.typography.labelMedium
-                )
-            }
-
-            // Discovered Nearby PCs
-            if (discoveredPcs.isNotEmpty()) {
-                HorizontalDivider()
-                Text(
-                    text = stringResource(R.string.pc_discovered_title),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold
-                )
-                discoveredPcs.forEach { d ->
-                    val fullAddr = if (d.addr.contains(':')) d.addr else "${d.addr}:${d.port}"
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onOpenPairDialog(fullAddr) }
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                Icons.Default.Link,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = d.deviceName,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Text(
-                                    text = "$fullAddr • ${d.route.uppercase()}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Text(
-                                text = stringResource(R.string.pc_pair_connect),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Trusted PCs List
-            if (pairedPcs.isNotEmpty()) {
-                HorizontalDivider()
-                Text(
-                    text = stringResource(R.string.pc_trusted_title),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = FontWeight.SemiBold
-                )
-                pairedPcs.forEach { pc ->
-                    val isActive = pc.deviceId == activePc?.deviceId
-                    Surface(
-                        color = if (isActive) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onSelectPc(pc) }
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = if (isActive) Icons.Default.CheckCircle else Icons.Rounded.Computer,
-                                contentDescription = null,
-                                tint = if (isActive) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = pc.deviceName,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    if (isActive) {
-                                        Text(
-                                            text = stringResource(R.string.pc_active_badge),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = pc.lastAddr,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1
-                                )
-                            }
-                            IconButton(onClick = { onPingPc(pc) }) {
-                                Icon(
-                                    Icons.Default.NetworkCheck,
-                                    contentDescription = stringResource(R.string.pc_ping_action),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            IconButton(onClick = { onRemovePc(pc) }) {
-                                Icon(
-                                    Icons.Default.Delete,
-                                    contentDescription = stringResource(R.string.pc_remove_action),
-                                    tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PcQuickActionTile(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    enabled: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    Card(
-        onClick = onClick,
-        enabled = enabled,
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.45f)
-        ),
-        shape = RoundedCornerShape(14.dp),
-        modifier = modifier
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Surface(
-                color = if (enabled) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerHigh
-                },
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.size(40.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = if (enabled) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                        },
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
 }
 
 @Composable
@@ -1515,280 +1717,124 @@ private fun TransferHistoryCard(
                 }
             }
 
-            if (transfers.isEmpty() && activeTransfer == null) {
-                Text(
-                    text = stringResource(R.string.pc_transfer_empty),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            } else {
-                transfers.take(8).forEach { t ->
-                    val isSend = t.direction.equals("send", ignoreCase = true)
-                    val localFile = remember(t.savedPath) {
-                        t.savedPath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
-                    }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+            transfers.take(8).forEach { t ->
+                val isSend = t.direction.equals("send", ignoreCase = true)
+                val localFile = remember(t.savedPath) {
+                    t.savedPath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
+                        Surface(
+                            color = if (isSend) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.size(34.dp)
                         ) {
-                            Surface(
-                                color = if (isSend) {
-                                    MaterialTheme.colorScheme.primaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.secondaryContainer
-                                },
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.size(34.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = if (isSend) Icons.Default.Upload else Icons.Default.Download,
-                                        contentDescription = null,
-                                        tint = if (isSend) {
-                                            MaterialTheme.colorScheme.onPrimaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onSecondaryContainer
-                                        },
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = t.fileName.ifBlank { "Transfer" },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                val dirLabel = if (isSend) {
-                                    stringResource(R.string.pc_direction_send)
-                                } else {
-                                    stringResource(R.string.pc_direction_recv)
-                                }
-                                val speedPart = if (t.speedBytesPerSec > 0L) {
-                                    " • ${Formatters.formatSize(t.speedBytesPerSec)}/s"
-                                } else {
-                                    ""
-                                }
-                                Text(
-                                    text = "$dirLabel • ${Formatters.formatSize(t.totalBytes)}$speedPart • ${t.route.uppercase()}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isSend) Icons.Default.Upload else Icons.Default.Download,
+                                    contentDescription = null,
+                                    tint = if (isSend) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    },
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = t.fileName.ifBlank { "Transfer" },
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val dirLabel = if (isSend) {
+                                stringResource(R.string.pc_direction_send)
+                            } else {
+                                stringResource(R.string.pc_direction_recv)
+                            }
+                            val speedPart = if (t.speedBytesPerSec > 0L) {
+                                " • ${Formatters.formatSize(t.speedBytesPerSec)}/s"
+                            } else {
+                                ""
+                            }
+                            Text(
+                                text = "$dirLabel • ${Formatters.formatSize(t.totalBytes)}$speedPart • ${t.route.uppercase()}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
 
-                        if (localFile != null) {
-                            Row(
-                                modifier = Modifier.padding(start = 44.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
+                    if (localFile != null) {
+                        Row(
+                            modifier = Modifier.padding(start = 44.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AssistChip(
+                                onClick = {
+                                    when {
+                                        localFile.isDirectory -> onOpenFolder(localFile)
+                                        ArchiveFormat.isArchiveFile(localFile.name) -> onOpenArchive(localFile)
+                                        else -> onOpenFile(localFile)
+                                    }
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (ArchiveFormat.isArchiveFile(localFile.name)) {
+                                            Icons.Default.FolderZip
+                                        } else {
+                                            Icons.AutoMirrored.Filled.InsertDriveFile
+                                        },
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = stringResource(R.string.pc_transfer_open_in_app),
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            )
+                            val parentDir = if (localFile.isDirectory) localFile else localFile.parentFile
+                            if (parentDir != null && parentDir.exists()) {
                                 AssistChip(
-                                    onClick = {
-                                        when {
-                                            localFile.isDirectory -> onOpenFolder(localFile)
-                                            ArchiveFormat.isArchiveFile(localFile.name) -> onOpenArchive(localFile)
-                                            else -> onOpenFile(localFile)
-                                        }
-                                    },
+                                    onClick = { onOpenFolder(parentDir) },
                                     leadingIcon = {
                                         Icon(
-                                            imageVector = if (ArchiveFormat.isArchiveFile(localFile.name)) {
-                                                Icons.Default.FolderZip
-                                            } else {
-                                                Icons.AutoMirrored.Filled.InsertDriveFile
-                                            },
+                                            imageVector = Icons.Default.Folder,
                                             contentDescription = null,
                                             modifier = Modifier.size(15.dp)
                                         )
                                     },
                                     label = {
                                         Text(
-                                            text = stringResource(R.string.pc_transfer_open_in_app),
+                                            text = stringResource(R.string.pc_transfer_open_folder),
                                             style = MaterialTheme.typography.labelSmall
                                         )
                                     }
                                 )
-                                val parentDir = if (localFile.isDirectory) localFile else localFile.parentFile
-                                if (parentDir != null && parentDir.exists()) {
-                                    AssistChip(
-                                        onClick = { onOpenFolder(parentDir) },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = Icons.Default.Folder,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                        },
-                                        label = {
-                                            Text(
-                                                text = stringResource(R.string.pc_transfer_open_folder),
-                                                style = MaterialTheme.typography.labelSmall
-                                            )
-                                        }
-                                    )
-                                }
                             }
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ConnectionSettingsCard(
-    settings: PcLinkSettings,
-    serverRunning: Boolean,
-    serverPort: Int,
-    onToggleReceiveServer: (Boolean) -> Unit,
-    onSelectRoute: (LinkRouteMode) -> Unit,
-    onToggleAllowLan: (Boolean) -> Unit,
-    onToggleAllowUsb: (Boolean) -> Unit,
-    onToggleAllowP2p: (Boolean) -> Unit,
-    onToggleAutoPack: (Boolean) -> Unit,
-    onToggleAutoAccept: (Boolean) -> Unit,
-    onPickSaveDir: () -> Unit
-) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text(
-                text = stringResource(R.string.pc_settings_title),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-
-            // Receive from Windows toggle
-            SettingToggleRow(
-                title = stringResource(R.string.pc_setting_receive),
-                subtitle = if (serverRunning) {
-                    stringResource(R.string.pc_setting_receive_running, serverPort)
-                } else {
-                    stringResource(R.string.pc_setting_receive_sub)
-                },
-                checked = serverRunning,
-                onCheckedChange = onToggleReceiveServer
-            )
-
-            HorizontalDivider()
-
-            // Preferred Route chips
-            Text(
-                text = stringResource(R.string.pc_setting_route),
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(
-                    LinkRouteMode.AUTO to R.string.pc_route_auto,
-                    LinkRouteMode.WIFI_LAN to R.string.pc_route_wifi,
-                    LinkRouteMode.USB to R.string.pc_route_usb,
-                    LinkRouteMode.REMOTE_P2P to R.string.pc_route_p2p
-                ).forEach { (mode, labelRes) ->
-                    FilterChip(
-                        selected = settings.routeMode == mode,
-                        onClick = { onSelectRoute(mode) },
-                        label = { Text(stringResource(labelRes)) }
-                    )
-                }
-            }
-
-            // Individual transport toggles
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilterChip(
-                    selected = settings.allowLan,
-                    onClick = { onToggleAllowLan(!settings.allowLan) },
-                    label = { Text(stringResource(R.string.pc_setting_allow_lan)) }
-                )
-                FilterChip(
-                    selected = settings.allowUsb,
-                    onClick = { onToggleAllowUsb(!settings.allowUsb) },
-                    label = { Text(stringResource(R.string.pc_setting_allow_usb)) }
-                )
-                FilterChip(
-                    selected = settings.allowP2p,
-                    onClick = { onToggleAllowP2p(!settings.allowP2p) },
-                    label = { Text(stringResource(R.string.pc_setting_allow_p2p)) }
-                )
-            }
-
-            HorizontalDivider()
-
-            SettingToggleRow(
-                title = stringResource(R.string.pc_setting_autopack),
-                subtitle = stringResource(R.string.pc_setting_autopack_sub),
-                checked = settings.autoPackRzx,
-                onCheckedChange = onToggleAutoPack
-            )
-
-            SettingToggleRow(
-                title = stringResource(R.string.pc_setting_autoaccept),
-                subtitle = stringResource(R.string.pc_setting_autoaccept_sub),
-                checked = settings.autoAcceptFromPc,
-                onCheckedChange = onToggleAutoAccept
-            )
-
-            HorizontalDivider()
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onPickSaveDir)
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    Icons.Default.Folder,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.pc_setting_savedir),
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Text(
-                        text = StorageModule.relativePath(
-                            File(settings.saveDir.ifBlank { PcLinkManager.defaultReceiveDir().absolutePath })
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
             }
         }
@@ -1943,6 +1989,7 @@ private fun PairPcDialog(
                     scope.launch {
                         errorMsg = null
                         isPairing = true
+                        var hasTs = false
                         val result = if (modeIndex == 0) {
                             val parsed = PcLinkManager.parsePairingQrJson(qrRaw)
                             if (parsed == null) {
@@ -1950,6 +1997,7 @@ private fun PairPcDialog(
                                 errorMsg = context.getString(R.string.pc_pair_qr_invalid)
                                 return@launch
                             }
+                            hasTs = parsed.tailscaleIp.isNotBlank()
                             PcLinkManager.pairFromQr(context, parsed, settings)
                         } else {
                             if (addrText.isBlank() || pinText.isBlank()) {
@@ -1957,6 +2005,7 @@ private fun PairPcDialog(
                                 errorMsg = context.getString(R.string.pc_pair_qr_invalid)
                                 return@launch
                             }
+                            hasTs = PcLinkManager.isTailscaleIp(addrText)
                             PcLinkManager.pairPc(context, addrText, pinText)
                         }
                         isPairing = false
@@ -1965,7 +2014,7 @@ private fun PairPcDialog(
                         } else {
                             errorMsg = context.getString(
                                 R.string.pc_pair_failed,
-                                result.error ?: "Error"
+                                formatLocalizedOfflineReason(context, result.error, hasTs)
                             )
                         }
                     }
@@ -1986,324 +2035,4 @@ private fun PairPcDialog(
             }
         }
     )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun RemotePeekBottomSheet(
-    pc: PairedPc,
-    settings: PcLinkSettings,
-    onDismiss: () -> Unit
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-    var isLoadingArchives by remember { mutableStateOf(true) }
-    var archives by remember { mutableStateOf<List<RemoteArchive>>(emptyList()) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
-
-    var selectedArchive by remember { mutableStateOf<RemoteArchive?>(null) }
-    var isLoadingEntries by remember { mutableStateOf(false) }
-    var entries by remember { mutableStateOf<List<ArchiveEntry>>(emptyList()) }
-    var password by remember { mutableStateOf("") }
-    var pullingEntryPath by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(pc.deviceId) {
-        isLoadingArchives = true
-        errorMsg = null
-        val res = PcLinkManager.listRemoteArchives(pc, settings, context)
-        isLoadingArchives = false
-        if (res.ok) {
-            archives = res.archives
-        } else {
-            errorMsg = res.error
-        }
-    }
-
-    fun loadEntries(archive: RemoteArchive, pwd: String? = null) {
-        selectedArchive = archive
-        scope.launch {
-            isLoadingEntries = true
-            errorMsg = null
-            val res = PcLinkManager.peekRemoteArchive(pc, archive.path, pwd, settings, context)
-            isLoadingEntries = false
-            if (res.ok) {
-                entries = res.entries
-            } else {
-                entries = emptyList()
-                errorMsg = res.error
-            }
-        }
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                if (selectedArchive != null) {
-                    IconButton(onClick = {
-                        selectedArchive = null
-                        entries = emptyList()
-                        errorMsg = null
-                    }) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.action_back)
-                        )
-                    }
-                }
-                Text(
-                    text = selectedArchive?.name ?: stringResource(R.string.pc_peek_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_close))
-                }
-            }
-
-            if (selectedArchive != null) {
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    placeholder = { Text(stringResource(R.string.pc_peek_password_hint)) },
-                    singleLine = true,
-                    trailingIcon = {
-                        IconButton(onClick = { loadEntries(selectedArchive!!, password.ifBlank { null }) }) {
-                            Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.action_refresh))
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            if (errorMsg != null) {
-                Text(
-                    text = errorMsg!!,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
-                )
-            }
-
-            when {
-                selectedArchive == null && isLoadingArchives -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(32.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            CircularProgressIndicator()
-                            Spacer(Modifier.height(10.dp))
-                            Text(stringResource(R.string.pc_peek_loading))
-                        }
-                    }
-                }
-                selectedArchive == null && archives.isEmpty() -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(32.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = stringResource(R.string.pc_peek_empty),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                selectedArchive == null -> {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(340.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        items(archives, key = { it.path }) { arch ->
-                            Card(
-                                onClick = { loadEntries(arch, null) },
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                                ),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        Icons.Default.FolderZip,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                    Spacer(Modifier.width(10.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = arch.name,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "${arch.format.uppercase()} • ${Formatters.formatSize(arch.sizeBytes)}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                isLoadingEntries -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(32.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            CircularProgressIndicator()
-                            Spacer(Modifier.height(10.dp))
-                            Text(stringResource(R.string.pc_peek_entries_loading))
-                        }
-                    }
-                }
-                entries.isEmpty() -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(32.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = stringResource(R.string.pc_peek_entries_empty),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                else -> {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(340.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        items(entries, key = { it.path }) { entry ->
-                            val isPullingThis = pullingEntryPath == entry.path
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = if (entry.isDir) {
-                                            Icons.Default.Folder
-                                        } else {
-                                            Icons.AutoMirrored.Filled.InsertDriveFile
-                                        },
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Spacer(Modifier.width(10.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = entry.name.ifBlank { entry.path },
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        if (!entry.isDir) {
-                                            Text(
-                                                text = Formatters.formatSize(entry.size),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                    if (!entry.isDir) {
-                                        FilledTonalButton(
-                                            enabled = pullingEntryPath == null,
-                                            onClick = {
-                                                val targetArch = selectedArchive ?: return@FilledTonalButton
-                                                scope.launch {
-                                                    pullingEntryPath = entry.path
-                                                    val destDir = settings.saveDir
-                                                        .ifBlank { PcLinkManager.defaultReceiveDir().absolutePath }
-                                                    File(destDir).mkdirs()
-                                                    val res = PcLinkManager.pullRemoteEntry(
-                                                        pc = pc,
-                                                        archivePath = targetArch.path,
-                                                        entryPath = entry.path,
-                                                        destDir = destDir,
-                                                        password = password.ifBlank { null },
-                                                        settings = settings,
-                                                        context = context
-                                                    )
-                                                    pullingEntryPath = null
-                                                    if (res.ok) {
-                                                        Toast.makeText(
-                                                            context,
-                                                            context.getString(
-                                                                R.string.pc_peek_pulled_ok,
-                                                                res.savedPath ?: destDir
-                                                            ),
-                                                            Toast.LENGTH_LONG
-                                                        ).show()
-                                                    } else {
-                                                        errorMsg = res.error
-                                                    }
-                                                }
-                                            }
-                                        ) {
-                                            if (isPullingThis) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(16.dp),
-                                                    strokeWidth = 2.dp
-                                                )
-                                            } else {
-                                                Icon(
-                                                    Icons.Default.Download,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Spacer(Modifier.width(4.dp))
-                                                Text(stringResource(R.string.pc_peek_pull_action))
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
 }

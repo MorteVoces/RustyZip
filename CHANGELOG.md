@@ -2,6 +2,22 @@
 
 All notable changes to **RustyZip** are documented in this file.
 
+## [2.8.1] - 2026-12-21
+
+### Fixed
+- **Permanent Fix for `Gagal membaca server_nonce saat handshake` / Self-Loopback Collision:**
+  - Separated USB Direct reverse port to dedicated `47823` (`adb reverse tcp:47823 tcp:47821`) so Android's auto-ON phone receiver server on port `47821` can never collide with USB loopback probing.
+  - Added `deviceId` verification during route probing + legacy `127.0.0.1:47821` auto-upgrade to `47823` + self-loopback port guard on Android.
+- **Fixed Windows `Remote Hub: ON` Stuck Toggle:**
+  - Switched elevated service batch to `$ErrorActionPreference = 'Continue'` so one service never aborts stopping the rest.
+  - Stopping **Sunshine** or **RustDesk** now stops both the Windows Service and any lingering tray processes (`sunshine.exe` / `rustdesk.exe`), with a 350 ms settle check before refreshing status.
+
+### Improved
+- **Smart & Simple Connection UX (Android + Windows):**
+  - **Parallel Verified Multi-Route Engine (Android):** Stores all PC LAN interfaces (`lanAddrs` for Ethernet + Wi-Fi) and probes **USB Direct (`47823`) > Wi-Fi LAN > Tailscale** in parallel, verifying `deviceId`, measuring real latency (`ms`), and falling back to 600 ms UDP rediscovery automatically.
+  - **Clean 1-Step Android `Computer` Tab:** Front-and-center **Scan QR PC** button, 1 clear Hero Status card (`Connected · Wi-Fi LAN · 4 ms` / `Tailscale` / `USB Direct` or `Offline` with 1 human-friendly reason), removed manual route toggles, moved manual IP/PIN, Discover Nearby, Tailscale IP edit, and transfer settings into collapsed **Advanced ▾**, and added silent `ON_RESUME` auto-refresh.
+  - **Clean 1-Bar Windows `Remote Hub` & `Phone Link`:** 3-state Master Switch (`ON` / `Partial` / `OFF`), 4 individually clickable service pills (`Link`, `Tailscale`, `Sunshine`, `RustDesk`), collapsed `Options ▾` (Follow-Switch & Sunshine Controls) and `Connection Options ▾`, removed duplicate Refresh button, and replaced raw OS/socket error codes with clear human-friendly messages.
+
 ## [2.4.2] - 2026-12-18
 
 ### Fixed

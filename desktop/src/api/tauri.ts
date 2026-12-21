@@ -33,6 +33,32 @@ import type {
 
 export const RUSTYZIP_DRAG_MIME = "application/x-rustyzip-paths";
 
+export function formatFriendlyError(err: unknown): string {
+  const raw = (err instanceof Error ? err.message : String(err)).trim();
+  const lower = raw.toLowerCase();
+  if (
+    lower.includes("os error 10061") ||
+    lower.includes("actively refused") ||
+    lower.includes("connection refused")
+  ) {
+    return "Could not reach phone — make sure RustyZip is open on your phone and PC Link is ON.";
+  }
+  if (lower.includes("server_nonce")) {
+    return "Pairing handshake failed — make sure RustyZip is open on both devices on the same network, then try again.";
+  }
+  if (
+    lower.includes("timed out") ||
+    lower.includes("os error 10060") ||
+    lower.includes("connection timed out")
+  ) {
+    if (lower.includes("tailscale")) {
+      return raw;
+    }
+    return "Connection timed out — make sure RustyZip is open on your phone, PC Link is ON, and both devices can reach each other.";
+  }
+  return raw;
+}
+
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
   const units = ["B", "KB", "MB", "GB", "TB"];
@@ -724,6 +750,9 @@ export const api = {
 
   setRemoteHubEnabled: (enabled: boolean, include: HubServiceSelection) =>
     invoke<RemoteHubStatus>("set_remote_hub_enabled_cmd", { enabled, include }),
+
+  toggleSingleHubService: (service: string, enabled: boolean) =>
+    invoke<RemoteHubStatus>("toggle_single_hub_service_cmd", { service, enabled }),
 
   sunshinePairPin: (
     pin: string,

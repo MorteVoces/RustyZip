@@ -23,6 +23,7 @@ use crate::stream_io::{advise_sequential, open_sequential, temp_path_for};
 
 pub const DEFAULT_LINK_PORT: u16 = 47821;
 pub const DEFAULT_DISCOVERY_PORT: u16 = 47822;
+pub const DEFAULT_USB_REVERSE_PORT: u16 = 47823;
 
 const LINK_PROTOCOL_VERSION: u16 = 1;
 const DISCOVERY_MAGIC: &[u8] = b"RZY_DISCOVER_V1";
@@ -855,7 +856,7 @@ impl LinkServerState {
             device_id,
             device_name: cfg.device_name,
             lan_addrs,
-            usb_addr: format!("127.0.0.1:{}", self.port),
+            usb_addr: format!("127.0.0.1:{}", DEFAULT_USB_REVERSE_PORT),
             tailscale_ip: detect_tailscale_ip(),
             port: self.port,
             pin: cfg.pin,
