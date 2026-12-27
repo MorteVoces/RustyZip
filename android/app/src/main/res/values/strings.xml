@@ -453,6 +453,8 @@
     <string name="remote_pc_subtitle">Trackpad &amp; Keyboard • Video Off</string>
     <string name="remote_pc_live_screen">Live Screen</string>
     <string name="remote_pc_speed">Speed</string>
+    <string name="remote_pc_auto_phone_mode">Auto Phone Mode on Live Screen</string>
+    <string name="remote_pc_auto_phone_mode_desc">Makes the PC touch-friendly while you stream, then restores it when you come back.</string>
     <string name="remote_pc_type_hint">Type text to send to PC…</string>
     <string name="remote_pc_pad_hint">1-finger move/tap • 2-finger tap right-click • 2-finger scroll</string>
     <string name="remote_pc_left_click">Left Click</string>

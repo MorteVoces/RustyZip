@@ -8,6 +8,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -124,6 +125,7 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.rustyzip.app.R
 import com.rustyzip.app.core.AppUpdater
 import com.rustyzip.app.core.ArchiveFormat
+import com.rustyzip.app.core.CompanionApkAsset
 import com.rustyzip.app.core.DiscoveredPc
 import com.rustyzip.app.core.Formatters
 import com.rustyzip.app.core.LinkRouteMode
@@ -135,7 +137,9 @@ import com.rustyzip.app.core.PcLinkManager
 import com.rustyzip.app.core.PcLinkSettings
 import com.rustyzip.app.core.StorageModule
 import com.rustyzip.app.ui.components.FolderPickerDialog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -148,6 +152,17 @@ data class ActivePcTransferState(
     val totalBytes: Long = 0L,
     val currentFile: String = "",
     val speedBytesPerSec: Long = 0L
+)
+
+private data class QuickCompanionDownloadState(
+    val appId: String,
+    val displayName: String,
+    val repo: String,
+    val fallbackUrl: String,
+    val fetching: Boolean = false,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val error: String? = null
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -163,7 +178,8 @@ fun ComputerTab(
     onOpenRemoteControl: (PairedPc, PcLinkSettings) -> Unit = { _, _ -> },
     onOpenArchive: (File) -> Unit = {},
     onOpenFile: (File) -> Unit = {},
-    onOpenFolder: (File) -> Unit = {}
+    onOpenFolder: (File) -> Unit = {},
+    onInstallApk: (File) -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -200,6 +216,77 @@ fun ComputerTab(
     var showSaveDirPicker by remember { mutableStateOf(false) }
     var pendingPowerAction by remember { mutableStateOf<String?>(null) }
     var isSendingPowerAction by remember { mutableStateOf(false) }
+
+    var quickCompanionDl by remember { mutableStateOf<QuickCompanionDownloadState?>(null) }
+    var quickCompanionDlJob by remember { mutableStateOf<Job?>(null) }
+
+    fun cancelQuickCompanionDownload() {
+        quickCompanionDlJob?.cancel()
+        quickCompanionDlJob = null
+        quickCompanionDl = null
+    }
+
+    fun startQuickCompanionDownload(
+        appId: String,
+        displayName: String,
+        repo: String,
+        fallbackUrl: String,
+        picker: (List<CompanionApkAsset>) -> CompanionApkAsset?
+    ) {
+        quickCompanionDlJob?.cancel()
+        quickCompanionDl = QuickCompanionDownloadState(
+            appId = appId,
+            displayName = displayName,
+            repo = repo,
+            fallbackUrl = fallbackUrl,
+            fetching = true
+        )
+        quickCompanionDlJob = scope.launch {
+            try {
+                val asset = AppUpdater.fetchLatestRepoApk(repo, picker).getOrThrow()
+                quickCompanionDl = QuickCompanionDownloadState(
+                    appId = appId,
+                    displayName = displayName,
+                    repo = repo,
+                    fallbackUrl = fallbackUrl,
+                    fetching = false,
+                    downloadedBytes = 0L,
+                    totalBytes = asset.sizeBytes
+                )
+                val apkFile = AppUpdater.downloadApkUpdate(
+                    context = context,
+                    url = asset.downloadUrl,
+                    fileName = "${appId}-${asset.fileName}",
+                    expectedSizeBytes = asset.sizeBytes,
+                    onProgress = { cur, tot ->
+                        quickCompanionDl = QuickCompanionDownloadState(
+                            appId = appId,
+                            displayName = displayName,
+                            repo = repo,
+                            fallbackUrl = fallbackUrl,
+                            fetching = false,
+                            downloadedBytes = cur,
+                            totalBytes = if (tot > 0L) tot else asset.sizeBytes
+                        )
+                    }
+                ).getOrThrow()
+                quickCompanionDl = null
+                quickCompanionDlJob = null
+                onInstallApk(apkFile)
+            } catch (_: CancellationException) {
+                quickCompanionDl = null
+            } catch (e: Throwable) {
+                quickCompanionDl = QuickCompanionDownloadState(
+                    appId = appId,
+                    displayName = displayName,
+                    repo = repo,
+                    fallbackUrl = fallbackUrl,
+                    fetching = false,
+                    error = e.message ?: "Download failed"
+                )
+            }
+        }
+    }
 
     val activePc = remember(pairedPcs, activePcId) {
         pairedPcs.firstOrNull { it.deviceId == activePcId } ?: pairedPcs.firstOrNull()
@@ -808,10 +895,30 @@ fun ComputerTab(
                             isPackageInstalled(context, AppUpdater.PKG_MOONLIGHT_LEGACY) ->
                                 launchPackageOrUrl(context, AppUpdater.PKG_MOONLIGHT_LEGACY, AppUpdater.URL_ARTEMIS_RELEASES)
                             else ->
-                                launchPackageOrUrl(context, AppUpdater.PKG_ARTEMIS, AppUpdater.URL_ARTEMIS_RELEASES)
+                                startQuickCompanionDownload(
+                                    appId = "artemis",
+                                    displayName = "Artemis",
+                                    repo = AppUpdater.REPO_ARTEMIS,
+                                    fallbackUrl = AppUpdater.URL_ARTEMIS_RELEASES
+                                ) { assets ->
+                                    AppUpdater.selectArtemisApk(assets, Build.SUPPORTED_ABIS.toList())
+                                }
                         }
                     },
-                    onOpenRustDesk = { launchAppOrPlayStore(context, AppUpdater.PKG_RUSTDESK) },
+                    onOpenRustDesk = {
+                        if (isPackageInstalled(context, AppUpdater.PKG_RUSTDESK)) {
+                            launchPackageOrUrl(context, AppUpdater.PKG_RUSTDESK, AppUpdater.URL_RUSTDESK_RELEASES)
+                        } else {
+                            startQuickCompanionDownload(
+                                appId = "rustdesk",
+                                displayName = "RustDesk",
+                                repo = AppUpdater.REPO_RUSTDESK,
+                                fallbackUrl = AppUpdater.URL_RUSTDESK_RELEASES
+                            ) { assets ->
+                                AppUpdater.selectRustDeskApk(assets, Build.SUPPORTED_ABIS.toList())
+                            }
+                        }
+                    },
                     onCopyTailscaleIp = { tsIp ->
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                         cm?.setPrimaryClip(ClipData.newPlainText("Tailscale IP", tsIp))
@@ -1021,6 +1128,110 @@ fun ComputerTab(
             dismissButton = {
                 TextButton(onClick = { pendingPowerAction = null }) {
                     Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
+    val companionDl = quickCompanionDl
+    if (companionDl != null) {
+        AlertDialog(
+            onDismissRequest = {
+                if (companionDl.error != null) cancelQuickCompanionDownload()
+            },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.Download,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = {
+                Text(
+                    text = if (companionDl.error != null) {
+                        "${companionDl.displayName} — ${stringResource(R.string.remote_pc_download)}"
+                    } else {
+                        "${stringResource(R.string.remote_pc_download)} ${companionDl.displayName}"
+                    }
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (companionDl.error == null) {
+                        if (companionDl.fetching || companionDl.totalBytes <= 0L) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        } else {
+                            LinearProgressIndicator(
+                                progress = {
+                                    (companionDl.downloadedBytes.toFloat() / companionDl.totalBytes.toFloat())
+                                        .coerceIn(0f, 1f)
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        val pct = if (companionDl.totalBytes > 0L) {
+                            ((companionDl.downloadedBytes * 100L) / companionDl.totalBytes).coerceIn(0L, 100L)
+                        } else 0L
+                        Text(
+                            text = if (companionDl.fetching) {
+                                stringResource(R.string.remote_pc_fetching_release)
+                            } else {
+                                "${Formatters.formatSize(companionDl.downloadedBytes)} / ${Formatters.formatSize(companionDl.totalBytes)} ($pct%)"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Text(
+                            text = companionDl.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                if (companionDl.error != null) {
+                    Button(
+                        onClick = {
+                            val picker: (List<CompanionApkAsset>) -> CompanionApkAsset? =
+                                if (companionDl.appId == "artemis") {
+                                    { assets -> AppUpdater.selectArtemisApk(assets, Build.SUPPORTED_ABIS.toList()) }
+                                } else {
+                                    { assets -> AppUpdater.selectRustDeskApk(assets, Build.SUPPORTED_ABIS.toList()) }
+                                }
+                            startQuickCompanionDownload(
+                                appId = companionDl.appId,
+                                displayName = companionDl.displayName,
+                                repo = companionDl.repo,
+                                fallbackUrl = companionDl.fallbackUrl,
+                                picker = picker
+                            )
+                        }
+                    ) {
+                        Text(stringResource(R.string.remote_pc_download))
+                    }
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (companionDl.error != null) {
+                        TextButton(
+                            onClick = {
+                                val fallback = companionDl.fallbackUrl
+                                cancelQuickCompanionDownload()
+                                val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(fallback)).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                runCatching { context.startActivity(webIntent) }
+                            }
+                        ) {
+                            Text("GitHub")
+                        }
+                    }
+                    TextButton(onClick = { cancelQuickCompanionDownload() }) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
                 }
             }
         )

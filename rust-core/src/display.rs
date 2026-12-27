@@ -3,7 +3,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Context, Result};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+
+use crate::touch_profile::{TouchDevice, TouchProfileStatus};
 
 pub const DEFAULT_PHONE_WIDTH: u32 = 1280;
 pub const DEFAULT_PHONE_HEIGHT: u32 = 720;
@@ -31,6 +34,8 @@ pub struct DisplayModeStatus {
     pub preset_width: u32,
     pub preset_height: u32,
     pub message: String,
+    #[serde(default)]
+    pub touch: TouchProfileStatus,
 }
 
 /// Returns the atomic backup file path used to restore the user's original desktop display mode.
@@ -52,6 +57,20 @@ pub fn backup_file_path() -> PathBuf {
 
 /// Saves `spec` atomically by writing to a sibling `.tmp` file, syncing to disk, and renaming.
 pub fn save_backup_atomic(path: &Path, spec: &DisplayModeSpec) -> Result<()> {
+    save_json_atomic(path, spec)
+}
+
+/// Loads the saved original display mode if present and valid JSON.
+pub fn load_backup(path: &Path) -> Option<DisplayModeSpec> {
+    load_json(path)
+}
+
+pub(crate) fn load_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    let bytes = fs::read(path).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+pub(crate) fn save_json_atomic<T: Serialize>(path: &Path, spec: &T) -> Result<()> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -92,12 +111,6 @@ pub fn save_backup_atomic(path: &Path, spec: &DisplayModeSpec) -> Result<()> {
     Ok(())
 }
 
-/// Loads the saved original display mode if present and valid JSON.
-pub fn load_backup(path: &Path) -> Option<DisplayModeSpec> {
-    let bytes = fs::read(path).ok()?;
-    serde_json::from_slice(&bytes).ok()
-}
-
 /// Deletes the backup file if it exists (idempotent).
 pub fn clear_backup(path: &Path) {
     let _ = fs::remove_file(path);
@@ -118,6 +131,32 @@ pub fn select_best_mode(
         .cloned()
 }
 
+/// Picks the mode whose shape matches the viewing device (so the stream fills its screen
+/// without black bars), preferring the height closest to `near_height`.
+/// Returns `None` when the monitor has no mode within 3% of the device's aspect ratio.
+pub fn select_mode_for_device(
+    available: &[DisplayModeSpec],
+    device: &TouchDevice,
+    near_height: u32,
+    preferred_bpp: u32,
+) -> Option<DisplayModeSpec> {
+    let (long, short) = (device.width.max(device.height), device.width.min(device.height));
+    if short == 0 {
+        return None;
+    }
+    let device_aspect = long as f64 / short as f64;
+    let (w, h) = available
+        .iter()
+        .filter(|m| m.height >= 720 && m.width > m.height)
+        .filter(|m| {
+            let aspect = m.width as f64 / m.height as f64;
+            (aspect - device_aspect).abs() / device_aspect <= 0.03
+        })
+        .map(|m| (m.width, m.height))
+        .min_by_key(|(_, h)| h.abs_diff(near_height))?;
+    select_best_mode(available, w, h, preferred_bpp)
+}
+
 #[cfg(windows)]
 mod win32 {
     use std::ffi::c_void;
@@ -128,9 +167,10 @@ mod win32 {
 
     use super::{
         backup_file_path, clear_backup, load_backup, save_backup_atomic, select_best_mode,
-        DisplayModeSpec, DisplayModeStatus, DEFAULT_PHONE_HEIGHT, DEFAULT_PHONE_WIDTH,
-        PREFERRED_BITS_PER_PEL,
+        select_mode_for_device, DisplayModeSpec, DisplayModeStatus, DEFAULT_PHONE_HEIGHT,
+        DEFAULT_PHONE_WIDTH, PREFERRED_BITS_PER_PEL,
     };
+    use crate::touch_profile::{self, TouchDevice};
     use crate::link::strip_windows_verbatim;
 
     const CCHDEVICENAME: usize = 32;
@@ -388,6 +428,11 @@ mod win32 {
             ),
             (None, _) => "Tidak dapat membaca konfigurasi layar Windows".to_string(),
         };
+        let touch = touch_profile::status();
+        let message = match touch.scale_percent {
+            Some(pct) if phone_mode => format!("{} · skala {}%", message, pct),
+            _ => message,
+        };
 
         DisplayModeStatus {
             supported: current.is_some(),
@@ -397,6 +442,7 @@ mod win32 {
             preset_width,
             preset_height,
             message,
+            touch,
         }
     }
 
@@ -404,6 +450,7 @@ mod win32 {
         enabled: bool,
         target_w: u32,
         target_h: u32,
+        device: Option<TouchDevice>,
     ) -> Result<DisplayModeStatus> {
         if !enabled {
             return restore_display_mode_if_needed();
@@ -442,7 +489,18 @@ mod win32 {
             PREFERRED_BITS_PER_PEL
         };
 
-        let best = match select_best_mode(&all_modes, req_w, req_h, preferred_bpp) {
+        let chosen = if touch_profile::prefs().keep_resolution {
+            Some(current_spec.clone())
+        } else {
+            // A mode shaped like the device is picked as close to the device's own
+            // resolution as the monitor allows, so the stream stays sharp on its panel.
+            device
+                .and_then(|d| {
+                    select_mode_for_device(&all_modes, &d, d.width.min(d.height), preferred_bpp)
+                })
+                .or_else(|| select_best_mode(&all_modes, req_w, req_h, preferred_bpp))
+        };
+        let best = match chosen {
             Some(spec) => spec,
             None => {
                 if created_backup {
@@ -456,35 +514,43 @@ mod win32 {
             }
         };
 
-        let mut target_dm = build_devmode_from_spec(&best);
-        if let Err(e) = test_and_apply_devmode(&mut target_dm) {
-            if created_backup {
-                clear_backup(&backup_path);
+        if best != current_spec {
+            let mut target_dm = build_devmode_from_spec(&best);
+            if let Err(e) = test_and_apply_devmode(&mut target_dm) {
+                if created_backup {
+                    clear_backup(&backup_path);
+                }
+                return Err(e);
             }
-            return Err(e);
         }
+
+        // After the resolution change, so the automatic scale is picked for the new resolution.
+        touch_profile::apply(device);
 
         let mut status = get_display_mode_status();
         status.preset_width = req_w;
         status.preset_height = req_h;
-        status.message = format!(
-            "Mode Layar HP aktif ({}×{} @ {}Hz)",
-            best.width, best.height, best.refresh_hz
-        );
         Ok(status)
     }
 
     pub fn restore_display_mode_if_needed() -> Result<DisplayModeStatus> {
         let backup_path = backup_file_path();
         let Some(original) = load_backup(&backup_path) else {
+            touch_profile::restore();
             return Ok(get_display_mode_status());
         };
 
         let current = query_current_devmode().map(|dm| dm.to_spec());
-        if current.as_ref() != Some(&original) {
+        let resolution_restored = if current.as_ref() != Some(&original) {
             let mut dm = build_devmode_from_spec(&original);
-            test_and_apply_devmode(&mut dm).context("Gagal mengembalikan resolusi layar asli PC")?;
-        }
+            test_and_apply_devmode(&mut dm).context("Gagal mengembalikan resolusi layar asli PC")
+        } else {
+            Ok(())
+        };
+        // After the resolution is back, because the saved scale is relative to the scale
+        // Windows recommends for that resolution. Runs even if the resolution could not be restored.
+        touch_profile::restore();
+        resolution_restored?;
 
         clear_backup(&backup_path);
 
@@ -593,6 +659,7 @@ mod fallback {
             preset_width: DEFAULT_PHONE_WIDTH,
             preset_height: DEFAULT_PHONE_HEIGHT,
             message: "Fitur ini hanya didukung di Windows PC".to_string(),
+            touch: Default::default(),
         }
     }
 
@@ -600,6 +667,7 @@ mod fallback {
         _enabled: bool,
         _target_w: u32,
         _target_h: u32,
+        _device: Option<crate::touch_profile::TouchDevice>,
     ) -> Result<DisplayModeStatus> {
         Err(anyhow!("Fitur ini hanya didukung di Windows PC"))
     }
@@ -668,6 +736,38 @@ mod tests {
         assert_eq!(best.bits_per_pel, 32);
         assert_eq!(best.refresh_hz, 100);
         assert!(select_best_mode(&modes, 800, 600, PREFERRED_BITS_PER_PEL).is_none());
+    }
+
+    #[test]
+    fn select_mode_for_device_matches_aspect_or_declines() {
+        let mode = |width, height| DisplayModeSpec {
+            width,
+            height,
+            refresh_hz: 60,
+            bits_per_pel: 32,
+        };
+        let modes = vec![
+            mode(1024, 768),
+            mode(1280, 720),
+            mode(1280, 800),
+            mode(1680, 1050),
+            mode(1920, 1080),
+        ];
+        let device = |width, height| TouchDevice {
+            width,
+            height,
+            tablet: false,
+        };
+
+        // 16:10 tablet held in portrait: closest 16:10 mode to the 720p preset.
+        let best = select_mode_for_device(&modes, &device(1600, 2560), 720, 32).unwrap();
+        assert_eq!((best.width, best.height), (1280, 800));
+        // 4:3 tablet.
+        let best = select_mode_for_device(&modes, &device(2048, 1536), 720, 32).unwrap();
+        assert_eq!((best.width, best.height), (1024, 768));
+        // 20:9 phone: no monitor mode has that shape, caller falls back to the preset.
+        assert!(select_mode_for_device(&modes, &device(2400, 1080), 720, 32).is_none());
+        assert!(select_mode_for_device(&modes, &device(0, 0), 720, 32).is_none());
     }
 
     #[test]

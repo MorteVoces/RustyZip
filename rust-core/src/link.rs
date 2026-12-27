@@ -280,6 +280,9 @@ enum RpcRequest {
         width: u32,
         #[serde(default)]
         height: u32,
+        /// Screen of the viewing phone/tablet; drives the Touch Profile on the PC.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<crate::touch_profile::TouchDevice>,
     },
     OpenRemoteFileOnPc {
         path: String,
@@ -1496,7 +1499,8 @@ fn process_rpc_request(
             enabled,
             width,
             height,
-        } => match crate::display::set_phone_display_mode(enabled, width, height) {
+            device,
+        } => match crate::display::set_phone_display_mode(enabled, width, height, device) {
             Ok(status) => channel
                 .write_json(&RpcResponse::DisplayModeOk { status })
                 .is_ok(),
@@ -4206,6 +4210,7 @@ pub fn set_remote_phone_display_mode(
     enabled: bool,
     width: u32,
     height: u32,
+    device: Option<crate::touch_profile::TouchDevice>,
 ) -> Result<crate::display::DisplayModeStatus> {
     let secret_bytes = decode_hex(secret_hex)?;
     let mut channel = EncryptedChannel::connect(addr, &secret_bytes)?;
@@ -4213,6 +4218,7 @@ pub fn set_remote_phone_display_mode(
         enabled,
         width,
         height,
+        device,
     })?;
 
     match channel.read_json::<RpcResponse>()? {

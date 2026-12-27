@@ -12,6 +12,7 @@ object RprPrefs {
     private const val KEY_SURFACE_MODE = "app_surface_mode"
     private const val KEY_DEFAULT_RECOVERY_PERCENT = "default_recovery_percent"
     private const val KEY_DEFAULT_AUTO_VERIFY = "default_auto_verify"
+    private const val KEY_AUTO_PHONE_MODE_LIVE = "auto_phone_mode_live_screen"
 
     fun defaultOutputDir(): File {
         val dir = File(StorageModule.storageRoot, "Download/RustyZip")
@@ -63,6 +64,17 @@ object RprPrefs {
     fun setDefaultRecoveryPercent(context: Context, percent: Int) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putInt(KEY_DEFAULT_RECOVERY_PERCENT, percent).apply()
+    }
+
+    /** Turn the PC's Phone Mode on when Live Screen opens and back off on return. */
+    fun getAutoPhoneModeOnLiveScreen(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_AUTO_PHONE_MODE_LIVE, true)
+    }
+
+    fun setAutoPhoneModeOnLiveScreen(context: Context, enabled: Boolean) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_AUTO_PHONE_MODE_LIVE, enabled).apply()
     }
 
     fun getDefaultAutoVerify(context: Context): Boolean {

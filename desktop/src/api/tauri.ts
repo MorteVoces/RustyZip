@@ -10,6 +10,7 @@ import type {
   DiscoveredArchiveItem,
   DiscoveredDevice,
   DisplayModeStatus,
+  TouchPrefs,
   DocumentContent,
   DriveInfo,
   DuplicateScanResult,
@@ -783,6 +784,10 @@ export const api = {
       width: width ?? null,
       height: height ?? null,
     }),
+
+  getTouchPrefs: () => invoke<TouchPrefs>("get_touch_prefs_cmd"),
+
+  setTouchPrefs: (prefs: TouchPrefs) => invoke<TouchPrefs>("set_touch_prefs_cmd", { prefs }),
 };
 
 export interface AdbDevice {

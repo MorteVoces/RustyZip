@@ -178,6 +178,13 @@ data class DisplayModeStatus(
     val message: String? = null
 )
 
+/** This device's screen in physical pixels; the PC uses it to shape its Touch Profile. */
+data class TouchDeviceInfo(
+    val width: Int,
+    val height: Int,
+    val tablet: Boolean
+)
+
 data class LinkDisplayModeResult(
     val ok: Boolean,
     val status: DisplayModeStatus? = null,
@@ -1469,7 +1476,8 @@ object NativeEngine {
         secretHex: String,
         enabled: Boolean,
         width: Int = 1280,
-        height: Int = 720
+        height: Int = 720,
+        device: TouchDeviceInfo? = null
     ): LinkDisplayModeResult = withContext(Dispatchers.IO) {
         runCatching {
             val req = JSONObject().apply {
@@ -1478,6 +1486,13 @@ object NativeEngine {
                 put("enabled", enabled)
                 put("width", width)
                 put("height", height)
+                if (device != null) {
+                    put("device", JSONObject().apply {
+                        put("width", device.width)
+                        put("height", device.height)
+                        put("tablet", device.tablet)
+                    })
+                }
             }
             parseDisplayModeResultJson(nativeLinkSetPhoneDisplayMode(req.toString()))
         }.getOrElse {

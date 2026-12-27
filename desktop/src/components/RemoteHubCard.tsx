@@ -18,7 +18,16 @@ import type {
   DisplayModeStatus,
   HubServiceSelection,
   RemoteHubStatus,
+  TouchPrefs,
 } from "../types/rustyzip";
+
+// "off" disables scaling, "auto" lets the PC pick from the streamed resolution.
+const TOUCH_SCALE_OPTIONS = ["off", "auto", "125", "150", "175", "200", "250"] as const;
+
+function touchScaleValue(prefs: TouchPrefs): string {
+  if (!prefs.scaleEnabled) return "off";
+  return prefs.scalePercent > 0 ? String(prefs.scalePercent) : "auto";
+}
 
 type PhoneModePreset = "1280x720" | "1600x900";
 
@@ -102,9 +111,27 @@ export const RemoteHubCard: React.FC<RemoteHubCardProps> = ({
     isError: boolean;
   } | null>(null);
 
+  const [touchPrefs, setTouchPrefs] = useState<TouchPrefs | null>(null);
+
   useEffect(() => {
     setSelectedPreset(phoneModePreset);
   }, [phoneModePreset]);
+
+  useEffect(() => {
+    api.getTouchPrefs().then(setTouchPrefs).catch(() => undefined);
+  }, []);
+
+  const updateTouchPrefs = async (patch: Partial<TouchPrefs>) => {
+    if (!touchPrefs) return;
+    const previous = touchPrefs;
+    setTouchPrefs({ ...previous, ...patch });
+    try {
+      setTouchPrefs(await api.setTouchPrefs({ ...previous, ...patch }));
+    } catch (err) {
+      setTouchPrefs(previous);
+      onNotify(formatFriendlyError(err), true);
+    }
+  };
 
   const refreshDisplayMode = useCallback(async () => {
     try {
@@ -681,6 +708,65 @@ export const RemoteHubCard: React.FC<RemoteHubCardProps> = ({
                 Auto-restores on Remote Hub OFF, app exit, or next launch.
               </span>
             </div>
+
+            {/* Touch Profile: applied and restored together with Phone Display Mode */}
+            {touchPrefs && (
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[11px] text-[#9CA3AF]">
+                <span className="uppercase tracking-wider font-semibold text-[#7C8494]">
+                  Touch Profile:
+                </span>
+                <label className="flex items-center gap-1.5">
+                  <span>Windows scale</span>
+                  <select
+                    value={touchScaleValue(touchPrefs)}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      void updateTouchPrefs({
+                        scaleEnabled: v !== "off",
+                        scalePercent: v === "off" || v === "auto" ? 0 : Number(v),
+                      });
+                    }}
+                    className="bg-[#1E2026] border border-[#2A2D36] rounded-lg px-1.5 py-0.5 text-[11px] text-[#E5E7EB] cursor-pointer"
+                  >
+                    {TOUCH_SCALE_OPTIONS.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt === "off" ? "Off" : opt === "auto" ? "Auto" : `${opt}%`}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label
+                  title="Windows opens its touch keyboard when you tap a text field in the stream"
+                  className="flex items-center gap-1.5 cursor-pointer hover:text-[#E5E7EB]"
+                >
+                  <input
+                    type="checkbox"
+                    checked={touchPrefs.keyboard}
+                    onChange={(e) => void updateTouchPrefs({ keyboard: e.target.checked })}
+                    className="accent-[var(--accent)] w-3.5 h-3.5 cursor-pointer"
+                  />
+                  <span>Auto touch keyboard</span>
+                </label>
+                <label
+                  title="For Apollo Virtual Display: leave this monitor's resolution alone"
+                  className="flex items-center gap-1.5 cursor-pointer hover:text-[#E5E7EB]"
+                >
+                  <input
+                    type="checkbox"
+                    checked={touchPrefs.keepResolution}
+                    onChange={(e) => void updateTouchPrefs({ keepResolution: e.target.checked })}
+                    className="accent-[var(--accent)] w-3.5 h-3.5 cursor-pointer"
+                  />
+                  <span>Keep resolution</span>
+                </label>
+                {displayStatus?.touch?.active && displayStatus.touch.scalePercent != null && (
+                  <span className="text-sky-300 tabular-nums">
+                    Active at {displayStatus.touch.scalePercent}%
+                  </span>
+                )}
+                <span className="text-[#7C8494]">Changes apply the next time Phone Mode turns on.</span>
+              </div>
+            )}
 
             {displayFeedback && (
               <div

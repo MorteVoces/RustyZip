@@ -453,6 +453,8 @@
     <string name="remote_pc_subtitle">Trackpad &amp; Keyboard • Video Mati</string>
     <string name="remote_pc_live_screen">Layar Live</string>
     <string name="remote_pc_speed">Kecepatan</string>
+    <string name="remote_pc_auto_phone_mode">Mode HP otomatis saat Layar Live</string>
+    <string name="remote_pc_auto_phone_mode_desc">PC jadi ramah sentuhan selama streaming, lalu dipulihkan saat kamu kembali.</string>
     <string name="remote_pc_type_hint">Ketik teks untuk dikirim ke PC…</string>
     <string name="remote_pc_pad_hint">1 jari gerak/ketuk • 2 jari ketuk klik kanan • 2 jari scroll</string>
     <string name="remote_pc_left_click">Klik Kiri</string>

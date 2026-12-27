@@ -1711,7 +1711,29 @@ object PcLinkManager {
         settings: PcLinkSettings = getSettings(context)
     ): LinkDisplayModeResult = withContext(Dispatchers.IO) {
         val (addr, _) = resolveRouteForOperation(context, pc, settings)
-        NativeEngine.linkSetPhoneDisplayMode(addr, pc.secretHex, enabled, width, height)
+        NativeEngine.linkSetPhoneDisplayMode(
+            addr, pc.secretHex, enabled, width, height,
+            device = if (enabled) localTouchDevice(context) else null
+        )
+    }
+
+    /** Full physical screen size of this device, and whether it is tablet-sized (sw ≥ 600dp). */
+    fun localTouchDevice(context: Context): TouchDeviceInfo {
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
+        val (w, h) = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            val bounds = wm.maximumWindowMetrics.bounds
+            bounds.width() to bounds.height()
+        } else {
+            val metrics = android.util.DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(metrics)
+            metrics.widthPixels to metrics.heightPixels
+        }
+        return TouchDeviceInfo(
+            width = w,
+            height = h,
+            tablet = context.resources.configuration.smallestScreenWidthDp >= 600
+        )
     }
 
     suspend fun openRemoteFileOnPc(

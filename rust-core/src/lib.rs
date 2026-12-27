@@ -12,6 +12,7 @@ pub mod rzx;
 pub mod search;
 pub mod shred;
 pub mod stream_io;
+pub mod touch_profile;
 
 use std::collections::HashMap;
 use std::panic::{self, AssertUnwindSafe};
@@ -1238,6 +1239,8 @@ struct LinkSetPhoneDisplayModeRequest {
     width: u32,
     #[serde(default)]
     height: u32,
+    #[serde(default)]
+    device: Option<touch_profile::TouchDevice>,
 }
 
 #[derive(serde::Deserialize)]
@@ -1497,6 +1500,7 @@ pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeLinkSetPhon
             req.enabled,
             req.width,
             req.height,
+            req.device,
         )
     }));
 

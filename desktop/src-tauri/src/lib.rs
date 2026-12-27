@@ -299,6 +299,8 @@ pub fn run() {
             hub_commands::sunshine_optimize_gpu_cmd,
             hub_commands::get_display_mode_cmd,
             hub_commands::set_phone_display_mode_cmd,
+            hub_commands::get_touch_prefs_cmd,
+            hub_commands::set_touch_prefs_cmd,
         ])
         .build(tauri::generate_context!())
         .expect("error while building RustyZip Desktop");

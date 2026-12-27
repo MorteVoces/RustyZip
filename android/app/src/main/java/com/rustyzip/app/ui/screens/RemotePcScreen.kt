@@ -61,6 +61,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -72,6 +73,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,6 +97,10 @@ import com.rustyzip.app.core.NativeEngine
 import com.rustyzip.app.core.PairedPc
 import com.rustyzip.app.core.PcLinkManager
 import com.rustyzip.app.core.PcLinkSettings
+import com.rustyzip.app.core.RprPrefs
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -232,6 +238,49 @@ fun RemotePcScreen(
         }
     }
 
+    // Live Screen: switch the PC to Phone Mode (resolution + Touch Profile) while the stream
+    // app is in front, and switch it back when the user returns here. Only undoes a Phone Mode
+    // that this screen turned on, never one the user enabled by hand.
+    var autoPhoneMode by remember { mutableStateOf(RprPrefs.getAutoPhoneModeOnLiveScreen(context)) }
+    var phoneModeAutoEnabled by rememberSaveable { mutableStateOf(false) }
+
+    fun launchStreamApp(pkg: String) {
+        if (autoPhoneMode && !phoneModeAutoEnabled) {
+            scope.launch {
+                val current = PcLinkManager.getRemoteDisplayMode(context, pc, settings)
+                if (current.ok && current.status?.supported == true && !current.status.phoneMode) {
+                    val res = PcLinkManager.setRemotePhoneDisplayMode(
+                        context = context,
+                        pc = pc,
+                        enabled = true,
+                        settings = settings
+                    )
+                    if (res.ok) phoneModeAutoEnabled = true
+                }
+            }
+        }
+        launchPackage(context, pkg)
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && phoneModeAutoEnabled) {
+                phoneModeAutoEnabled = false
+                scope.launch {
+                    PcLinkManager.setRemotePhoneDisplayMode(
+                        context = context,
+                        pc = pc,
+                        enabled = false,
+                        settings = settings
+                    )
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     BackHandler(onBack = onClose)
 
     val shortcuts = remember {
@@ -291,9 +340,9 @@ fun RemotePcScreen(
                             }
                             val hasRustDesk = isPackageInstalled(context, AppUpdater.PKG_RUSTDESK)
                             if (streamPkg != null && !hasRustDesk) {
-                                launchPackage(context, streamPkg)
+                                launchStreamApp(streamPkg)
                             } else if (hasRustDesk && streamPkg == null) {
-                                launchPackage(context, AppUpdater.PKG_RUSTDESK)
+                                launchStreamApp(AppUpdater.PKG_RUSTDESK)
                             } else {
                                 showLiveScreenSheet = true
                             }
@@ -325,6 +374,33 @@ fun RemotePcScreen(
                     tonalElevation = 2.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
+                  Column {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.remote_pc_auto_phone_mode),
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                            Text(
+                                text = stringResource(R.string.remote_pc_auto_phone_mode_desc),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = autoPhoneMode,
+                            onCheckedChange = {
+                                autoPhoneMode = it
+                                RprPrefs.setAutoPhoneModeOnLiveScreen(context, it)
+                            }
+                        )
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -348,6 +424,7 @@ fun RemotePcScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                     }
+                  }
                 }
             }
 
@@ -685,8 +762,7 @@ fun RemotePcScreen(
                             if (hasArtemis || showLegacyFallback) {
                                 Button(onClick = {
                                     showLiveScreenSheet = false
-                                    launchPackage(
-                                        context,
+                                    launchStreamApp(
                                         if (hasArtemis) AppUpdater.PKG_ARTEMIS else AppUpdater.PKG_MOONLIGHT_LEGACY
                                     )
                                 }) {
@@ -803,7 +879,7 @@ fun RemotePcScreen(
                             if (hasRustDesk) {
                                 Button(onClick = {
                                     showLiveScreenSheet = false
-                                    launchPackage(context, AppUpdater.PKG_RUSTDESK)
+                                    launchStreamApp(AppUpdater.PKG_RUSTDESK)
                                 }) {
                                     Icon(Icons.AutoMirrored.Filled.OpenInNew, null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))

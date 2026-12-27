@@ -986,6 +986,9 @@ class MainActivity : FragmentActivity() {
                                         currentFileDir = dir
                                         fileCategory = FileCategory.ALL
                                         selectedTab = 2
+                                    },
+                                    onInstallApk = { apkFile ->
+                                        triggerDirectApkInstall(apkFile)
                                     }
                                 )
                             }

@@ -292,6 +292,22 @@ export interface DisplayModeStatus {
   presetWidth: number;
   presetHeight: number;
   message: string;
+  touch?: TouchProfileStatus;
+}
+
+export interface TouchProfileStatus {
+  active: boolean;
+  scalePercent: number | null;
+  keyboard: boolean;
+}
+
+/** PC-side Touch Profile preferences, applied together with Phone Display Mode. */
+export interface TouchPrefs {
+  scaleEnabled: boolean;
+  /** 0 = automatic, otherwise a Windows scale step such as 150. */
+  scalePercent: number;
+  keyboard: boolean;
+  keepResolution: boolean;
 }
 
 export interface RemoteHubStatus {

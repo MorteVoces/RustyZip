@@ -881,6 +881,19 @@ pub fn get_display_mode_cmd() -> rpr_core::display::DisplayModeStatus {
 }
 
 #[tauri::command]
+pub fn get_touch_prefs_cmd() -> rpr_core::touch_profile::TouchPrefs {
+    rpr_core::touch_profile::prefs()
+}
+
+#[tauri::command]
+pub fn set_touch_prefs_cmd(
+    prefs: rpr_core::touch_profile::TouchPrefs,
+) -> Result<rpr_core::touch_profile::TouchPrefs, String> {
+    rpr_core::touch_profile::set_prefs(prefs).map_err(|e| e.to_string())?;
+    Ok(prefs)
+}
+
+#[tauri::command]
 pub async fn set_phone_display_mode_cmd(
     enabled: bool,
     width: Option<u32>,
@@ -901,7 +914,7 @@ pub async fn set_phone_display_mode_cmd(
     let target_h = height.unwrap_or(default_h);
     let app_clone = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let status = rpr_core::display::set_phone_display_mode(enabled, target_w, target_h)
+        let status = rpr_core::display::set_phone_display_mode(enabled, target_w, target_h, None)
             .map_err(|e| e.to_string())?;
         let _ = app_clone.emit("display-mode-changed", &status);
         Ok(status)
