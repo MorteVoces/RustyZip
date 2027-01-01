@@ -9,7 +9,7 @@ use tauri::{Emitter, Manager, RunEvent};
 
 use crate::commands::{
     addons_commands, archive_commands, doc_commands, fs_commands, hub_commands, link_commands,
-    mirror_commands, system_commands, toolkit_commands,
+    mirror_commands, share_commands, system_commands, toolkit_commands,
 };
 use crate::models::StartupAction;
 use crate::state::AppState;
@@ -301,6 +301,9 @@ pub fn run() {
             hub_commands::set_phone_display_mode_cmd,
             hub_commands::get_touch_prefs_cmd,
             hub_commands::set_touch_prefs_cmd,
+            share_commands::get_share_status_cmd,
+            share_commands::create_share_cmd,
+            share_commands::stop_share_cmd,
         ])
         .build(tauri::generate_context!())
         .expect("error while building RustyZip Desktop");
@@ -312,6 +315,7 @@ pub fn run() {
             if let Some(state) = app_handle.try_state::<AppState>() {
                 let _ = state.stop_link_server_internal();
                 state.stop_mirror_internal();
+                state.shares.stop_all();
             }
         }
     });

@@ -10,6 +10,8 @@ pub mod p2p;
 pub mod recovery;
 pub mod rzx;
 pub mod search;
+#[cfg(feature = "share")]
+pub mod share;
 pub mod shred;
 pub mod stream_io;
 pub mod touch_profile;

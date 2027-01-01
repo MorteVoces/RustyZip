@@ -47,6 +47,7 @@ import type {
   StartupAction,
   SurfaceMode,
   TrustedPeer,
+  ShareStatus,
 } from "./types/rustyzip";
 import { TitleBar } from "./components/TitleBar";
 import { CommandPalette } from "./components/CommandPalette";
@@ -173,6 +174,8 @@ export function App() {
     ) => Promise<void>
   >(async () => {});
   const handleExtractHereRef = useRef<(archivePath: string) => Promise<void>>(async () => {});
+  const [shareStatus, setShareStatus] = useState<ShareStatus | null>(null);
+  const [shareDraft, setShareDraft] = useState<string[]>([]);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const seenIncomingToastIdsRef = useRef<Set<string>>(new Set());
 
@@ -481,8 +484,20 @@ export function App() {
     };
   }, []);
 
-  // Prevent Windows sleep while a job or active incoming/outgoing transfer is running
+  // Share links: poll while any link is active (progress, expiry and tunnel state change on their own)
+  const hasActiveShares = (shareStatus?.shares.length ?? 0) > 0;
+  useEffect(() => {
+    const refresh = () =>
+      void api.getShareStatus().then(setShareStatus).catch(() => {});
+    refresh();
+    if (!hasActiveShares) return;
+    const timer = window.setInterval(refresh, 2000);
+    return () => window.clearInterval(timer);
+  }, [hasActiveShares]);
+
+  // Prevent Windows sleep while a job, transfer or share link is active
   const shouldPreventSleep =
+    hasActiveShares ||
     Boolean(activeJob) ||
     Boolean(
       linkStatus?.transfers?.some((t) => t.status === "in_progress" || t.status === "resuming")
@@ -1687,6 +1702,10 @@ export function App() {
               onExtractHere={(p) => void handleExtractHere(p)}
               onConvertArchives={(paths) => setConvertModalPaths(paths)}
               onSendToPhone={(paths) => void handleSendPathsToDefaultPhone(paths)}
+              onShareViaLink={(paths) => {
+                setShareDraft(paths);
+                setActiveTab("phone-link");
+              }}
               onNotify={notify}
             />
           )}
@@ -1741,6 +1760,10 @@ export function App() {
               }}
               onSelectPeerForInspector={(peer) => setInspectorPeer(peer)}
               onOpenInApp={openPathInApp}
+              shareStatus={shareStatus}
+              shareDraft={shareDraft}
+              onChangeShareDraft={setShareDraft}
+              onShareStatusChanged={setShareStatus}
               onNotify={notify}
             />
           )}

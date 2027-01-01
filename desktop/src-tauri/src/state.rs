@@ -7,10 +7,12 @@ use rpr_core::link::{
     LinkConfig, LinkEvent, LinkServer, PairingInfo, TransferRecord, TrustedPeer,
     DEFAULT_LINK_PORT, DEFAULT_USB_REVERSE_PORT,
 };
+use rpr_core::share::ShareManager;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::commands::share_commands;
 use crate::models::{DesktopSettings, LinkStatusResponse, StartupAction};
 
 pub struct AppState {
@@ -27,6 +29,7 @@ pub struct AppState {
     pub quitting: AtomicBool,
     pub start_minimized: AtomicBool,
     pub mirror_child: Mutex<Option<std::process::Child>>,
+    pub shares: Arc<ShareManager>,
 }
 
 impl AppState {
@@ -76,6 +79,7 @@ impl AppState {
             quitting: AtomicBool::new(false),
             start_minimized: AtomicBool::new(start_minimized),
             mirror_child: Mutex::new(None),
+            shares: Arc::new(ShareManager::new(Arc::new(share_commands::tailscale_command))),
         }
     }
 

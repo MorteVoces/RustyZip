@@ -23,6 +23,7 @@ import {
   HardDrive,
   RefreshCw,
   Search,
+  Link2,
   Send,
   Square,
   Trash2,
@@ -78,6 +79,7 @@ interface FilesViewProps {
   onExtractHere: (archivePath: string) => void;
   onConvertArchives: (archivePaths: string[]) => void;
   onSendToPhone: (paths: string[]) => void;
+  onShareViaLink: (paths: string[]) => void;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
@@ -101,6 +103,7 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
       onExtractHere,
       onConvertArchives,
       onSendToPhone,
+      onShareViaLink,
       onNotify,
     },
     ref
@@ -653,6 +656,13 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
             icon: Send,
             dividerBefore: true,
             onClick: () => onSendToPhone(contextTargetPaths),
+          },
+          {
+            id: "share-link",
+            label: "Share via Link",
+            icon: Link2,
+            disabled: contextTargets.some((t) => t.isDir),
+            onClick: () => onShareViaLink(contextTargetPaths),
           },
         ]
       : [];

@@ -26,6 +26,7 @@ import type {
   RemoteHubStatus,
   RepairArchiveResult,
   SearchArchivesResult,
+  ShareStatus,
   ShredResult,
   StartupAction,
   SurfaceMode,
@@ -709,6 +710,13 @@ export const api = {
       onProgress: channel,
     });
   },
+
+  getShareStatus: () => invoke<ShareStatus>("get_share_status_cmd"),
+
+  createShare: (paths: string[], expiresInSecs: number, password: string | null) =>
+    invoke<ShareStatus>("create_share_cmd", { request: { paths, expiresInSecs, password } }),
+
+  stopShare: (id: string) => invoke<ShareStatus>("stop_share_cmd", { id }),
 
   setPreventSleep: (prevent: boolean) =>
     invoke<void>("set_prevent_sleep_cmd", { prevent }),

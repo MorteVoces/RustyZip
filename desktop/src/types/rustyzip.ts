@@ -310,6 +310,29 @@ export interface TouchPrefs {
   keepResolution: boolean;
 }
 
+export type ShareTunnelState =
+  | { status: "off" }
+  | { status: "starting" }
+  | { status: "needsSetup"; url: string }
+  | { status: "online"; url: string }
+  | { status: "error"; message: string };
+
+export interface ShareInfo {
+  id: string;
+  url: string | null;
+  files: Array<{ name: string; size: number }>;
+  expiresAtMs: number;
+  hasPassword: boolean;
+  activeDownloads: number;
+  completedDownloads: number;
+  bytesSent: number;
+}
+
+export interface ShareStatus {
+  tunnel: ShareTunnelState;
+  shares: ShareInfo[];
+}
+
 export interface RemoteHubStatus {
   linkServerRunning: boolean;
   lanIps: string[];
