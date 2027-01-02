@@ -92,7 +92,12 @@ const DEFAULT_SETTINGS: DesktopSettings = {
 
 export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>("home");
-  const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
+  const [viewMode, setViewMode] = useState<"grid" | "list">(() =>
+    localStorage.getItem("rustyzip.viewMode") === "list" ? "list" : "grid"
+  );
+  useEffect(() => {
+    localStorage.setItem("rustyzip.viewMode", viewMode);
+  }, [viewMode]);
 
   // Core state
   const [drives, setDrives] = useState<DriveInfo[]>([]);
@@ -215,6 +220,13 @@ export function App() {
       notify(String(err), true);
     }
   }, [notify]);
+
+  // A USB drive may have come or gone while another window was in front.
+  useEffect(() => {
+    const onFocus = () => void refreshDrives();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [refreshDrives]);
 
   const refreshLinkStatus = useCallback(async () => {
     try {
@@ -1525,6 +1537,14 @@ export function App() {
         <Sidebar
           activeTab={activeTab}
           onSelectTab={setActiveTab}
+          drives={drives}
+          openPath={activeTab === "files" ? filesCurrentPath : null}
+          onOpenDrive={(drv) => {
+            setSelectedDrive(drv);
+            setSelectedFileItems([]);
+            setFilesCurrentPath(drv.mountPoint);
+            setActiveTab("files");
+          }}
           linkStatus={linkStatus}
           phonePillRef={phonePillRef}
           isPhoneDropHovered={isPhonePillDropHovered}

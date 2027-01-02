@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use rpr_core::format::ArchiveFormat;
 use sysinfo::{DiskKind, Disks};
@@ -26,8 +26,12 @@ fn is_archive_name(name: &str) -> bool {
 }
 
 fn modified_ms_from_meta(meta: &fs::Metadata) -> u64 {
-    meta.modified()
-        .ok()
+    epoch_ms(meta.modified())
+}
+
+/// 0 when the file system does not record the time.
+fn epoch_ms(time: std::io::Result<SystemTime>) -> u64 {
+    time.ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
@@ -54,6 +58,7 @@ pub(crate) fn fs_entry_from(item: &fs::DirEntry) -> Option<FsEntry> {
         is_dir,
         size: if is_dir { 0 } else { meta.len() },
         modified_ms: modified_ms_from_meta(&meta),
+        created_ms: epoch_ms(meta.created()),
         extension,
     })
 }

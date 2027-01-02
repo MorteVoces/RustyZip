@@ -33,6 +33,7 @@ pub struct FsEntry {
     pub is_dir: bool,
     pub size: u64,
     pub modified_ms: u64,
+    pub created_ms: u64,
     pub extension: String,
     pub is_archive: bool,
 }

@@ -31,6 +31,8 @@ export interface FsEntry {
   isDir: boolean;
   size: number;
   modifiedMs: number;
+  /** 0 when the drive does not record it. */
+  createdMs: number;
   extension: string;
   isArchive: boolean;
 }

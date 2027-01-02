@@ -11,6 +11,8 @@ import {
   Archive,
   ArrowDown,
   ArrowUp,
+  ArrowUpDown,
+  Check,
   CheckSquare,
   ChevronRight,
   Edit3,
@@ -84,7 +86,72 @@ interface FilesViewProps {
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
-type SortField = "name" | "size" | "modified";
+type SortField = "name" | "type" | "size" | "modified" | "created";
+type SortDir = "asc" | "desc";
+
+const SORT_OPTIONS: Array<{ field: SortField; label: string }> = [
+  { field: "name", label: "Name" },
+  { field: "type", label: "Type" },
+  { field: "size", label: "Size" },
+  { field: "modified", label: "Date modified" },
+  { field: "created", label: "Date created" },
+];
+
+// Narrow windows drop the less important columns first. Headers and rows share these widths.
+const COLUMNS: Array<{
+  field: SortField;
+  label: string;
+  className: string;
+  value: (e: FsEntry) => string;
+}> = [
+  { field: "type", label: "Type", className: "w-16 hidden @lg:flex", value: typeLabel },
+  {
+    field: "size",
+    label: "Size",
+    className: "w-20 flex",
+    value: (e) => (e.isDir ? "—" : formatBytes(e.size)),
+  },
+  {
+    field: "modified",
+    label: "Modified",
+    className: "w-32 hidden @md:flex",
+    value: (e) => formatDateTime(e.modifiedMs),
+  },
+  {
+    field: "created",
+    label: "Created",
+    className: "w-32 hidden @3xl:flex",
+    value: (e) => formatDateTime(e.createdMs),
+  },
+];
+
+const Blank: React.FC<{ className?: string }> = ({ className }) => (
+  <span className={className} />
+);
+
+function typeLabel(e: FsEntry): string {
+  if (e.isDir) return "Folder";
+  return e.extension ? e.extension.toUpperCase() : "File";
+}
+
+function formatDateTime(ms: number): string {
+  if (!ms) return "—";
+  return new Date(ms).toLocaleString(undefined, {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+const SORT_STORAGE_KEY = "rustyzip.files.sort";
+
+function loadSort(): { field: SortField; dir: SortDir } {
+  const [field, dir] = (localStorage.getItem(SORT_STORAGE_KEY) ?? "").split(":");
+  const known = SORT_OPTIONS.find((o) => o.field === field);
+  return { field: known?.field ?? "name", dir: dir === "desc" ? "desc" : "asc" };
+}
 
 const SEARCH_DEBOUNCE_MS = 250;
 
@@ -115,8 +182,10 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
     const [loading, setLoading] = useState(false);
     const [mutating, setMutating] = useState(false);
     const [filter, setFilter] = useState("");
-    const [sortField, setSortField] = useState<SortField>("name");
-    const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
+    const [sortField, setSortField] = useState<SortField>(() => loadSort().field);
+    const [sortDir, setSortDir] = useState<SortDir>(() => loadSort().dir);
+    const [sortMenu, setSortMenu] = useState<{ x: number; y: number } | null>(null);
+    const sortMenuWasOpen = useRef(false);
     const [lastClickedIdx, setLastClickedIdx] = useState<number | null>(null);
 
     const [contextMenu, setContextMenu] = useState<{
@@ -243,6 +312,10 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
             sensitivity: "base",
             numeric: true,
           });
+        } else if (sortField === "type") {
+          cmp = a.extension.localeCompare(b.extension);
+        } else if (sortField === "created") {
+          cmp = a.createdMs - b.createdMs;
         } else if (sortField === "size") {
           cmp = a.size - b.size;
         } else {
@@ -282,14 +355,44 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
       return out;
     }, [currentPath]);
 
-    const toggleSort = (field: SortField) => {
-      if (sortField === field) {
-        setSortDir((d) => (d === "asc" ? "desc" : "asc"));
-      } else {
-        setSortField(field);
-        setSortDir(field === "name" ? "asc" : "desc");
-      }
+    const applySort = (field: SortField, dir: SortDir) => {
+      setSortField(field);
+      setSortDir(dir);
+      setLastClickedIdx(null);
+      localStorage.setItem(SORT_STORAGE_KEY, `${field}:${dir}`);
     };
+
+    const defaultDir = (field: SortField): SortDir =>
+      field === "name" || field === "type" ? "asc" : "desc";
+
+    const toggleSort = (field: SortField) => {
+      if (sortField !== field) applySort(field, defaultDir(field));
+      else applySort(field, sortDir === "asc" ? "desc" : "asc");
+    };
+
+    const sortMenuItems: ContextMenuItem[] = [
+      ...SORT_OPTIONS.map((o) => ({
+        id: o.field,
+        label: o.label,
+        icon: sortField === o.field ? Check : Blank,
+        onClick: () => {
+          if (o.field !== sortField) applySort(o.field, defaultDir(o.field));
+        },
+      })),
+      {
+        id: "asc",
+        label: "Ascending",
+        icon: sortDir === "asc" ? Check : Blank,
+        dividerBefore: true,
+        onClick: () => applySort(sortField, "asc"),
+      },
+      {
+        id: "desc",
+        label: "Descending",
+        icon: sortDir === "desc" ? Check : Blank,
+        onClick: () => applySort(sortField, "desc"),
+      },
+    ];
 
     const handleRowClick = (entry: FsEntry, idx: number, e: React.MouseEvent) => {
       setContextMenu(null);
@@ -465,6 +568,10 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
             setContextMenu(null);
             return true;
           }
+          if (sortMenu) {
+            setSortMenu(null);
+            return true;
+          }
           if (renameTarget) {
             setRenameTarget(null);
             return true;
@@ -475,7 +582,7 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
           }
           return false;
         },
-        hasOpenOverlay: () => Boolean(contextMenu || renameTarget || deleteTargets),
+        hasOpenOverlay: () => Boolean(contextMenu || sortMenu || renameTarget || deleteTargets),
       }),
       [
         contextMenu,
@@ -489,6 +596,7 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
         renameTarget,
         selectedDriveMount,
         selectedEntries,
+        sortMenu,
         sortedEntries,
       ]
     );
@@ -847,6 +955,32 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
             </div>
             <button
               type="button"
+              aria-haspopup="menu"
+              title="Sort by"
+              onPointerDown={() => {
+                // The menu closes on mousedown, so remember whether this click should only close it.
+                sortMenuWasOpen.current = sortMenu !== null;
+              }}
+              onClick={(e) => {
+                if (sortMenuWasOpen.current) {
+                  sortMenuWasOpen.current = false;
+                  return;
+                }
+                const rect = e.currentTarget.getBoundingClientRect();
+                setSortMenu({ x: rect.left, y: rect.bottom + 4 });
+              }}
+              className="px-2.5 py-1.5 rounded-xl bg-[#1E2026] hover:bg-[#252831] border border-[#2A2D36] text-[12px] text-[#D1D5DB] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <ArrowUpDown className="w-3.5 h-3.5 text-[#7C8494]" />
+              Sort: {SORT_OPTIONS.find((o) => o.field === sortField)?.label}
+              {sortDir === "asc" ? (
+                <ArrowUp className="w-3 h-3 text-[var(--accent)]" />
+              ) : (
+                <ArrowDown className="w-3 h-3 text-[var(--accent)]" />
+              )}
+            </button>
+            <button
+              type="button"
               onClick={() => onSelectFiles(allSelected ? [] : sortedEntries)}
               className="px-2.5 py-1.5 rounded-xl bg-[#1E2026] hover:bg-[#252831] border border-[#2A2D36] text-[12px] text-[#D1D5DB] flex items-center gap-1.5 cursor-pointer"
             >
@@ -989,7 +1123,7 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
         )}
 
         {/* File List / Grid */}
-        <div className="flex-1 min-h-0 rounded-xl bg-[#1E2026] border border-[#2A2D36] overflow-hidden flex flex-col">
+        <div className="flex-1 min-h-0 rounded-xl bg-[#1E2026] border border-[#2A2D36] overflow-hidden flex flex-col @container">
           {/* Column Header Sorting Bar */}
           <div className="px-3.5 py-2 border-b border-[#2A2D36] text-[11px] font-semibold uppercase tracking-wider text-[#7C8494] flex items-center justify-between gap-3 select-none shrink-0 bg-[#1B1D22]/60">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -1023,36 +1157,24 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
             </div>
 
             <div className="flex items-center gap-4 shrink-0">
-              <button
-                type="button"
-                onClick={() => toggleSort("size")}
-                className={`w-20 flex items-center justify-end gap-1 hover:text-white cursor-pointer ${
-                  sortField === "size" ? "text-[#F1F3F5]" : ""
-                }`}
-              >
-                <span>Size</span>
-                {sortField === "size" &&
-                  (sortDir === "asc" ? (
-                    <ArrowUp className="w-3 h-3 text-[var(--accent)]" />
-                  ) : (
-                    <ArrowDown className="w-3 h-3 text-[var(--accent)]" />
-                  ))}
-              </button>
-              <button
-                type="button"
-                onClick={() => toggleSort("modified")}
-                className={`w-24 hidden sm:flex items-center justify-end gap-1 hover:text-white cursor-pointer ${
-                  sortField === "modified" ? "text-[#F1F3F5]" : ""
-                }`}
-              >
-                <span>Modified</span>
-                {sortField === "modified" &&
-                  (sortDir === "asc" ? (
-                    <ArrowUp className="w-3 h-3 text-[var(--accent)]" />
-                  ) : (
-                    <ArrowDown className="w-3 h-3 text-[var(--accent)]" />
-                  ))}
-              </button>
+              {COLUMNS.map((col) => (
+                <button
+                  key={col.field}
+                  type="button"
+                  onClick={() => toggleSort(col.field)}
+                  className={`${col.className} items-center justify-end gap-1 hover:text-white cursor-pointer ${
+                    sortField === col.field ? "text-[#F1F3F5]" : ""
+                  }`}
+                >
+                  <span>{col.label}</span>
+                  {sortField === col.field &&
+                    (sortDir === "asc" ? (
+                      <ArrowUp className="w-3 h-3 text-[var(--accent)]" />
+                    ) : (
+                      <ArrowDown className="w-3 h-3 text-[var(--accent)]" />
+                    ))}
+                </button>
+              ))}
             </div>
           </div>
 
@@ -1196,12 +1318,11 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
                       </div>
 
                       <div className="flex items-center gap-4 text-[11px] text-[#8B93A4] tabular-nums shrink-0">
-                        <span className="w-20 text-right">
-                          {entry.isDir ? "Folder" : formatBytes(entry.size)}
-                        </span>
-                        <span className="w-24 text-right hidden sm:inline">
-                          {formatTimeAgo(entry.modifiedMs)}
-                        </span>
+                        {COLUMNS.map((col) => (
+                          <span key={col.field} className={`${col.className} justify-end`}>
+                            <span className="truncate">{col.value(entry)}</span>
+                          </span>
+                        ))}
                       </div>
                     </div>
                   );
@@ -1210,6 +1331,15 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
             )}
           </div>
         </div>
+
+        {sortMenu && (
+          <ContextMenu
+            x={sortMenu.x}
+            y={sortMenu.y}
+            items={sortMenuItems}
+            onClose={() => setSortMenu(null)}
+          />
+        )}
 
         {/* Right-Click Context Menu */}
         {contextMenu && (
