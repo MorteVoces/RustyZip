@@ -32,6 +32,7 @@ where
             "--extract" => action = Some("extract"),
             "--extract-here" => action = Some("extract_here"),
             "--send-to-phone" => action = Some("send_to_phone"),
+            "--share-link" => action = Some("share_link"),
             "--inspect" => action = Some("inspect"),
             other if !other.starts_with('-') => paths.push(other.to_string()),
             _ => {}
@@ -105,6 +106,9 @@ pub fn run() {
         .setup(move |app| {
             // Layer 3 Auto-Restore: recover original display mode if PC crashed/rebooted in Phone Mode
             let _ = rpr_core::display::restore_display_mode_if_needed();
+
+            // Adds menu entries introduced after the user installed the Explorer menu
+            context_menu::add_missing_entries();
 
             let state = AppState::init(app.handle().clone(), startup_action, start_minimized);
             let auto_start = state.settings.lock().unwrap().auto_start_link;

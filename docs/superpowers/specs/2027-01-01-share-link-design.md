@@ -24,7 +24,7 @@
 ## Parts
 - `rust-core/src/share.rs` (feature `share`, desktop only, so the Android library is unchanged): links, HTTP server, Funnel process.
 - `desktop/src-tauri/src/commands/share_commands.rs`: Tauri commands.
-- `desktop/src/components/ShareLinkCard.tsx`: card in Phone Link, plus **Share via Link** in the Files right-click menu.
+- `desktop/src/components/ShareLinkCard.tsx`: the share card, shown in Phone Link and in a dialog (`ShareModal.tsx`) opened from the Files toolbar, right-click menu, Inspector, and the Windows Explorer menu (`--share-link`). Picking a folder opens Compress instead.
 
 ## Not included
 Folders, receiving files from others, links that survive a restart, Android.

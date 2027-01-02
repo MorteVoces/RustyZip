@@ -79,7 +79,7 @@ interface FilesViewProps {
   onExtractHere: (archivePath: string) => void;
   onConvertArchives: (archivePaths: string[]) => void;
   onSendToPhone: (paths: string[]) => void;
-  onShareViaLink: (paths: string[]) => void;
+  onShareViaLink: (paths: string[], hasFolder: boolean) => void;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
@@ -661,8 +661,8 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
             id: "share-link",
             label: "Share via Link",
             icon: Link2,
-            disabled: contextTargets.some((t) => t.isDir),
-            onClick: () => onShareViaLink(contextTargetPaths),
+            onClick: () =>
+              onShareViaLink(contextTargetPaths, contextTargets.some((t) => t.isDir)),
           },
         ]
       : [];
@@ -801,6 +801,16 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
               >
                 <Archive className="w-3.5 h-3.5" />
                 Compress
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onShareViaLink(selectedPaths, selectedEntries.some((e) => e.isDir))
+                }
+                className="px-2.5 py-1 rounded-lg bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[#E5E7EB] text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+              >
+                <Link2 className="w-3.5 h-3.5 text-[var(--accent)]" />
+                Share via Link
               </button>
               {selectedArchives.length === 1 && selectedEntries.length === 1 && (
                 <button
