@@ -36,6 +36,34 @@ mod win_impl {
         Ok(())
     }
 
+    const SHARE_VERB: &str = r"*\shell\RustyZipShareLink";
+
+    fn write_share_verb(classes: &RegKey) -> Result<(), String> {
+        let exe_quoted = current_exe_quoted()?;
+        write_shell_verb(
+            classes,
+            SHARE_VERB,
+            "Share via Link (RustyZip)",
+            &format!("{},0", exe_quoted),
+            &format!("{} --share-link \"%1\"", exe_quoted),
+        )
+    }
+
+    /// People who installed the menu before "Share via Link" existed get it without reinstalling.
+    pub fn add_missing_entries() {
+        if !is_context_menu_enabled() {
+            return;
+        }
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        if let Ok(classes) =
+            hkcu.open_subkey_with_flags(r"Software\Classes", KEY_READ | KEY_WRITE)
+        {
+            if classes.open_subkey_with_flags(SHARE_VERB, KEY_READ).is_err() {
+                let _ = write_share_verb(&classes);
+            }
+        }
+    }
+
     fn delete_shell_verb(classes: &RegKey, subkey_path: &str) {
         let _ = classes.delete_subkey_all(subkey_path);
     }
@@ -92,6 +120,8 @@ mod win_impl {
                 &cmd_send,
             )?;
 
+            write_share_verb(&classes)?;
+
             for ext in ARCHIVE_EXTS {
                 let path_here =
                     format!(r"SystemFileAssociations\{}\shell\RustyZipExtractHere", ext);
@@ -115,6 +145,7 @@ mod win_impl {
         } else {
             delete_shell_verb(&classes, r"*\shell\RustyZipCompress");
             delete_shell_verb(&classes, r"*\shell\RustyZipSendPhone");
+            delete_shell_verb(&classes, SHARE_VERB);
             delete_shell_verb(&classes, r"Directory\shell\RustyZipCompress");
             delete_shell_verb(&classes, r"Directory\shell\RustyZipSendPhone");
             for ext in ARCHIVE_EXTS {
@@ -131,6 +162,8 @@ mod win_impl {
 
 #[cfg(not(windows))]
 mod win_impl {
+    pub fn add_missing_entries() {}
+
     pub fn is_context_menu_enabled() -> bool {
         false
     }
@@ -140,4 +173,4 @@ mod win_impl {
     }
 }
 
-pub use win_impl::{is_context_menu_enabled, set_context_menu_enabled};
+pub use win_impl::{add_missing_entries, is_context_menu_enabled, set_context_menu_enabled};

@@ -5,7 +5,7 @@ All notable changes to **RustyZip** are documented in this file.
 ## [Unreleased]
 
 ### Added
-- **Share via Link (Windows Desktop):** Send files to anyone without uploading them first. Pick files in **Phone Link → Share via Link** (or right-click in **Files**), and the recipient downloads straight from your PC in a browser with nothing to install. Links last 1 hour, 24 hours or 7 days, take an optional password, can be stopped at any time, and interrupted downloads can resume. Uses Tailscale Funnel, which needs a one-time approval in your Tailscale account.
+- **Share via Link (Windows Desktop):** Send files to anyone without uploading them first. Pick files in **Phone Link → Share via Link** (or **Share via Link** in **Files** and in the Windows File Explorer right-click menu), and the recipient downloads straight from your PC in a browser with nothing to install. Links last 1 hour, 24 hours or 7 days, take an optional password, can be stopped at any time, and interrupted downloads can resume. Uses Tailscale Funnel, which needs a one-time approval in your Tailscale account.
 - **File Search (Windows Desktop):** The search box in **Files** now looks through the open folder and all its subfolders, not just the folder on screen. Results appear while it searches and show where each item is; right-click one and pick **Open File Location** to jump there.
 
 ### Fixed

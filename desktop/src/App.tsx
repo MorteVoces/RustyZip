@@ -55,6 +55,7 @@ import { Sidebar } from "./components/Sidebar";
 import { Inspector } from "./components/Inspector";
 import { CompressModal } from "./components/CompressModal";
 import { ExtractModal } from "./components/ExtractModal";
+import { ShareModal } from "./components/ShareModal";
 import { ConvertModal } from "./components/ConvertModal";
 import { DocumentViewerModal } from "./components/DocumentViewerModal";
 import { ConfirmDeleteModal } from "./components/ActionOverlays";
@@ -176,6 +177,8 @@ export function App() {
   const handleExtractHereRef = useRef<(archivePath: string) => Promise<void>>(async () => {});
   const [shareStatus, setShareStatus] = useState<ShareStatus | null>(null);
   const [shareDraft, setShareDraft] = useState<string[]>([]);
+  // Files picked in the share dialog; null while it is closed
+  const [shareModalPaths, setShareModalPaths] = useState<string[] | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const seenIncomingToastIdsRef = useRef<Set<string>>(new Set());
 
@@ -599,6 +602,9 @@ export function App() {
             `Opened ${getBaseName(incoming.paths[0])}. ${incoming.paths.length - 1} more archive(s) selected — right-click to batch extract.`
           );
         }
+      } else if (incoming.action === "share_link") {
+        // Explorer starts one process per selected file, so late ones join the open dialog
+        setShareModalPaths((prev) => [...new Set([...(prev ?? []), ...incoming.paths])]);
       } else if (incoming.action === "send_to_phone") {
         setActiveTab("phone-link");
         const peer = link?.trustedPeers?.[0];
@@ -615,6 +621,19 @@ export function App() {
           notify("Pair a phone first to send right-clicked files.", true);
         }
       }
+    },
+    [notify]
+  );
+
+  const handleShareViaLink = useCallback(
+    (paths: string[], hasFolder: boolean) => {
+      if (hasFolder) {
+        setCompressModalFormat("zip");
+        setCompressModalPaths(paths);
+        notify("A link can only hold files. Compress the folder here, then share the .zip.");
+        return;
+      }
+      setShareModalPaths(paths);
     },
     [notify]
   );
@@ -937,6 +956,11 @@ export function App() {
           setConvertModalPaths(null);
           return;
         }
+        if (shareModalPaths) {
+          e.preventDefault();
+          setShareModalPaths(null);
+          return;
+        }
         if (compressModalPaths) {
           e.preventDefault();
           setCompressModalPaths(null);
@@ -978,6 +1002,7 @@ export function App() {
           compressModalPaths ||
           extractModalPath ||
           convertModalPaths ||
+          shareModalPaths ||
           deleteConfirmPaths ||
           showPairModal ||
           filesViewRef.current?.hasOpenOverlay() ||
@@ -1076,6 +1101,7 @@ export function App() {
     openedArchivePath,
     selectedArchiveEntries.length,
     selectedFileItems.length,
+    shareModalPaths,
     showPairModal,
   ]);
 
@@ -1702,10 +1728,7 @@ export function App() {
               onExtractHere={(p) => void handleExtractHere(p)}
               onConvertArchives={(paths) => setConvertModalPaths(paths)}
               onSendToPhone={(paths) => void handleSendPathsToDefaultPhone(paths)}
-              onShareViaLink={(paths) => {
-                setShareDraft(paths);
-                setActiveTab("phone-link");
-              }}
+              onShareViaLink={handleShareViaLink}
               onNotify={notify}
             />
           )}
@@ -1862,6 +1885,7 @@ export function App() {
           archivesViewRef.current?.triggerRename()
         }
         onSendToPhone={(paths) => void handleSendPathsToDefaultPhone(paths)}
+        onShareViaLink={handleShareViaLink}
         onShredPaths={(paths) => void handleShredDirect(paths)}
         onOpenDrive={(mount) => {
           setFilesCurrentPath(mount);
@@ -1963,6 +1987,17 @@ export function App() {
           defaultMode={settings.defaultMode}
           onClose={() => setConvertModalPaths(null)}
           onStartConvert={(req) => void handleStartConvert(req)}
+        />
+      )}
+
+      {shareModalPaths && (
+        <ShareModal
+          status={shareStatus}
+          draft={shareModalPaths}
+          onChangeDraft={setShareModalPaths}
+          onStatusChanged={setShareStatus}
+          onNotify={notify}
+          onClose={() => setShareModalPaths(null)}
         />
       )}
 

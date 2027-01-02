@@ -14,7 +14,7 @@ const SECONDARY_BUTTON =
 const PRIMARY_BUTTON =
   "px-3 py-1.5 rounded-lg bg-[var(--accent-soft)] hover:bg-[var(--accent)]/25 border border-[var(--accent)]/40 text-[var(--accent)] text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50";
 
-interface ShareLinkCardProps {
+export interface ShareLinkCardProps {
   status: ShareStatus | null;
   draft: string[];
   onChangeDraft: (paths: string[]) => void;

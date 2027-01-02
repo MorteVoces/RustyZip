@@ -370,7 +370,7 @@ export interface DefaultPathsInfo {
 }
 
 export interface StartupAction {
-  action: "compress" | "extract" | "extract_here" | "send_to_phone" | "inspect";
+  action: "compress" | "extract" | "extract_here" | "send_to_phone" | "share_link" | "inspect";
   paths: string[];
 }
 
