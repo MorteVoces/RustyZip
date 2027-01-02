@@ -36,6 +36,7 @@ import {
   getParentDir,
   isDocumentPath,
   RUSTYZIP_DRAG_MIME,
+  searchTerms,
 } from "../../api/tauri";
 import type {
   DefaultPathsInfo,
@@ -85,6 +86,8 @@ interface FilesViewProps {
 
 type SortField = "name" | "size" | "modified";
 
+const SEARCH_DEBOUNCE_MS = 250;
+
 export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
   (
     {
@@ -125,6 +128,16 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
     const [renameTarget, setRenameTarget] = useState<FsEntry | null>(null);
 
     const searchInputRef = useRef<HTMLInputElement | null>(null);
+    const listRef = useRef<HTMLDivElement | null>(null);
+    const revealPathRef = useRef<string | null>(null);
+
+    const [found, setFound] = useState<FsEntry[]>([]);
+    const [searching, setSearching] = useState(false);
+    const [truncated, setTruncated] = useState(false);
+    const [searchRun, setSearchRun] = useState(0);
+    const terms = useMemo(() => searchTerms(filter), [filter]);
+    const termsKey = terms.join(" ");
+    const isSearch = terms.length > 0;
 
     const loadDir = useCallback(
       async (dir: string, reselectPath?: string) => {
@@ -133,6 +146,7 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
           const list = await api.listDirectory(dir);
           setEntries(list);
           setLastClickedIdx(null);
+          setSearchRun((n) => n + 1);
           if (reselectPath) {
             const match = list.find(
               (e) => e.path.toLowerCase() === reselectPath.toLowerCase()
@@ -149,19 +163,77 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
     );
 
     useEffect(() => {
+      setFilter("");
       if (currentPath) {
-        void loadDir(currentPath);
+        void loadDir(currentPath, revealPathRef.current ?? undefined);
       } else {
         setEntries([]);
       }
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [currentPath]);
 
+    useEffect(() => {
+      setFound([]);
+      setTruncated(false);
+      if (!currentPath || !termsKey) {
+        setSearching(false);
+        return;
+      }
+      setSearching(true);
+      let active = true;
+      let started = false;
+      const timer = window.setTimeout(() => {
+        started = true;
+        api
+          .searchFiles(currentPath, termsKey, (batch) => {
+            if (!active) return;
+            if (batch.entries.length > 0) {
+              setFound((prev) => [...prev, ...batch.entries]);
+            }
+            if (batch.done) {
+              setSearching(false);
+              setTruncated(batch.truncated);
+              // Rows are sorted now, so an old Shift+click anchor would point elsewhere.
+              setLastClickedIdx(null);
+            }
+          })
+          .catch((err) => {
+            if (!active) return;
+            setSearching(false);
+            onNotify(String(err), true);
+          });
+      }, SEARCH_DEBOUNCE_MS);
+      return () => {
+        active = false;
+        window.clearTimeout(timer);
+        if (started) void api.cancelFileSearch();
+      };
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [currentPath, termsKey, searchRun]);
+
+    // After "Open File Location", bring the selected item into view.
+    useEffect(() => {
+      const path = revealPathRef.current;
+      if (!path || !entries.some((e) => e.path === path)) return;
+      revealPathRef.current = null;
+      listRef.current
+        ?.querySelector('[data-selected="true"]')
+        ?.scrollIntoView({ block: "center" });
+    }, [entries, selectedPaths]);
+
     const sortedEntries = useMemo(() => {
-      const q = filter.trim().toLowerCase();
-      const base = q
-        ? entries.filter((e) => e.name.toLowerCase().includes(q))
-        : [...entries];
+      let base = [...entries];
+      if (terms.length > 0) {
+        const matches = (e: FsEntry) => {
+          const name = e.name.toLowerCase();
+          return terms.every((t) => name.includes(t));
+        };
+        const here = entries.filter(matches);
+        const herePaths = new Set(here.map((e) => e.path));
+        base = [...here, ...found.filter((e) => matches(e) && !herePaths.has(e.path))];
+        // Keep arrival order until the search ends, so rows do not move under the pointer.
+        if (searching) return base;
+      }
 
       base.sort((a, b) => {
         if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
@@ -185,7 +257,7 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
         return sortDir === "asc" ? cmp : -cmp;
       });
       return base;
-    }, [entries, filter, sortDir, sortField]);
+    }, [entries, found, searching, sortDir, sortField, terms]);
 
     const selectedEntries = useMemo(() => {
       if (selectedPaths.length === 0) return [];
@@ -266,6 +338,24 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
       },
       [onNavigatePath, onOpenArchive, onOpenDocument, onSelectFiles]
     );
+
+    const openFileLocation = (entry: FsEntry) => {
+      const parent = getParentDir(entry.path);
+      revealPathRef.current = entry.path;
+      if (parent.toLowerCase() === currentPath?.toLowerCase()) {
+        setFilter("");
+        void loadDir(parent, entry.path);
+      } else {
+        onNavigatePath(parent);
+      }
+    };
+
+    const locationLabel = (entry: FsEntry): string => {
+      const parent = getParentDir(entry.path);
+      const root = (currentPath ?? "").replace(/\\+$/, "");
+      const inside = parent.slice(root.length).replace(/^\\+/, "");
+      return inside || "This folder";
+    };
 
     const handleGoUp = useCallback(() => {
       if (!currentPath) return;
@@ -587,6 +677,16 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
               }
             },
           },
+          ...(isSearch && contextTargets.length === 1
+            ? [
+                {
+                  id: "open-location",
+                  label: "Open File Location",
+                  icon: FolderOpen,
+                  onClick: () => openFileLocation(contextTargets[0]),
+                } satisfies ContextMenuItem,
+              ]
+            : []),
           {
             id: "compress-rzx",
             label: "Compress to .rzx",
@@ -724,13 +824,21 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
                 type="text"
                 value={filter}
                 onChange={(e) => setFilter(e.target.value)}
-                placeholder="Filter folder (Ctrl+F)..."
+                onKeyDown={(e) => {
+                  if (e.key !== "Escape") return;
+                  if (filter) setFilter("");
+                  else e.currentTarget.blur();
+                }}
+                aria-label="Search this folder and its subfolders"
+                title="Searches this folder and its subfolders"
+                placeholder="Search files (Ctrl+F)..."
                 className="w-full bg-[#1E2026] border border-[#2A2D36] focus:border-[var(--accent)] rounded-xl pl-8 pr-7 py-1.5 text-[12px] text-[#F1F3F5] outline-none"
               />
               {filter && (
                 <button
                   type="button"
                   onClick={() => setFilter("")}
+                  aria-label="Clear search"
                   className="absolute right-2 top-1/2 -translate-y-1/2 text-[#7C8494] hover:text-white cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -854,6 +962,22 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
           </div>
         )}
 
+        {isSearch && (
+          <div
+            role="status"
+            className="px-1 text-[12px] text-[#8B93A4] flex items-center gap-1.5"
+          >
+            {searching && (
+              <RefreshCw className="w-3.5 h-3.5 animate-spin text-[var(--accent)]" />
+            )}
+            {searching
+              ? `Searching subfolders... ${sortedEntries.length} found`
+              : truncated
+              ? `Showing the first ${sortedEntries.length} results. Type more of the name to narrow it down.`
+              : `${sortedEntries.length} found in this folder and its subfolders`}
+          </div>
+        )}
+
         {/* File List / Grid */}
         <div className="flex-1 min-h-0 rounded-xl bg-[#1E2026] border border-[#2A2D36] overflow-hidden flex flex-col">
           {/* Column Header Sorting Bar */}
@@ -922,15 +1046,17 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto">
+          <div ref={listRef} className="flex-1 overflow-y-auto">
             {loading ? (
               <div className="p-8 text-center text-[13px] text-[#8B93A4]">
                 Loading folder...
               </div>
             ) : sortedEntries.length === 0 ? (
               <div className="p-8 text-center text-[13px] text-[#8B93A4]">
-                {filter.trim()
-                  ? "No items match your filter."
+                {isSearch
+                  ? searching
+                    ? "Searching..."
+                    : "No files or folders match your search."
                   : "This folder is empty."}
               </div>
             ) : viewMode === "grid" ? (
@@ -940,6 +1066,7 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
                   return (
                     <div
                       key={entry.path}
+                      data-selected={isSel}
                       draggable
                       onDragStart={(e) =>
                         e.dataTransfer.setData(
@@ -984,6 +1111,14 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
                       >
                         {entry.name}
                       </div>
+                      {isSearch && (
+                        <div
+                          className="text-[11px] text-[#8B93A4] truncate"
+                          title={entry.path}
+                        >
+                          {locationLabel(entry)}
+                        </div>
+                      )}
                       <div className="text-[11px] text-[#7C8494] mt-0.5 tabular-nums flex items-center justify-between gap-1">
                         <span>{entry.isDir ? "Folder" : formatBytes(entry.size)}</span>
                         <span>{formatTimeAgo(entry.modifiedMs)}</span>
@@ -999,6 +1134,7 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
                   return (
                     <div
                       key={entry.path}
+                      data-selected={isSel}
                       draggable
                       onDragStart={(e) =>
                         e.dataTransfer.setData(
@@ -1034,9 +1170,19 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
                         ) : (
                           <File className="w-4 h-4 text-[#8B93A4] shrink-0" />
                         )}
-                        <span className="text-[13px] text-[#F1F3F5] truncate">
-                          {entry.name}
-                        </span>
+                        <div className="min-w-0">
+                          <div className="text-[13px] text-[#F1F3F5] truncate">
+                            {entry.name}
+                          </div>
+                          {isSearch && (
+                            <div
+                              className="text-[11px] text-[#8B93A4] truncate"
+                              title={entry.path}
+                            >
+                              {locationLabel(entry)}
+                            </div>
+                          )}
+                        </div>
                       </div>
 
                       <div className="flex items-center gap-4 text-[11px] text-[#8B93A4] tabular-nums shrink-0">

@@ -35,6 +35,12 @@ export interface FsEntry {
   isArchive: boolean;
 }
 
+export interface FileSearchBatch {
+  entries: FsEntry[];
+  done: boolean;
+  truncated: boolean;
+}
+
 export interface ArchiveEntry {
   path: string;
   name: string;

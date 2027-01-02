@@ -33,6 +33,31 @@ fn modified_ms_from_meta(meta: &fs::Metadata) -> u64 {
         .unwrap_or(0)
 }
 
+pub(crate) fn fs_entry_from(item: &fs::DirEntry) -> Option<FsEntry> {
+    let meta = item.metadata().ok()?;
+    let entry_path = item.path();
+    let name = item.file_name().to_string_lossy().into_owned();
+    let is_dir = meta.is_dir();
+    let extension = if is_dir {
+        String::new()
+    } else {
+        entry_path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+    };
+    Some(FsEntry {
+        is_archive: !is_dir && is_archive_name(&name),
+        name,
+        path: entry_path.to_string_lossy().into_owned(),
+        is_dir,
+        size: if is_dir { 0 } else { meta.len() },
+        modified_ms: modified_ms_from_meta(&meta),
+        extension,
+    })
+}
+
 #[tauri::command]
 pub async fn list_drives() -> Result<Vec<DriveInfo>, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -96,34 +121,9 @@ pub async fn list_directory(path: String) -> Result<Vec<FsEntry>, String> {
 
         let mut entries = Vec::new();
         for item in read_dir.flatten() {
-            let entry_path = item.path();
-            let name = item.file_name().to_string_lossy().into_owned();
-            let meta = match item.metadata() {
-                Ok(m) => m,
-                Err(_) => continue,
-            };
-            let is_dir = meta.is_dir();
-            let size = if is_dir { 0 } else { meta.len() };
-            let extension = if is_dir {
-                String::new()
-            } else {
-                entry_path
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .to_ascii_lowercase()
-            };
-            let is_archive = !is_dir && is_archive_name(&name);
-
-            entries.push(FsEntry {
-                name,
-                path: entry_path.to_string_lossy().into_owned(),
-                is_dir,
-                size,
-                modified_ms: modified_ms_from_meta(&meta),
-                extension,
-                is_archive,
-            });
+            if let Some(entry) = fs_entry_from(&item) {
+                entries.push(entry);
+            }
         }
 
         entries.sort_by(|a, b| {
@@ -308,6 +308,16 @@ fn is_root_or_drive_path(path: &Path) -> bool {
     false
 }
 
+/// Search results can hold a folder together with items inside it. Deleting the folder already
+/// removes those items, so only the outermost paths are kept.
+fn drop_nested_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let all: HashSet<PathBuf> = paths.iter().cloned().collect();
+    paths
+        .into_iter()
+        .filter(|p| !p.ancestors().skip(1).any(|a| all.contains(a)))
+        .collect()
+}
+
 #[tauri::command]
 pub async fn delete_local_paths_cmd(paths: Vec<String>) -> Result<usize, String> {
     if paths.is_empty() {
@@ -327,6 +337,7 @@ pub async fn delete_local_paths_cmd(paths: Vec<String>) -> Result<usize, String>
             }
             targets.push(p);
         }
+        let targets = drop_nested_paths(targets);
 
         let mut deleted = 0usize;
         let mut errors = Vec::new();
@@ -435,4 +446,21 @@ pub async fn rename_local_path_cmd(path: String, new_name: String) -> Result<Str
     })
     .await
     .map_err(|e| format!("Rename task failed: {}", e))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_paths_are_dropped_but_siblings_with_a_shared_prefix_stay() {
+        let paths = ["/a/docs", "/a/docs/x/report.pdf", "/a/docs-old", "/b/report.pdf"]
+            .map(PathBuf::from)
+            .to_vec();
+        let kept = drop_nested_paths(paths);
+        assert_eq!(
+            kept,
+            ["/a/docs", "/a/docs-old", "/b/report.pdf"].map(PathBuf::from)
+        );
+    }
 }

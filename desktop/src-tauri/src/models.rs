@@ -37,6 +37,14 @@ pub struct FsEntry {
     pub is_archive: bool,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileSearchBatch {
+    pub entries: Vec<FsEntry>,
+    pub done: bool,
+    pub truncated: bool,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompressProRequest {
