@@ -2,10 +2,11 @@
 
 All notable changes to **RustyZip** are documented in this file.
 
-## [Unreleased]
+## [3.3.0] - 2027-01-02
 
 ### Added
 - **Share via Link (Windows Desktop):** Send files to anyone without uploading them first. Pick files in **Phone Link → Share via Link** (or **Share via Link** in **Files** and in the Windows File Explorer right-click menu), and the recipient downloads straight from your PC in a browser with nothing to install. Links last 1 hour, 24 hours or 7 days, take an optional password, can be stopped at any time, and interrupted downloads can resume. Uses Tailscale Funnel, which needs a one-time approval in your Tailscale account.
+- **Share via Link (Android):** Create the same links from your phone, both in **Files** and while browsing your PC's files, then copy or send them from the phone. Files on the PC are shared right away; files on the phone are copied to the PC first. The PC must be on, paired and running this version.
 - **File Search (Windows Desktop):** The search box in **Files** now looks through the open folder and all its subfolders, not just the folder on screen. Results appear while it searches and show where each item is; right-click one and pick **Open File Location** to jump there.
 - **Sort By (Windows Desktop):** Sort **Files** by name, type, size, date modified or date created, ascending or descending, in both the card and list view. The list view now has Type, Modified and Created columns, and RustyZip remembers the view and sort you picked.
 - **Drives in the Sidebar (Windows Desktop):** Every drive is one click away in the left sidebar, with how full it is.
