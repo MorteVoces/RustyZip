@@ -676,4 +676,25 @@
     <string name="update_summary_available_count">%1$d pembaruan tersedia</string>
     <string name="update_summary_rustyzip_label">RustyZip Android</string>
     <string name="update_no_addons_installed">Belum ada add-on pendamping terpasang (Artemis / RustDesk).</string>
+
+    <!-- v3.3.0 Share via Link -->
+    <string name="action_share_link">Bagikan lewat Link</string>
+    <string name="share_link_note_phone">File disalin ke %1$s dulu, lalu dibagikan dari sana. PC dan RustyZip harus tetap menyala selama orang mengunduh.</string>
+    <string name="share_link_note_pc">Siapa pun yang punya link bisa mengunduh. %1$s dan RustyZip harus tetap menyala selama orang mengunduh.</string>
+    <string name="share_link_expires">Link berlaku selama</string>
+    <string name="share_link_1_hour">1 jam</string>
+    <string name="share_link_24_hours">24 jam</string>
+    <string name="share_link_7_days">7 hari</string>
+    <string name="share_link_password">Password (opsional)</string>
+    <string name="share_link_password_hint">Minimal 4 karakter</string>
+    <string name="share_link_create">Buat Link</string>
+    <string name="share_link_uploading">Menyalin ke %1$s…</string>
+    <string name="share_link_creating">Membuat link…</string>
+    <string name="share_link_hide">Sembunyikan</string>
+    <string name="share_link_ready">Link siap</string>
+    <string name="share_link_ready_note">%1$s dan RustyZip harus tetap menyala. Link bisa dihentikan dari RustyZip di PC.</string>
+    <string name="share_link_copy">Salin Link</string>
+    <string name="share_link_send">Kirim Link</string>
+    <string name="share_link_transfer_busy">Masih ada transfer lain yang berjalan. Tunggu selesai, lalu coba lagi.</string>
+    <string name="share_link_upload_incomplete">Sebagian file belum sampai ke PC. Coba lagi.</string>
 </resources>

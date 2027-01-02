@@ -15,6 +15,7 @@ import type {
   DriveInfo,
   DuplicateScanResult,
   ExtractProResult,
+  FileSearchBatch,
   FsEntry,
   HubServiceSelection,
   LinkConfig,
@@ -26,6 +27,7 @@ import type {
   RemoteHubStatus,
   RepairArchiveResult,
   SearchArchivesResult,
+  ShareStatus,
   ShredResult,
   StartupAction,
   SurfaceMode,
@@ -95,6 +97,11 @@ export function getBaseName(p: string): string {
   const clean = p.replace(/[\\/]+$/, "");
   const parts = clean.split(/[\\/]/);
   return parts[parts.length - 1] || p;
+}
+
+/** Words that must all appear in a name. Keep in step with `search_terms` in search_commands.rs. */
+export function searchTerms(query: string): string[] {
+  return query.toLowerCase().split(/[\s*]+/).filter(Boolean);
 }
 
 export function getParentDir(p: string): string {
@@ -330,6 +337,19 @@ export const api = {
   listDrives: () => invoke<DriveInfo[]>("list_drives"),
 
   listDirectory: (path: string) => invoke<FsEntry[]>("list_directory", { path }),
+
+  /** Hits arrive through onBatch; the last batch has `done` set. Starting a search stops the previous one. */
+  searchFiles: (
+    root: string,
+    query: string,
+    onBatch: (batch: FileSearchBatch) => void
+  ) => {
+    const channel = new Channel<FileSearchBatch>();
+    channel.onmessage = onBatch;
+    return invoke<void>("search_files_cmd", { root, query, onBatch: channel });
+  },
+
+  cancelFileSearch: () => invoke<void>("cancel_file_search_cmd"),
 
   openInExplorer: (path: string) => invoke<void>("open_in_explorer_cmd", { path }),
 
@@ -709,6 +729,13 @@ export const api = {
       onProgress: channel,
     });
   },
+
+  getShareStatus: () => invoke<ShareStatus>("get_share_status_cmd"),
+
+  createShare: (paths: string[], expiresInSecs: number, password: string | null) =>
+    invoke<ShareStatus>("create_share_cmd", { request: { paths, expiresInSecs, password } }),
+
+  stopShare: (id: string) => invoke<ShareStatus>("stop_share_cmd", { id }),
 
   setPreventSleep: (prevent: boolean) =>
     invoke<void>("set_prevent_sleep_cmd", { prevent }),

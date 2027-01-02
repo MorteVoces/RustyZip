@@ -10,6 +10,8 @@ crate-type = ["cdylib", "rlib"]
 [features]
 default = ["rar"]
 rar = ["dep:unrar", "dep:unrar_sys", "dep:widestring"]
+# Desktop-only "Share via Link" HTTP server; left out of the Android library.
+share = ["dep:axum", "dep:futures-util", "tokio/net", "tokio/fs"]
 
 [dependencies]
 jni = "0.21"
@@ -43,6 +45,8 @@ iroh = { version = "1.7", default-features = false, features = ["portmapper"] }
 rustls = { version = "0.23", default-features = false, features = ["std"] }
 rustls-pq-rustcrypto = "0.1"
 aes-gcm = { version = "0.11", default-features = false, features = ["aes"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "form"], optional = true }
+futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "io-util"] }
 
 [target.'cfg(unix)'.dependencies]

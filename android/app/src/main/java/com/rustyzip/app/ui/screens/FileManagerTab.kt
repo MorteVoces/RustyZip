@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LibraryAdd
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Search
@@ -131,6 +132,7 @@ fun FileManagerTab(
     onCopySelected: (List<File>) -> Unit,
     onShareSelected: (List<File>) -> Unit,
     onSendToPc: (List<File>) -> Unit = {},
+    onShareLink: (List<File>) -> Unit = {},
     onRenameFile: (File) -> Unit,
     onDetailsFile: (File) -> Unit,
     onDeleteSelected: (List<File>) -> Unit,
@@ -535,6 +537,18 @@ fun FileManagerTab(
                         leadingIcon = { Icon(Icons.Default.FolderZip, null, Modifier.size(18.dp)) },
                         label = { Text(stringResource(R.string.action_compress)) }
                     )
+                    val shareable = remember(selectedPaths, filtered) {
+                        filtered.filter { it.file.absolutePath in selectedPaths && !it.isDir }.map { it.file }
+                    }
+                    AssistChip(
+                        enabled = shareable.isNotEmpty() && shareable.size == selectedPaths.size,
+                        onClick = {
+                            onShareLink(shareable)
+                            selectedPaths = emptySet()
+                        },
+                        leadingIcon = { Icon(Icons.Default.Link, null, Modifier.size(18.dp)) },
+                        label = { Text(stringResource(R.string.action_share_link)) }
+                    )
                     AssistChip(
                         onClick = {
                             val chosen = filtered.filter { it.file.absolutePath in selectedPaths }.map { it.file }
@@ -682,6 +696,7 @@ fun FileManagerTab(
                                 onCompress = { onCompressSelected(listOf(file), currentDir) },
                                 onShare = { onShareSelected(listOf(file)) },
                                 onSendToPc = { onSendToPc(listOf(file)) },
+                                onShareLink = { onShareLink(listOf(file)) },
                                 onMove = { onMoveSelected(listOf(file)) },
                                 onCopy = { onCopySelected(listOf(file)) },
                                 onRename = { onRenameFile(file) },
@@ -722,6 +737,7 @@ private fun FileRowCard(
     onCompress: () -> Unit,
     onShare: () -> Unit,
     onSendToPc: () -> Unit = {},
+    onShareLink: () -> Unit = {},
     onMove: () -> Unit,
     onCopy: () -> Unit,
     onRename: () -> Unit,
@@ -901,6 +917,14 @@ private fun FileRowCard(
                                 onClick = {
                                     menuExpanded = false
                                     onShare()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.action_share_link)) },
+                                leadingIcon = { Icon(Icons.Default.Link, null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onShareLink()
                                 }
                             )
                         }

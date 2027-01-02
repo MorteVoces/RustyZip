@@ -1370,7 +1370,9 @@ object NativeEngine {
         paths: List<String>? = null,
         outputPath: String? = null,
         format: String? = null,
-        mode: Int? = null
+        mode: Int? = null,
+        expiresInSecs: Long? = null,
+        password: String? = null
     ): LinkRemoteFsOpResult = withContext(Dispatchers.IO) {
         runCatching {
             val req = JSONObject().apply {
@@ -1387,6 +1389,8 @@ object NativeEngine {
                 if (!outputPath.isNullOrBlank()) put("outputPath", outputPath)
                 if (!format.isNullOrBlank()) put("format", format)
                 if (mode != null) put("mode", mode)
+                if (expiresInSecs != null) put("expiresInSecs", expiresInSecs)
+                if (!password.isNullOrEmpty()) put("password", password)
             }
             val raw = nativeLinkRemoteFsOp(req.toString())
             val obj = JSONObject(raw)

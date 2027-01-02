@@ -9,7 +9,7 @@ use tauri::{Emitter, Manager, RunEvent};
 
 use crate::commands::{
     addons_commands, archive_commands, doc_commands, fs_commands, hub_commands, link_commands,
-    mirror_commands, system_commands, toolkit_commands,
+    mirror_commands, search_commands, share_commands, system_commands, toolkit_commands,
 };
 use crate::models::StartupAction;
 use crate::state::AppState;
@@ -32,6 +32,7 @@ where
             "--extract" => action = Some("extract"),
             "--extract-here" => action = Some("extract_here"),
             "--send-to-phone" => action = Some("send_to_phone"),
+            "--share-link" => action = Some("share_link"),
             "--inspect" => action = Some("inspect"),
             other if !other.starts_with('-') => paths.push(other.to_string()),
             _ => {}
@@ -105,6 +106,9 @@ pub fn run() {
         .setup(move |app| {
             // Layer 3 Auto-Restore: recover original display mode if PC crashed/rebooted in Phone Mode
             let _ = rpr_core::display::restore_display_mode_if_needed();
+
+            // Adds menu entries introduced after the user installed the Explorer menu
+            context_menu::add_missing_entries();
 
             let state = AppState::init(app.handle().clone(), startup_action, start_minimized);
             let auto_start = state.settings.lock().unwrap().auto_start_link;
@@ -223,6 +227,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             fs_commands::list_drives,
             fs_commands::list_directory,
+            search_commands::search_files_cmd,
+            search_commands::cancel_file_search_cmd,
             fs_commands::open_in_explorer_cmd,
             fs_commands::scan_folder_archives_cmd,
             fs_commands::delete_local_paths_cmd,
@@ -301,6 +307,9 @@ pub fn run() {
             hub_commands::set_phone_display_mode_cmd,
             hub_commands::get_touch_prefs_cmd,
             hub_commands::set_touch_prefs_cmd,
+            share_commands::get_share_status_cmd,
+            share_commands::create_share_cmd,
+            share_commands::stop_share_cmd,
         ])
         .build(tauri::generate_context!())
         .expect("error while building RustyZip Desktop");
@@ -312,6 +321,7 @@ pub fn run() {
             if let Some(state) = app_handle.try_state::<AppState>() {
                 let _ = state.stop_link_server_internal();
                 state.stop_mirror_internal();
+                state.shares.stop_all();
             }
         }
     });

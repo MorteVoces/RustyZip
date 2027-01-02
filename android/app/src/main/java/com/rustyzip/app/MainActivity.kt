@@ -77,7 +77,10 @@ import com.rustyzip.app.core.PcLinkManager
 import com.rustyzip.app.core.PcLinkSettings
 import com.rustyzip.app.core.RprPrefs
 import com.rustyzip.app.core.SortBy
+import com.rustyzip.app.core.ShareLinkRequest
+import com.rustyzip.app.core.ShareLinkSession
 import com.rustyzip.app.core.StorageModule
+import com.rustyzip.app.core.canShareAsLink
 import com.rustyzip.app.ui.components.BatchCompressConfirmSheet
 import com.rustyzip.app.ui.components.BatchPackDraft
 import com.rustyzip.app.ui.components.CompressBottomSheet
@@ -93,6 +96,7 @@ import com.rustyzip.app.ui.components.NewFolderDialog
 import com.rustyzip.app.ui.components.PasswordVaultDialog
 import com.rustyzip.app.ui.components.ProgressDialog
 import com.rustyzip.app.ui.components.RenameDialog
+import com.rustyzip.app.ui.components.ShareLinkDialog
 import com.rustyzip.app.ui.screens.ActivePcTransferState
 import com.rustyzip.app.ui.screens.AppBackupScreen
 import com.rustyzip.app.ui.screens.ArchiveViewerScreen
@@ -690,6 +694,33 @@ class MainActivity : FragmentActivity() {
             }
         }
 
+        fun shareFilesViaLink(files: List<File>) {
+            if (!canShareAsLink(files)) return
+            scope.launch {
+                val (pc, cfg) = withContext(Dispatchers.IO) {
+                    PcLinkManager.getActivePc(this@MainActivity) to
+                        PcLinkManager.getSettings(this@MainActivity)
+                }
+                if (pc == null) {
+                    selectedTab = 3
+                    Toast.makeText(
+                        this@MainActivity,
+                        getString(R.string.send_to_pc_no_paired),
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@launch
+                }
+                ShareLinkSession.open(
+                    ShareLinkRequest(
+                        pc = pc,
+                        settings = cfg,
+                        names = files.map { it.name },
+                        phonePaths = files.map { it.absolutePath }
+                    )
+                )
+            }
+        }
+
         LaunchedEffect(pendingPcSendStage) {
             val staged = pendingPcSendStage ?: return@LaunchedEffect
             pendingPcSendStage = null
@@ -928,6 +959,7 @@ class MainActivity : FragmentActivity() {
                                     onCopySelected = { pendingCopyFiles = it },
                                     onShareSelected = { files -> shareFilesWithToast(files, expandSplit = false) },
                                     onSendToPc = { files -> sendFilesToActivePc(files) },
+                                    onShareLink = ::shareFilesViaLink,
                                     onRenameFile = { pendingRenameFile = it },
                                     onDetailsFile = { pendingDetailsFile = it },
                                     onDeleteSelected = {
@@ -1084,6 +1116,8 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
+            ShareLinkDialog()
+
             // Full-screen Remote PC File Explorer overlay
             AnimatedVisibility(
                 visible = remoteBrowserTarget != null,
@@ -1114,6 +1148,16 @@ class MainActivity : FragmentActivity() {
                         },
                         onTransferCompleted = {
                             pcTransferHistoryVersion++
+                        },
+                        onShareLink = { entries ->
+                            ShareLinkSession.open(
+                                ShareLinkRequest(
+                                    pc = pc,
+                                    settings = cfg,
+                                    names = entries.map { it.name },
+                                    pcPaths = entries.map { it.path }
+                                )
+                            )
                         },
                         onClose = { remoteBrowserTarget = null }
                     )

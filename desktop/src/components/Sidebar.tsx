@@ -8,12 +8,16 @@ import {
   Wifi,
   Wrench,
 } from "lucide-react";
-import type { LinkStatusResponse, NavTab } from "../types/rustyzip";
-import { RUSTYZIP_DRAG_MIME } from "../api/tauri";
+import type { DriveInfo, LinkStatusResponse, NavTab } from "../types/rustyzip";
+import { formatBytes, RUSTYZIP_DRAG_MIME } from "../api/tauri";
 
 interface SidebarProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
+  drives: DriveInfo[];
+  /** Folder open in Files, or null when another tab or the drive overview is showing. */
+  openPath: string | null;
+  onOpenDrive: (drive: DriveInfo) => void;
   linkStatus: LinkStatusResponse | null;
   phonePillRef: React.RefObject<HTMLButtonElement | null>;
   isPhoneDropHovered: boolean;
@@ -36,6 +40,9 @@ const SECONDARY_TABS: Array<{ id: NavTab; label: string; icon: React.ComponentTy
 export const Sidebar: React.FC<SidebarProps> = ({
   activeTab,
   onSelectTab,
+  drives,
+  openPath,
+  onOpenDrive,
   linkStatus,
   phonePillRef,
   isPhoneDropHovered,
@@ -112,9 +119,46 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   };
 
+  const renderDrive = (drive: DriveInfo) => {
+    const letter = drive.mountPoint.replace(/\\+$/, "");
+    const isActive = Boolean(
+      openPath?.toLowerCase().startsWith(letter.toLowerCase())
+    );
+    const free = `${formatBytes(drive.availableBytes)} free of ${formatBytes(drive.totalBytes)}`;
+    return (
+      <button
+        key={drive.mountPoint}
+        type="button"
+        onClick={() => onOpenDrive(drive)}
+        title={`${letter} ${free}`}
+        className={`w-full px-3 py-2 rounded-xl text-left transition-colors duration-150 cursor-pointer ${
+          isActive
+            ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+            : "text-[#9CA3AF] hover:text-[#F1F3F5] hover:bg-white/[0.04]"
+        }`}
+      >
+        <span className="flex items-center gap-2 text-[12px] font-medium">
+          <span className="shrink-0">{letter}</span>
+          <span className="truncate flex-1">{drive.name || "Local Disk"}</span>
+          <span className="shrink-0 text-[11px] font-normal text-[#7C8494] tabular-nums">
+            {drive.usagePercent.toFixed(0)}%
+          </span>
+        </span>
+        <span className="mt-1.5 block h-1 rounded-full bg-[#2A2D36] overflow-hidden">
+          <span
+            className={`block h-full rounded-full ${
+              drive.usagePercent >= 90 ? "bg-red-500" : "bg-[var(--accent)]"
+            }`}
+            style={{ width: `${Math.min(100, Math.max(0, drive.usagePercent))}%` }}
+          />
+        </span>
+      </button>
+    );
+  };
+
   return (
     <aside className="w-[216px] shrink-0 bg-[#1B1D22] border-r border-[#2A2D36] flex flex-col justify-between select-none transition-colors duration-150">
-      <div>
+      <div className="min-h-0 overflow-y-auto">
         {/* Navigation */}
         <nav className="px-3 pt-3.5 space-y-1">
           {PRIMARY_TABS.map(renderNavItem)}
@@ -122,6 +166,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="my-3 border-t border-[#2A2D36]" />
 
           {SECONDARY_TABS.map(renderNavItem)}
+
+          {drives.length > 0 && (
+            <>
+              <div className="my-3 border-t border-[#2A2D36]" />
+              <h2 className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-[#7C8494]">
+                Drives
+              </h2>
+              {drives.map(renderDrive)}
+            </>
+          )}
         </nav>
       </div>
 

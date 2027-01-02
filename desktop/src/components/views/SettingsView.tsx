@@ -463,7 +463,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-4">
           <p className="text-[12px] text-[#8B93A4] flex-1 min-w-[220px]">
             Adds <span className="text-[#D1D5DB]">Compress with RustyZip</span>,{" "}
-            <span className="text-[#D1D5DB]">Extract with RustyZip</span>, and{" "}
+            <span className="text-[#D1D5DB]">Extract with RustyZip</span>,{" "}
+            <span className="text-[#D1D5DB]">Share via Link (RustyZip)</span>, and{" "}
             <span className="text-[#D1D5DB]">Send to Phone (RustyZip)</span> to HKCU registry
             without requiring UAC admin prompts.
           </p>

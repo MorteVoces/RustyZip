@@ -41,6 +41,7 @@ import {
 } from "../../api/tauri";
 import { MirrorPhoneCard } from "../MirrorPhoneCard";
 import { AddonsSection } from "../AddonsSection";
+import { ShareLinkCard } from "../ShareLinkCard";
 import { RemoteHubCard } from "../RemoteHubCard";
 import type {
   ArchiveEntry,
@@ -48,6 +49,7 @@ import type {
   LinkConfig,
   LinkStatusResponse,
   RemoteArchiveItem,
+  ShareStatus,
   TrustedPeer,
 } from "../../types/rustyzip";
 
@@ -68,6 +70,10 @@ interface PhoneLinkViewProps {
   onSendFilesToPeer: (peerAddr: string, secretHex: string, route: string, paths: string[]) => Promise<void>;
   onSelectPeerForInspector: (peer: TrustedPeer) => void;
   onOpenInApp?: (path: string) => void;
+  shareStatus: ShareStatus | null;
+  shareDraft: string[];
+  onChangeShareDraft: (paths: string[]) => void;
+  onShareStatusChanged: (status: ShareStatus) => void;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
@@ -88,6 +94,10 @@ export const PhoneLinkView: React.FC<PhoneLinkViewProps> = ({
   onSendFilesToPeer,
   onSelectPeerForInspector,
   onOpenInApp,
+  shareStatus,
+  shareDraft,
+  onChangeShareDraft,
+  onShareStatusChanged,
   onNotify,
 }) => {
   const [qrDataUrl, setQrDataUrl] = useState<string>("");
@@ -623,6 +633,15 @@ export const PhoneLinkView: React.FC<PhoneLinkViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Send files to people without RustyZip (Tailscale Funnel) */}
+      <ShareLinkCard
+        status={shareStatus}
+        draft={shareDraft}
+        onChangeDraft={onChangeShareDraft}
+        onStatusChanged={onShareStatusChanged}
+        onNotify={onNotify}
+      />
 
       {/* Mirror & Remote Control (scrcpy + Auto-USB Direct) */}
       <MirrorPhoneCard

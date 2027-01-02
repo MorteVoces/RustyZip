@@ -17,6 +17,7 @@ import {
   Radio,
   RefreshCw,
   Search,
+  Link2,
   Send,
   Share2,
   ShieldCheck,
@@ -49,6 +50,7 @@ interface InspectorProps {
   onDeleteSelectedArchiveEntries: () => void;
   onRenameSelectedArchiveEntry: () => void;
   onSendToPhone: (paths: string[]) => void;
+  onShareViaLink: (paths: string[], hasFolder: boolean) => void;
   onShredPaths: (paths: string[]) => void;
   onOpenDrive: (mountPoint: string) => void;
   onSearchDriveArchives: (mountPoint: string) => void;
@@ -123,6 +125,7 @@ export const Inspector: React.FC<InspectorProps> = ({
   onDeleteSelectedArchiveEntries,
   onRenameSelectedArchiveEntry,
   onSendToPhone,
+  onShareViaLink,
   onShredPaths,
   onOpenDrive,
   onSearchDriveArchives,
@@ -318,6 +321,11 @@ export const Inspector: React.FC<InspectorProps> = ({
             label="Send to Phone"
             onClick={() => onSendToPhone([p])}
           />
+          <ActionButton
+            icon={Link2}
+            label="Share via Link"
+            onClick={() => onShareViaLink([p], false)}
+          />
 
           <button
             type="button"
@@ -416,6 +424,11 @@ export const Inspector: React.FC<InspectorProps> = ({
             icon={Send}
             label="Send to Phone"
             onClick={() => onSendToPhone(paths)}
+          />
+          <ActionButton
+            icon={Link2}
+            label="Share via Link"
+            onClick={() => onShareViaLink(paths, context.items.some((i) => i.isDir))}
           />
 
           <button

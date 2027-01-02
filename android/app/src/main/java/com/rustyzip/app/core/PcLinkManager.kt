@@ -1693,6 +1693,26 @@ object PcLinkManager {
         )
     }
 
+    /** Publishes files on the PC as a link; `resultPath` is the URL. */
+    suspend fun createShareLink(
+        pc: PairedPc,
+        paths: List<String>,
+        expiresInSecs: Long,
+        password: String?,
+        settings: PcLinkSettings = PcLinkSettings(),
+        context: Context? = null
+    ): LinkRemoteFsOpResult = withContext(Dispatchers.IO) {
+        val (addr, _) = resolveRouteForOperation(context, pc, settings)
+        NativeEngine.linkRemoteFsOp(
+            addr = addr,
+            secretHex = pc.secretHex,
+            op = "share",
+            paths = paths,
+            expiresInSecs = expiresInSecs,
+            password = password
+        )
+    }
+
     suspend fun getRemoteDisplayMode(
         context: Context,
         pc: PairedPc,

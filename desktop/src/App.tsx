@@ -47,6 +47,7 @@ import type {
   StartupAction,
   SurfaceMode,
   TrustedPeer,
+  ShareStatus,
 } from "./types/rustyzip";
 import { TitleBar } from "./components/TitleBar";
 import { CommandPalette } from "./components/CommandPalette";
@@ -54,6 +55,7 @@ import { Sidebar } from "./components/Sidebar";
 import { Inspector } from "./components/Inspector";
 import { CompressModal } from "./components/CompressModal";
 import { ExtractModal } from "./components/ExtractModal";
+import { ShareModal } from "./components/ShareModal";
 import { ConvertModal } from "./components/ConvertModal";
 import { DocumentViewerModal } from "./components/DocumentViewerModal";
 import { ConfirmDeleteModal } from "./components/ActionOverlays";
@@ -90,13 +92,18 @@ const DEFAULT_SETTINGS: DesktopSettings = {
 
 export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>("home");
-  const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
+  const [viewMode, setViewMode] = useState<"grid" | "list">(() =>
+    localStorage.getItem("rustyzip.viewMode") === "list" ? "list" : "grid"
+  );
+  useEffect(() => {
+    localStorage.setItem("rustyzip.viewMode", viewMode);
+  }, [viewMode]);
 
   // Core state
   const [drives, setDrives] = useState<DriveInfo[]>([]);
   const [defaultPaths, setDefaultPaths] = useState<DefaultPathsInfo | null>(null);
   const [settings, setSettings] = useState<DesktopSettings>(DEFAULT_SETTINGS);
-  const [appVersion, setAppVersion] = useState<string>("3.2.0");
+  const [appVersion, setAppVersion] = useState<string>("3.3.0");
   const [updateInfo, setUpdateInfo] = useState<GitHubUpdateInfo | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [addonUpdates, setAddonUpdates] = useState<AddonUpdateInfo[] | null>(null);
@@ -173,6 +180,10 @@ export function App() {
     ) => Promise<void>
   >(async () => {});
   const handleExtractHereRef = useRef<(archivePath: string) => Promise<void>>(async () => {});
+  const [shareStatus, setShareStatus] = useState<ShareStatus | null>(null);
+  const [shareDraft, setShareDraft] = useState<string[]>([]);
+  // Files picked in the share dialog; null while it is closed
+  const [shareModalPaths, setShareModalPaths] = useState<string[] | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const seenIncomingToastIdsRef = useRef<Set<string>>(new Set());
 
@@ -209,6 +220,13 @@ export function App() {
       notify(String(err), true);
     }
   }, [notify]);
+
+  // A USB drive may have come or gone while another window was in front.
+  useEffect(() => {
+    const onFocus = () => void refreshDrives();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [refreshDrives]);
 
   const refreshLinkStatus = useCallback(async () => {
     try {
@@ -481,8 +499,19 @@ export function App() {
     };
   }, []);
 
-  // Prevent Windows sleep while a job or active incoming/outgoing transfer is running
+  // Share links: progress, expiry and tunnel state change on their own, and a phone can add links
+  const hasActiveShares = (shareStatus?.shares.length ?? 0) > 0;
+  useEffect(() => {
+    const refresh = () =>
+      void api.getShareStatus().then(setShareStatus).catch(() => {});
+    refresh();
+    const timer = window.setInterval(refresh, hasActiveShares ? 2000 : 10000);
+    return () => window.clearInterval(timer);
+  }, [hasActiveShares]);
+
+  // Prevent Windows sleep while a job, transfer or share link is active
   const shouldPreventSleep =
+    hasActiveShares ||
     Boolean(activeJob) ||
     Boolean(
       linkStatus?.transfers?.some((t) => t.status === "in_progress" || t.status === "resuming")
@@ -584,6 +613,9 @@ export function App() {
             `Opened ${getBaseName(incoming.paths[0])}. ${incoming.paths.length - 1} more archive(s) selected — right-click to batch extract.`
           );
         }
+      } else if (incoming.action === "share_link") {
+        // Explorer starts one process per selected file, so late ones join the open dialog
+        setShareModalPaths((prev) => [...new Set([...(prev ?? []), ...incoming.paths])]);
       } else if (incoming.action === "send_to_phone") {
         setActiveTab("phone-link");
         const peer = link?.trustedPeers?.[0];
@@ -600,6 +632,19 @@ export function App() {
           notify("Pair a phone first to send right-clicked files.", true);
         }
       }
+    },
+    [notify]
+  );
+
+  const handleShareViaLink = useCallback(
+    (paths: string[], hasFolder: boolean) => {
+      if (hasFolder) {
+        setCompressModalFormat("zip");
+        setCompressModalPaths(paths);
+        notify("A link can only hold files. Compress the folder here, then share the .zip.");
+        return;
+      }
+      setShareModalPaths(paths);
     },
     [notify]
   );
@@ -652,7 +697,7 @@ export function App() {
         api.getDesktopSettings(),
         api.getContextMenuStatus(),
         api.getLinkStatus(),
-        api.getAppVersion().catch(() => "3.2.0"),
+        api.getAppVersion().catch(() => "3.3.0"),
       ]);
       setDrives(drv);
       setDefaultPaths(paths);
@@ -922,6 +967,11 @@ export function App() {
           setConvertModalPaths(null);
           return;
         }
+        if (shareModalPaths) {
+          e.preventDefault();
+          setShareModalPaths(null);
+          return;
+        }
         if (compressModalPaths) {
           e.preventDefault();
           setCompressModalPaths(null);
@@ -963,6 +1013,7 @@ export function App() {
           compressModalPaths ||
           extractModalPath ||
           convertModalPaths ||
+          shareModalPaths ||
           deleteConfirmPaths ||
           showPairModal ||
           filesViewRef.current?.hasOpenOverlay() ||
@@ -1061,6 +1112,7 @@ export function App() {
     openedArchivePath,
     selectedArchiveEntries.length,
     selectedFileItems.length,
+    shareModalPaths,
     showPairModal,
   ]);
 
@@ -1484,6 +1536,14 @@ export function App() {
         <Sidebar
           activeTab={activeTab}
           onSelectTab={setActiveTab}
+          drives={drives}
+          openPath={activeTab === "files" ? filesCurrentPath : null}
+          onOpenDrive={(drv) => {
+            setSelectedDrive(drv);
+            setSelectedFileItems([]);
+            setFilesCurrentPath(drv.mountPoint);
+            setActiveTab("files");
+          }}
           linkStatus={linkStatus}
           phonePillRef={phonePillRef}
           isPhoneDropHovered={isPhonePillDropHovered}
@@ -1687,6 +1747,7 @@ export function App() {
               onExtractHere={(p) => void handleExtractHere(p)}
               onConvertArchives={(paths) => setConvertModalPaths(paths)}
               onSendToPhone={(paths) => void handleSendPathsToDefaultPhone(paths)}
+              onShareViaLink={handleShareViaLink}
               onNotify={notify}
             />
           )}
@@ -1741,6 +1802,10 @@ export function App() {
               }}
               onSelectPeerForInspector={(peer) => setInspectorPeer(peer)}
               onOpenInApp={openPathInApp}
+              shareStatus={shareStatus}
+              shareDraft={shareDraft}
+              onChangeShareDraft={setShareDraft}
+              onShareStatusChanged={setShareStatus}
               onNotify={notify}
             />
           )}
@@ -1839,6 +1904,7 @@ export function App() {
           archivesViewRef.current?.triggerRename()
         }
         onSendToPhone={(paths) => void handleSendPathsToDefaultPhone(paths)}
+        onShareViaLink={handleShareViaLink}
         onShredPaths={(paths) => void handleShredDirect(paths)}
         onOpenDrive={(mount) => {
           setFilesCurrentPath(mount);
@@ -1940,6 +2006,17 @@ export function App() {
           defaultMode={settings.defaultMode}
           onClose={() => setConvertModalPaths(null)}
           onStartConvert={(req) => void handleStartConvert(req)}
+        />
+      )}
+
+      {shareModalPaths && (
+        <ShareModal
+          status={shareStatus}
+          draft={shareModalPaths}
+          onChangeDraft={setShareModalPaths}
+          onStatusChanged={setShareStatus}
+          onNotify={notify}
+          onClose={() => setShareModalPaths(null)}
         />
       )}
 

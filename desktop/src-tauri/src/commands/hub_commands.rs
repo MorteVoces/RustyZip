@@ -73,7 +73,7 @@ fn unique_temp_path(prefix: &str, ext: &str) -> PathBuf {
     std::env::temp_dir().join(format!("{prefix}-{pid}-{ts}-{seq}.{ext}"))
 }
 
-fn find_tailscale_exe() -> Option<PathBuf> {
+pub(crate) fn find_tailscale_exe() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
         let mut candidates = vec![PathBuf::from(r"C:\Program Files\Tailscale\tailscale.exe")];

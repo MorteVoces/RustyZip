@@ -11,6 +11,8 @@ import {
   Archive,
   ArrowDown,
   ArrowUp,
+  ArrowUpDown,
+  Check,
   CheckSquare,
   ChevronRight,
   Edit3,
@@ -23,6 +25,7 @@ import {
   HardDrive,
   RefreshCw,
   Search,
+  Link2,
   Send,
   Square,
   Trash2,
@@ -35,6 +38,7 @@ import {
   getParentDir,
   isDocumentPath,
   RUSTYZIP_DRAG_MIME,
+  searchTerms,
 } from "../../api/tauri";
 import type {
   DefaultPathsInfo,
@@ -78,10 +82,78 @@ interface FilesViewProps {
   onExtractHere: (archivePath: string) => void;
   onConvertArchives: (archivePaths: string[]) => void;
   onSendToPhone: (paths: string[]) => void;
+  onShareViaLink: (paths: string[], hasFolder: boolean) => void;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
-type SortField = "name" | "size" | "modified";
+type SortField = "name" | "type" | "size" | "modified" | "created";
+type SortDir = "asc" | "desc";
+
+const SORT_OPTIONS: Array<{ field: SortField; label: string }> = [
+  { field: "name", label: "Name" },
+  { field: "type", label: "Type" },
+  { field: "size", label: "Size" },
+  { field: "modified", label: "Date modified" },
+  { field: "created", label: "Date created" },
+];
+
+// Narrow windows drop the less important columns first. Headers and rows share these widths.
+const COLUMNS: Array<{
+  field: SortField;
+  label: string;
+  className: string;
+  value: (e: FsEntry) => string;
+}> = [
+  { field: "type", label: "Type", className: "w-16 hidden @lg:flex", value: typeLabel },
+  {
+    field: "size",
+    label: "Size",
+    className: "w-20 flex",
+    value: (e) => (e.isDir ? "—" : formatBytes(e.size)),
+  },
+  {
+    field: "modified",
+    label: "Modified",
+    className: "w-32 hidden @md:flex",
+    value: (e) => formatDateTime(e.modifiedMs),
+  },
+  {
+    field: "created",
+    label: "Created",
+    className: "w-32 hidden @3xl:flex",
+    value: (e) => formatDateTime(e.createdMs),
+  },
+];
+
+const Blank: React.FC<{ className?: string }> = ({ className }) => (
+  <span className={className} />
+);
+
+function typeLabel(e: FsEntry): string {
+  if (e.isDir) return "Folder";
+  return e.extension ? e.extension.toUpperCase() : "File";
+}
+
+function formatDateTime(ms: number): string {
+  if (!ms) return "—";
+  return new Date(ms).toLocaleString(undefined, {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+const SORT_STORAGE_KEY = "rustyzip.files.sort";
+
+function loadSort(): { field: SortField; dir: SortDir } {
+  const [field, dir] = (localStorage.getItem(SORT_STORAGE_KEY) ?? "").split(":");
+  const known = SORT_OPTIONS.find((o) => o.field === field);
+  return { field: known?.field ?? "name", dir: dir === "desc" ? "desc" : "asc" };
+}
+
+const SEARCH_DEBOUNCE_MS = 250;
 
 export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
   (
@@ -101,6 +173,7 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
       onExtractHere,
       onConvertArchives,
       onSendToPhone,
+      onShareViaLink,
       onNotify,
     },
     ref
@@ -109,8 +182,10 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
     const [loading, setLoading] = useState(false);
     const [mutating, setMutating] = useState(false);
     const [filter, setFilter] = useState("");
-    const [sortField, setSortField] = useState<SortField>("name");
-    const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
+    const [sortField, setSortField] = useState<SortField>(() => loadSort().field);
+    const [sortDir, setSortDir] = useState<SortDir>(() => loadSort().dir);
+    const [sortMenu, setSortMenu] = useState<{ x: number; y: number } | null>(null);
+    const sortMenuWasOpen = useRef(false);
     const [lastClickedIdx, setLastClickedIdx] = useState<number | null>(null);
 
     const [contextMenu, setContextMenu] = useState<{
@@ -122,6 +197,16 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
     const [renameTarget, setRenameTarget] = useState<FsEntry | null>(null);
 
     const searchInputRef = useRef<HTMLInputElement | null>(null);
+    const listRef = useRef<HTMLDivElement | null>(null);
+    const revealPathRef = useRef<string | null>(null);
+
+    const [found, setFound] = useState<FsEntry[]>([]);
+    const [searching, setSearching] = useState(false);
+    const [truncated, setTruncated] = useState(false);
+    const [searchRun, setSearchRun] = useState(0);
+    const terms = useMemo(() => searchTerms(filter), [filter]);
+    const termsKey = terms.join(" ");
+    const isSearch = terms.length > 0;
 
     const loadDir = useCallback(
       async (dir: string, reselectPath?: string) => {
@@ -130,6 +215,7 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
           const list = await api.listDirectory(dir);
           setEntries(list);
           setLastClickedIdx(null);
+          setSearchRun((n) => n + 1);
           if (reselectPath) {
             const match = list.find(
               (e) => e.path.toLowerCase() === reselectPath.toLowerCase()
@@ -146,19 +232,77 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
     );
 
     useEffect(() => {
+      setFilter("");
       if (currentPath) {
-        void loadDir(currentPath);
+        void loadDir(currentPath, revealPathRef.current ?? undefined);
       } else {
         setEntries([]);
       }
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [currentPath]);
 
+    useEffect(() => {
+      setFound([]);
+      setTruncated(false);
+      if (!currentPath || !termsKey) {
+        setSearching(false);
+        return;
+      }
+      setSearching(true);
+      let active = true;
+      let started = false;
+      const timer = window.setTimeout(() => {
+        started = true;
+        api
+          .searchFiles(currentPath, termsKey, (batch) => {
+            if (!active) return;
+            if (batch.entries.length > 0) {
+              setFound((prev) => [...prev, ...batch.entries]);
+            }
+            if (batch.done) {
+              setSearching(false);
+              setTruncated(batch.truncated);
+              // Rows are sorted now, so an old Shift+click anchor would point elsewhere.
+              setLastClickedIdx(null);
+            }
+          })
+          .catch((err) => {
+            if (!active) return;
+            setSearching(false);
+            onNotify(String(err), true);
+          });
+      }, SEARCH_DEBOUNCE_MS);
+      return () => {
+        active = false;
+        window.clearTimeout(timer);
+        if (started) void api.cancelFileSearch();
+      };
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [currentPath, termsKey, searchRun]);
+
+    // After "Open File Location", bring the selected item into view.
+    useEffect(() => {
+      const path = revealPathRef.current;
+      if (!path || !entries.some((e) => e.path === path)) return;
+      revealPathRef.current = null;
+      listRef.current
+        ?.querySelector('[data-selected="true"]')
+        ?.scrollIntoView({ block: "center" });
+    }, [entries, selectedPaths]);
+
     const sortedEntries = useMemo(() => {
-      const q = filter.trim().toLowerCase();
-      const base = q
-        ? entries.filter((e) => e.name.toLowerCase().includes(q))
-        : [...entries];
+      let base = [...entries];
+      if (terms.length > 0) {
+        const matches = (e: FsEntry) => {
+          const name = e.name.toLowerCase();
+          return terms.every((t) => name.includes(t));
+        };
+        const here = entries.filter(matches);
+        const herePaths = new Set(here.map((e) => e.path));
+        base = [...here, ...found.filter((e) => matches(e) && !herePaths.has(e.path))];
+        // Keep arrival order until the search ends, so rows do not move under the pointer.
+        if (searching) return base;
+      }
 
       base.sort((a, b) => {
         if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
@@ -168,6 +312,10 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
             sensitivity: "base",
             numeric: true,
           });
+        } else if (sortField === "type") {
+          cmp = a.extension.localeCompare(b.extension);
+        } else if (sortField === "created") {
+          cmp = a.createdMs - b.createdMs;
         } else if (sortField === "size") {
           cmp = a.size - b.size;
         } else {
@@ -182,7 +330,7 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
         return sortDir === "asc" ? cmp : -cmp;
       });
       return base;
-    }, [entries, filter, sortDir, sortField]);
+    }, [entries, found, searching, sortDir, sortField, terms]);
 
     const selectedEntries = useMemo(() => {
       if (selectedPaths.length === 0) return [];
@@ -207,14 +355,44 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
       return out;
     }, [currentPath]);
 
-    const toggleSort = (field: SortField) => {
-      if (sortField === field) {
-        setSortDir((d) => (d === "asc" ? "desc" : "asc"));
-      } else {
-        setSortField(field);
-        setSortDir(field === "name" ? "asc" : "desc");
-      }
+    const applySort = (field: SortField, dir: SortDir) => {
+      setSortField(field);
+      setSortDir(dir);
+      setLastClickedIdx(null);
+      localStorage.setItem(SORT_STORAGE_KEY, `${field}:${dir}`);
     };
+
+    const defaultDir = (field: SortField): SortDir =>
+      field === "name" || field === "type" ? "asc" : "desc";
+
+    const toggleSort = (field: SortField) => {
+      if (sortField !== field) applySort(field, defaultDir(field));
+      else applySort(field, sortDir === "asc" ? "desc" : "asc");
+    };
+
+    const sortMenuItems: ContextMenuItem[] = [
+      ...SORT_OPTIONS.map((o) => ({
+        id: o.field,
+        label: o.label,
+        icon: sortField === o.field ? Check : Blank,
+        onClick: () => {
+          if (o.field !== sortField) applySort(o.field, defaultDir(o.field));
+        },
+      })),
+      {
+        id: "asc",
+        label: "Ascending",
+        icon: sortDir === "asc" ? Check : Blank,
+        dividerBefore: true,
+        onClick: () => applySort(sortField, "asc"),
+      },
+      {
+        id: "desc",
+        label: "Descending",
+        icon: sortDir === "desc" ? Check : Blank,
+        onClick: () => applySort(sortField, "desc"),
+      },
+    ];
 
     const handleRowClick = (entry: FsEntry, idx: number, e: React.MouseEvent) => {
       setContextMenu(null);
@@ -263,6 +441,24 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
       },
       [onNavigatePath, onOpenArchive, onOpenDocument, onSelectFiles]
     );
+
+    const openFileLocation = (entry: FsEntry) => {
+      const parent = getParentDir(entry.path);
+      revealPathRef.current = entry.path;
+      if (parent.toLowerCase() === currentPath?.toLowerCase()) {
+        setFilter("");
+        void loadDir(parent, entry.path);
+      } else {
+        onNavigatePath(parent);
+      }
+    };
+
+    const locationLabel = (entry: FsEntry): string => {
+      const parent = getParentDir(entry.path);
+      const root = (currentPath ?? "").replace(/\\+$/, "");
+      const inside = parent.slice(root.length).replace(/^\\+/, "");
+      return inside || "This folder";
+    };
 
     const handleGoUp = useCallback(() => {
       if (!currentPath) return;
@@ -372,6 +568,10 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
             setContextMenu(null);
             return true;
           }
+          if (sortMenu) {
+            setSortMenu(null);
+            return true;
+          }
           if (renameTarget) {
             setRenameTarget(null);
             return true;
@@ -382,7 +582,7 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
           }
           return false;
         },
-        hasOpenOverlay: () => Boolean(contextMenu || renameTarget || deleteTargets),
+        hasOpenOverlay: () => Boolean(contextMenu || sortMenu || renameTarget || deleteTargets),
       }),
       [
         contextMenu,
@@ -396,6 +596,7 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
         renameTarget,
         selectedDriveMount,
         selectedEntries,
+        sortMenu,
         sortedEntries,
       ]
     );
@@ -584,6 +785,16 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
               }
             },
           },
+          ...(isSearch && contextTargets.length === 1
+            ? [
+                {
+                  id: "open-location",
+                  label: "Open File Location",
+                  icon: FolderOpen,
+                  onClick: () => openFileLocation(contextTargets[0]),
+                } satisfies ContextMenuItem,
+              ]
+            : []),
           {
             id: "compress-rzx",
             label: "Compress to .rzx",
@@ -654,6 +865,13 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
             dividerBefore: true,
             onClick: () => onSendToPhone(contextTargetPaths),
           },
+          {
+            id: "share-link",
+            label: "Share via Link",
+            icon: Link2,
+            onClick: () =>
+              onShareViaLink(contextTargetPaths, contextTargets.some((t) => t.isDir)),
+          },
         ]
       : [];
 
@@ -714,19 +932,53 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
                 type="text"
                 value={filter}
                 onChange={(e) => setFilter(e.target.value)}
-                placeholder="Filter folder (Ctrl+F)..."
+                onKeyDown={(e) => {
+                  if (e.key !== "Escape") return;
+                  if (filter) setFilter("");
+                  else e.currentTarget.blur();
+                }}
+                aria-label="Search this folder and its subfolders"
+                title="Searches this folder and its subfolders"
+                placeholder="Search files (Ctrl+F)..."
                 className="w-full bg-[#1E2026] border border-[#2A2D36] focus:border-[var(--accent)] rounded-xl pl-8 pr-7 py-1.5 text-[12px] text-[#F1F3F5] outline-none"
               />
               {filter && (
                 <button
                   type="button"
                   onClick={() => setFilter("")}
+                  aria-label="Clear search"
                   className="absolute right-2 top-1/2 -translate-y-1/2 text-[#7C8494] hover:text-white cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
+            <button
+              type="button"
+              aria-haspopup="menu"
+              title="Sort by"
+              onPointerDown={() => {
+                // The menu closes on mousedown, so remember whether this click should only close it.
+                sortMenuWasOpen.current = sortMenu !== null;
+              }}
+              onClick={(e) => {
+                if (sortMenuWasOpen.current) {
+                  sortMenuWasOpen.current = false;
+                  return;
+                }
+                const rect = e.currentTarget.getBoundingClientRect();
+                setSortMenu({ x: rect.left, y: rect.bottom + 4 });
+              }}
+              className="px-2.5 py-1.5 rounded-xl bg-[#1E2026] hover:bg-[#252831] border border-[#2A2D36] text-[12px] text-[#D1D5DB] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <ArrowUpDown className="w-3.5 h-3.5 text-[#7C8494]" />
+              Sort: {SORT_OPTIONS.find((o) => o.field === sortField)?.label}
+              {sortDir === "asc" ? (
+                <ArrowUp className="w-3 h-3 text-[var(--accent)]" />
+              ) : (
+                <ArrowDown className="w-3 h-3 text-[var(--accent)]" />
+              )}
+            </button>
             <button
               type="button"
               onClick={() => onSelectFiles(allSelected ? [] : sortedEntries)}
@@ -792,6 +1044,16 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
                 <Archive className="w-3.5 h-3.5" />
                 Compress
               </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onShareViaLink(selectedPaths, selectedEntries.some((e) => e.isDir))
+                }
+                className="px-2.5 py-1 rounded-lg bg-[#151619] hover:bg-[#252831] border border-[#2A2D36] text-[#E5E7EB] text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+              >
+                <Link2 className="w-3.5 h-3.5 text-[var(--accent)]" />
+                Share via Link
+              </button>
               {selectedArchives.length === 1 && selectedEntries.length === 1 && (
                 <button
                   type="button"
@@ -844,8 +1106,24 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
           </div>
         )}
 
+        {isSearch && (
+          <div
+            role="status"
+            className="px-1 text-[12px] text-[#8B93A4] flex items-center gap-1.5"
+          >
+            {searching && (
+              <RefreshCw className="w-3.5 h-3.5 animate-spin text-[var(--accent)]" />
+            )}
+            {searching
+              ? `Searching subfolders... ${sortedEntries.length} found`
+              : truncated
+              ? `Showing the first ${sortedEntries.length} results. Type more of the name to narrow it down.`
+              : `${sortedEntries.length} found in this folder and its subfolders`}
+          </div>
+        )}
+
         {/* File List / Grid */}
-        <div className="flex-1 min-h-0 rounded-xl bg-[#1E2026] border border-[#2A2D36] overflow-hidden flex flex-col">
+        <div className="flex-1 min-h-0 rounded-xl bg-[#1E2026] border border-[#2A2D36] overflow-hidden flex flex-col @container">
           {/* Column Header Sorting Bar */}
           <div className="px-3.5 py-2 border-b border-[#2A2D36] text-[11px] font-semibold uppercase tracking-wider text-[#7C8494] flex items-center justify-between gap-3 select-none shrink-0 bg-[#1B1D22]/60">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -879,48 +1157,38 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
             </div>
 
             <div className="flex items-center gap-4 shrink-0">
-              <button
-                type="button"
-                onClick={() => toggleSort("size")}
-                className={`w-20 flex items-center justify-end gap-1 hover:text-white cursor-pointer ${
-                  sortField === "size" ? "text-[#F1F3F5]" : ""
-                }`}
-              >
-                <span>Size</span>
-                {sortField === "size" &&
-                  (sortDir === "asc" ? (
-                    <ArrowUp className="w-3 h-3 text-[var(--accent)]" />
-                  ) : (
-                    <ArrowDown className="w-3 h-3 text-[var(--accent)]" />
-                  ))}
-              </button>
-              <button
-                type="button"
-                onClick={() => toggleSort("modified")}
-                className={`w-24 hidden sm:flex items-center justify-end gap-1 hover:text-white cursor-pointer ${
-                  sortField === "modified" ? "text-[#F1F3F5]" : ""
-                }`}
-              >
-                <span>Modified</span>
-                {sortField === "modified" &&
-                  (sortDir === "asc" ? (
-                    <ArrowUp className="w-3 h-3 text-[var(--accent)]" />
-                  ) : (
-                    <ArrowDown className="w-3 h-3 text-[var(--accent)]" />
-                  ))}
-              </button>
+              {COLUMNS.map((col) => (
+                <button
+                  key={col.field}
+                  type="button"
+                  onClick={() => toggleSort(col.field)}
+                  className={`${col.className} items-center justify-end gap-1 hover:text-white cursor-pointer ${
+                    sortField === col.field ? "text-[#F1F3F5]" : ""
+                  }`}
+                >
+                  <span>{col.label}</span>
+                  {sortField === col.field &&
+                    (sortDir === "asc" ? (
+                      <ArrowUp className="w-3 h-3 text-[var(--accent)]" />
+                    ) : (
+                      <ArrowDown className="w-3 h-3 text-[var(--accent)]" />
+                    ))}
+                </button>
+              ))}
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto">
+          <div ref={listRef} className="flex-1 overflow-y-auto">
             {loading ? (
               <div className="p-8 text-center text-[13px] text-[#8B93A4]">
                 Loading folder...
               </div>
             ) : sortedEntries.length === 0 ? (
               <div className="p-8 text-center text-[13px] text-[#8B93A4]">
-                {filter.trim()
-                  ? "No items match your filter."
+                {isSearch
+                  ? searching
+                    ? "Searching..."
+                    : "No files or folders match your search."
                   : "This folder is empty."}
               </div>
             ) : viewMode === "grid" ? (
@@ -930,6 +1198,7 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
                   return (
                     <div
                       key={entry.path}
+                      data-selected={isSel}
                       draggable
                       onDragStart={(e) =>
                         e.dataTransfer.setData(
@@ -974,6 +1243,14 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
                       >
                         {entry.name}
                       </div>
+                      {isSearch && (
+                        <div
+                          className="text-[11px] text-[#8B93A4] truncate"
+                          title={entry.path}
+                        >
+                          {locationLabel(entry)}
+                        </div>
+                      )}
                       <div className="text-[11px] text-[#7C8494] mt-0.5 tabular-nums flex items-center justify-between gap-1">
                         <span>{entry.isDir ? "Folder" : formatBytes(entry.size)}</span>
                         <span>{formatTimeAgo(entry.modifiedMs)}</span>
@@ -989,6 +1266,7 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
                   return (
                     <div
                       key={entry.path}
+                      data-selected={isSel}
                       draggable
                       onDragStart={(e) =>
                         e.dataTransfer.setData(
@@ -1024,18 +1302,27 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
                         ) : (
                           <File className="w-4 h-4 text-[#8B93A4] shrink-0" />
                         )}
-                        <span className="text-[13px] text-[#F1F3F5] truncate">
-                          {entry.name}
-                        </span>
+                        <div className="min-w-0">
+                          <div className="text-[13px] text-[#F1F3F5] truncate">
+                            {entry.name}
+                          </div>
+                          {isSearch && (
+                            <div
+                              className="text-[11px] text-[#8B93A4] truncate"
+                              title={entry.path}
+                            >
+                              {locationLabel(entry)}
+                            </div>
+                          )}
+                        </div>
                       </div>
 
                       <div className="flex items-center gap-4 text-[11px] text-[#8B93A4] tabular-nums shrink-0">
-                        <span className="w-20 text-right">
-                          {entry.isDir ? "Folder" : formatBytes(entry.size)}
-                        </span>
-                        <span className="w-24 text-right hidden sm:inline">
-                          {formatTimeAgo(entry.modifiedMs)}
-                        </span>
+                        {COLUMNS.map((col) => (
+                          <span key={col.field} className={`${col.className} justify-end`}>
+                            <span className="truncate">{col.value(entry)}</span>
+                          </span>
+                        ))}
                       </div>
                     </div>
                   );
@@ -1044,6 +1331,15 @@ export const FilesView = forwardRef<FilesViewHandle, FilesViewProps>(
             )}
           </div>
         </div>
+
+        {sortMenu && (
+          <ContextMenu
+            x={sortMenu.x}
+            y={sortMenu.y}
+            items={sortMenuItems}
+            onClose={() => setSortMenu(null)}
+          />
+        )}
 
         {/* Right-Click Context Menu */}
         {contextMenu && (

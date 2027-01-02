@@ -31,8 +31,16 @@ export interface FsEntry {
   isDir: boolean;
   size: number;
   modifiedMs: number;
+  /** 0 when the drive does not record it. */
+  createdMs: number;
   extension: string;
   isArchive: boolean;
+}
+
+export interface FileSearchBatch {
+  entries: FsEntry[];
+  done: boolean;
+  truncated: boolean;
 }
 
 export interface ArchiveEntry {
@@ -310,6 +318,29 @@ export interface TouchPrefs {
   keepResolution: boolean;
 }
 
+export type ShareTunnelState =
+  | { status: "off" }
+  | { status: "starting" }
+  | { status: "needsSetup"; url: string }
+  | { status: "online"; url: string }
+  | { status: "error"; message: string };
+
+export interface ShareInfo {
+  id: string;
+  url: string | null;
+  files: Array<{ name: string; size: number }>;
+  expiresAtMs: number;
+  hasPassword: boolean;
+  activeDownloads: number;
+  completedDownloads: number;
+  bytesSent: number;
+}
+
+export interface ShareStatus {
+  tunnel: ShareTunnelState;
+  shares: ShareInfo[];
+}
+
 export interface RemoteHubStatus {
   linkServerRunning: boolean;
   lanIps: string[];
@@ -341,7 +372,7 @@ export interface DefaultPathsInfo {
 }
 
 export interface StartupAction {
-  action: "compress" | "extract" | "extract_here" | "send_to_phone" | "inspect";
+  action: "compress" | "extract" | "extract_here" | "send_to_phone" | "share_link" | "inspect";
   paths: string[];
 }
 

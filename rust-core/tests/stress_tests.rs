@@ -2836,3 +2836,39 @@ fn scenario_18_display_mode_and_open_on_pc() {
         status.supported
     );
 }
+
+#[test]
+fn scenario_19_same_named_inputs_from_different_folders_all_survive() {
+    let ws = TempWorkspace::new("same_names");
+    let mut inputs = Vec::new();
+    for (dir, body) in [("a", "one"), ("b", "two"), ("c", "three")] {
+        let d = ws.path().join(dir);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("report.pdf"), body).unwrap();
+        inputs.push(d.join("report.pdf"));
+    }
+
+    for ext in ["zip", "rzx"] {
+        let archive = ws.path().join(format!("all.{ext}"));
+        compress_pro(
+            &inputs,
+            &archive,
+            ext,
+            CompressionMode::Balanced,
+            None,
+            0,
+            0,
+            true,
+            None,
+        )
+        .expect("compress same-named files");
+        let (_, entries) = list_archive(&archive, None).expect("list");
+        let mut names: Vec<_> = entries.iter().map(|e| e.name.as_str()).collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["report (2).pdf", "report (3).pdf", "report.pdf"],
+            "{ext}"
+        );
+    }
+}
