@@ -246,6 +246,12 @@ enum RpcRequest {
         #[serde(default)]
         mode: u8,
     },
+    CreateShareLink {
+        paths: Vec<String>,
+        expires_in_secs: u64,
+        #[serde(default)]
+        password: Option<String>,
+    },
     PeekArchive {
         archive_path: String,
         #[serde(default)]
@@ -1453,6 +1459,11 @@ fn process_rpc_request(
             format,
             mode,
         } => handle_rpc_remote_compress(channel, state, &paths, &output_path, &format, mode),
+        RpcRequest::CreateShareLink {
+            paths,
+            expires_in_secs,
+            password,
+        } => handle_rpc_create_share_link(channel, state, &paths, expires_in_secs, password),
         RpcRequest::PeekArchive {
             archive_path,
             password,
@@ -2429,6 +2440,53 @@ fn handle_rpc_remote_rename(
             true
         }
     }
+}
+
+fn handle_rpc_create_share_link(
+    channel: &mut EncryptedChannel,
+    state: &Arc<LinkServerState>,
+    paths: &[String],
+    expires_in_secs: u64,
+    password: Option<String>,
+) -> bool {
+    let mut cfg = state.config.read().unwrap().clone();
+    // A phone file is uploaded to save_dir first, and then shared from there.
+    cfg.shared_archive_dirs.push(cfg.save_dir.clone());
+    let res = paths
+        .iter()
+        .map(|p| validate_remote_file_path(p, &cfg).map(|c| strip_windows_verbatim(&c)))
+        .collect::<Result<Vec<String>>>()
+        .and_then(|paths| create_share_link(paths, expires_in_secs, password));
+    let resp = match res {
+        Ok(url) => RpcResponse::RemoteFsOk {
+            result_path: url,
+            message: None,
+            size_bytes: None,
+        },
+        Err(e) => RpcResponse::Error {
+            message: e.to_string(),
+        },
+    };
+    channel.write_json(&resp).is_ok()
+}
+
+#[cfg(feature = "share")]
+fn create_share_link(
+    paths: Vec<String>,
+    expires_in_secs: u64,
+    password: Option<String>,
+) -> Result<String> {
+    crate::share::create_from_phone(crate::share::CreateShareRequest {
+        paths,
+        expires_in_secs,
+        password,
+    })
+    .map_err(|e| anyhow!(e))
+}
+
+#[cfg(not(feature = "share"))]
+fn create_share_link(_: Vec<String>, _: u64, _: Option<String>) -> Result<String> {
+    anyhow::bail!("Perangkat ini tidak bisa membuat link share")
 }
 
 fn handle_rpc_remote_delete(
@@ -3815,6 +3873,35 @@ pub(crate) fn remote_compress_detailed(
         },
         "mengompres file remote",
     )
+}
+
+/// Asks the PC to publish files it can read, and returns the public link.
+pub fn remote_create_share_link(
+    addr: &str,
+    secret_hex: &str,
+    paths: &[String],
+    expires_in_secs: u64,
+    password: Option<&str>,
+) -> Result<String> {
+    send_remote_fs_request(
+        addr,
+        secret_hex,
+        &RpcRequest::CreateShareLink {
+            paths: paths.to_vec(),
+            expires_in_secs,
+            password: password.map(str::to_string),
+        },
+        "membuat link share",
+    )
+    .map(|(url, _)| url)
+    .map_err(|e| {
+        // A PC that predates this request cannot parse it.
+        if e.to_string().contains("unknown variant") {
+            anyhow!("Update RustyZip di PC dulu, versinya belum bisa membuat link dari HP.")
+        } else {
+            e
+        }
+    })
 }
 
 pub fn remote_mkdir(addr: &str, secret_hex: &str, parent_dir: &str, name: &str) -> Result<String> {

@@ -22,9 +22,16 @@
 - The PC is kept awake while a link is active.
 
 ## Parts
-- `rust-core/src/share.rs` (feature `share`, desktop only, so the Android library is unchanged): links, HTTP server, Funnel process.
+- `rust-core/src/share.rs` (feature `share`, desktop only, so the Android library does not contain the server): links, HTTP server, Funnel process.
 - `desktop/src-tauri/src/commands/share_commands.rs`: Tauri commands.
 - `desktop/src/components/ShareLinkCard.tsx`: the share card, shown in Phone Link and in a dialog (`ShareModal.tsx`) opened from the Files toolbar, right-click menu, Inspector, and the Windows Explorer menu (`--share-link`). Picking a folder opens Compress instead.
 
+## From the phone
+The Android file manager and its PC file browser both offer **Share via Link**. The PC always hosts the link, because Tailscale does not offer Funnel to the Android app.
+
+- Files on the PC: the phone sends `createShareLink` over the encrypted PC Link. The PC checks the paths against the same browsing rules as downloads (plus its save folder), creates the link and answers once it is public, within 45 seconds. If that fails, the link is removed.
+- Files on the phone: they are sent to the PC's save folder first, then shared from there. The copy stays on the PC. A failed link can be retried without sending the files again.
+- `ShareLinkSession.kt` keeps this going outside the activity; a PC that is too old answers with a request to update it.
+
 ## Not included
-Folders, receiving files from others, links that survive a restart, Android.
+Folders, receiving files from others, links that survive a restart, stopping a link from the phone.

@@ -261,22 +261,27 @@ fn funnel_output_and_ports() {
     assert_eq!(pick_funnel_port(busy), Some(10000));
 }
 
-/// Runs the manager against a stand-in for the Tailscale CLI.
+/// A stand-in for the Tailscale CLI that goes online at once and writes its pid to `pid`.
 #[cfg(unix)]
-#[test]
-fn manager_runs_and_stops_the_tunnel() {
-    let dir = TestDir::new();
+fn fake_tailscale(dir: &TestDir) -> TunnelCommandFactory {
     let script = dir.file(
         "fake.sh",
         b"[ \"$1\" = serve ] && { echo '{}'; exit 0; }\n\
           echo $$ > \"$(dirname \"$0\")/pid\"\necho 'Available on the internet:'\n\
           echo\necho 'https://pc.tail1.ts.net/'\nexec sleep 60\n",
     );
-    let manager = ShareManager::new(Arc::new(move || {
+    Arc::new(move || {
         let mut cmd = Command::new("sh");
         cmd.arg(&script);
         Ok(cmd)
-    }));
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn manager_runs_and_stops_the_tunnel() {
+    let dir = TestDir::new();
+    let manager = ShareManager::new(fake_tailscale(&dir));
     let request = |password: Option<&str>| CreateShareRequest {
         paths: vec![dir.file("a.txt", b"a")],
         expires_in_secs: 3600,
@@ -332,4 +337,48 @@ fn a_failed_tunnel_reports_why() {
             message: "Tailscale is stopped.".to_string()
         }
     );
+}
+
+/// A paired phone asks over the encrypted link, as the Android app does.
+#[cfg(unix)]
+#[test]
+fn a_phone_can_create_links() {
+    use crate::link::{remote_create_share_link, LinkConfig, LinkServer};
+
+    let dir = TestDir::new();
+    let private = TestDir::new();
+    let uploaded = dir.file("from-phone.txt", b"hello");
+    let outside = private.file("private.txt", b"secret");
+
+    let manager = Arc::new(ShareManager::new(fake_tailscale(&dir)));
+    allow_phone_links(manager.clone());
+    let mut config = LinkConfig {
+        save_dir: dir.0.to_string_lossy().into_owned(),
+        allow_full_browse: false,
+        allow_p2p: false,
+        ..LinkConfig::default()
+    };
+    let server = LinkServer::start(config.clone(), 0, None).unwrap();
+    let addr = format!("127.0.0.1:{}", server.local_port());
+    let secret = server.pairing_info().secret_hex;
+    let ask = |path: &str, password| {
+        remote_create_share_link(&addr, &secret, &[path.to_string()], 3600, password)
+    };
+
+    assert!(ask(&outside, None).unwrap_err().to_string().contains("Akses ditolak"));
+    assert!(ask(&dir.0.to_string_lossy(), None).is_err());
+    assert!(ask(&uploaded, Some("abc")).is_err());
+    assert!(manager.status().shares.is_empty());
+
+    let url = ask(&uploaded, Some("rahasia")).unwrap();
+    let share = manager.status().shares.remove(0);
+    assert_eq!(share.url.as_deref(), Some(url.as_str()));
+    assert_eq!(share.files[0].name, "from-phone.txt");
+    assert!(share.has_password);
+
+    config.allow_full_browse = true;
+    server.update_config(config);
+    ask(&outside, None).unwrap();
+    assert_eq!(manager.status().shares.len(), 2);
+    manager.stop_all();
 }

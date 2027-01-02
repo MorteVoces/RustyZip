@@ -6,7 +6,7 @@ use std::io::{self, BufRead, BufReader, Read, SeekFrom};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::body::{Body, Bytes};
@@ -26,6 +26,8 @@ const MAX_PASSWORD_FAILURES: u32 = 5;
 const PASSWORD_LOCKOUT: Duration = Duration::from_secs(30);
 const MONITOR_INTERVAL: Duration = Duration::from_secs(1);
 const TUNNEL_RETRY_DELAY: Duration = Duration::from_secs(15);
+/// Must stay below the 90 s the phone waits for an answer.
+const PHONE_LINK_WAIT: Duration = Duration::from_secs(45);
 const STDERR_TAIL_BYTES: usize = 2048;
 /// The only ports Tailscale Funnel accepts, in order of preference.
 const FUNNEL_PORTS: [u16; 3] = [443, 8443, 10000];
@@ -350,6 +352,44 @@ impl ShareManager {
         }
         self.inner.stop_tunnel_if_idle();
     }
+}
+
+static PHONE_SHARES: OnceLock<Arc<ShareManager>> = OnceLock::new();
+
+/// Lets paired phones create links through this manager. Only the first call counts.
+pub fn allow_phone_links(manager: Arc<ShareManager>) {
+    let _ = PHONE_SHARES.set(manager);
+}
+
+/// Creates a link for a paired phone and returns its URL. Blocks until the link is public; if
+/// that fails the link is removed, because the phone could not stop it.
+pub(crate) fn create_from_phone(req: CreateShareRequest) -> Result<String, String> {
+    let manager = PHONE_SHARES
+        .get()
+        .ok_or("This device cannot create share links.")?;
+    let id = manager.create(req)?.id;
+    let deadline = Instant::now() + PHONE_LINK_WAIT;
+    let error = loop {
+        let status = manager.status();
+        let Some(share) = status.shares.iter().find(|s| s.id == id) else {
+            return Err("The link was stopped on the PC.".to_string());
+        };
+        if let Some(url) = &share.url {
+            return Ok(url.clone());
+        }
+        match status.tunnel {
+            TunnelState::NeedsSetup { url } => {
+                break format!("Allow Tailscale Funnel once, then try again: {url}")
+            }
+            TunnelState::Error { message } => break message,
+            _ if Instant::now() >= deadline => {
+                break "Tailscale took too long to open the link. Try again.".to_string()
+            }
+            _ => std::thread::sleep(Duration::from_millis(100)),
+        }
+    };
+    manager.stop(&id);
+    Err(error)
 }
 
 impl Drop for ShareManager {

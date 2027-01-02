@@ -676,4 +676,25 @@
     <string name="update_summary_available_count">%1$d update(s) available</string>
     <string name="update_summary_rustyzip_label">RustyZip Android</string>
     <string name="update_no_addons_installed">No companion add-ons installed (Artemis / RustDesk).</string>
+
+    <!-- v3.3.0 Share via Link -->
+    <string name="action_share_link">Share via Link</string>
+    <string name="share_link_note_phone">The file is copied to %1$s first and shared from there. Keep the PC on and RustyZip open while people download.</string>
+    <string name="share_link_note_pc">Anyone with the link can download. Keep %1$s on and RustyZip open while people download.</string>
+    <string name="share_link_expires">Link works for</string>
+    <string name="share_link_1_hour">1 hour</string>
+    <string name="share_link_24_hours">24 hours</string>
+    <string name="share_link_7_days">7 days</string>
+    <string name="share_link_password">Password (optional)</string>
+    <string name="share_link_password_hint">At least 4 characters</string>
+    <string name="share_link_create">Create Link</string>
+    <string name="share_link_uploading">Copying to %1$s…</string>
+    <string name="share_link_creating">Creating the link…</string>
+    <string name="share_link_hide">Hide</string>
+    <string name="share_link_ready">Link ready</string>
+    <string name="share_link_ready_note">Keep %1$s on and RustyZip open. You can stop the link from RustyZip on the PC.</string>
+    <string name="share_link_copy">Copy Link</string>
+    <string name="share_link_send">Send Link</string>
+    <string name="share_link_transfer_busy">Another transfer is running. Wait for it to finish, then try again.</string>
+    <string name="share_link_upload_incomplete">Some files did not reach the PC. Try again.</string>
 </resources>

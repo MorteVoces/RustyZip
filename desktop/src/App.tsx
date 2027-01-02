@@ -98,7 +98,7 @@ export function App() {
   const [drives, setDrives] = useState<DriveInfo[]>([]);
   const [defaultPaths, setDefaultPaths] = useState<DefaultPathsInfo | null>(null);
   const [settings, setSettings] = useState<DesktopSettings>(DEFAULT_SETTINGS);
-  const [appVersion, setAppVersion] = useState<string>("3.2.0");
+  const [appVersion, setAppVersion] = useState<string>("3.3.0");
   const [updateInfo, setUpdateInfo] = useState<GitHubUpdateInfo | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [addonUpdates, setAddonUpdates] = useState<AddonUpdateInfo[] | null>(null);
@@ -487,14 +487,13 @@ export function App() {
     };
   }, []);
 
-  // Share links: poll while any link is active (progress, expiry and tunnel state change on their own)
+  // Share links: progress, expiry and tunnel state change on their own, and a phone can add links
   const hasActiveShares = (shareStatus?.shares.length ?? 0) > 0;
   useEffect(() => {
     const refresh = () =>
       void api.getShareStatus().then(setShareStatus).catch(() => {});
     refresh();
-    if (!hasActiveShares) return;
-    const timer = window.setInterval(refresh, 2000);
+    const timer = window.setInterval(refresh, hasActiveShares ? 2000 : 10000);
     return () => window.clearInterval(timer);
   }, [hasActiveShares]);
 
@@ -686,7 +685,7 @@ export function App() {
         api.getDesktopSettings(),
         api.getContextMenuStatus(),
         api.getLinkStatus(),
-        api.getAppVersion().catch(() => "3.2.0"),
+        api.getAppVersion().catch(() => "3.3.0"),
       ]);
       setDrives(drv);
       setDefaultPaths(paths);

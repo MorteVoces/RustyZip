@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -209,6 +210,7 @@ fun RemotePcBrowserScreen(
     onOpenDownloadedFile: (File) -> Unit,
     onOpenFolder: (File) -> Unit,
     onTransferCompleted: () -> Unit = {},
+    onShareLink: (List<RemoteFsEntry>) -> Unit = {},
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -581,37 +583,54 @@ fun RemotePcBrowserScreen(
                     tonalElevation = 3.dp,
                     shadowElevation = 6.dp
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Button(
-                            enabled = downloadableCount > 0 && activeDownload == null,
-                            onClick = { startDownloadFiles(selectedEntries) },
-                            modifier = Modifier.weight(1f)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = stringResource(R.string.remote_browser_download_selected, downloadableCount),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Button(
+                                enabled = downloadableCount > 0 && activeDownload == null,
+                                onClick = { startDownloadFiles(selectedEntries) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.remote_browser_download_selected, downloadableCount),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            FilledTonalButton(
+                                enabled = selectedPaths.isNotEmpty() && !isCompressingOnPc,
+                                onClick = { showCompressDialog = true },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.Archive, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.remote_browser_compress_on_pc),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                         FilledTonalButton(
-                            enabled = selectedPaths.isNotEmpty() && !isCompressingOnPc,
-                            onClick = { showCompressDialog = true },
-                            modifier = Modifier.weight(1f)
+                            enabled = downloadableCount > 0 && downloadableCount == selectedPaths.size,
+                            onClick = {
+                                onShareLink(selectedEntries)
+                                selectedPaths = emptySet()
+                            },
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Default.Archive, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = stringResource(R.string.remote_browser_compress_on_pc),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Text(stringResource(R.string.action_share_link))
                         }
                     }
                 }
@@ -869,6 +888,7 @@ fun RemotePcBrowserScreen(
                                 onOpenOnPc = { requestOpenOnPc(entry) },
                                 onPeekArchive = { peekArchiveEntry = entry },
                                 onDownload = { startDownloadFiles(listOf(entry)) },
+                                onShareLink = { onShareLink(listOf(entry)) },
                                 onRename = { renameTarget = entry },
                                 onDelete = { deleteTarget = entry }
                             )
@@ -950,6 +970,16 @@ fun RemotePcBrowserScreen(
                         onClick = {
                             activeEntrySheet = null
                             startDownloadFiles(listOf(entry))
+                        }
+                    )
+                )
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.action_share_link)) },
+                    leadingContent = { Icon(Icons.Default.Link, contentDescription = null) },
+                    modifier = Modifier.combinedClickable(
+                        onClick = {
+                            activeEntrySheet = null
+                            onShareLink(listOf(entry))
                         }
                     )
                 )
@@ -1423,6 +1453,7 @@ private fun RemoteFsEntryRow(
     onOpenOnPc: () -> Unit,
     onPeekArchive: () -> Unit,
     onDownload: () -> Unit,
+    onShareLink: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -1542,6 +1573,14 @@ private fun RemoteFsEntryRow(
                             onClick = {
                                 menuExpanded = false
                                 onDownload()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_share_link)) },
+                            leadingIcon = { Icon(Icons.Default.Link, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onShareLink()
                             }
                         )
                         DropdownMenuItem(

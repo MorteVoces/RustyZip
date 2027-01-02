@@ -1176,6 +1176,10 @@ struct LinkRemoteFsOpRequest {
     format: Option<String>,
     #[serde(default)]
     mode: Option<u8>,
+    #[serde(default)]
+    expires_in_secs: Option<u64>,
+    #[serde(default)]
+    password: Option<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -2071,6 +2075,14 @@ pub extern "system" fn Java_com_rustyzip_app_core_NativeEngine_nativeLinkRemoteF
                 )
             }
         }
+        "share" => link::remote_create_share_link(
+            &req.addr,
+            &req.secret_hex,
+            req.paths.as_deref().unwrap_or(&[]),
+            req.expires_in_secs.unwrap_or(24 * 3600),
+            req.password.as_deref(),
+        )
+        .map(|url| (url, None)),
         other => Err(anyhow::anyhow!("Operasi remote tidak dikenal: {}", other)),
     }));
 

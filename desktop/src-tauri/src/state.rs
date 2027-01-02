@@ -65,6 +65,9 @@ impl AppState {
             save_json(&settings_path, &settings);
         }
 
+        let shares = Arc::new(ShareManager::new(Arc::new(share_commands::tailscale_command)));
+        rpr_core::share::allow_phone_links(shares.clone());
+
         Self {
             app_handle,
             config_dir,
@@ -79,7 +82,7 @@ impl AppState {
             quitting: AtomicBool::new(false),
             start_minimized: AtomicBool::new(start_minimized),
             mirror_child: Mutex::new(None),
-            shares: Arc::new(ShareManager::new(Arc::new(share_commands::tailscale_command))),
+            shares,
         }
     }
 
