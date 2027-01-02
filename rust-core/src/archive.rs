@@ -2639,18 +2639,51 @@ pub fn repair_archive(archive_path: &Path) -> Result<recovery::RepairStats> {
     recovery::repair_with_recovery(archive_path)
 }
 
+/// Inputs picked from different folders can share a name. Give the later ones a ` (2)` suffix,
+/// or they would overwrite each other when the archive is extracted.
+fn unique_input_name(input: &Path, used: &mut HashMap<String, PathBuf>) -> String {
+    let name = input
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("item")
+        .to_string();
+    let parent = input.parent().unwrap_or_else(|| Path::new("")).to_path_buf();
+
+    // Names that differ only by case clash on Windows, but are fine when one folder holds both.
+    match used.get(&name.to_lowercase()) {
+        Some(other) if *other != parent => {}
+        _ => {
+            used.insert(name.to_lowercase(), parent);
+            return name;
+        }
+    }
+
+    let (stem, ext) = match name.rfind('.') {
+        Some(dot) if dot > 0 && !input.is_dir() => name.split_at(dot),
+        _ => (name.as_str(), ""),
+    };
+    let mut n = 2;
+    loop {
+        let candidate = format!("{} ({}){}", stem, n, ext);
+        let key = candidate.to_lowercase();
+        if !used.contains_key(&key) {
+            // No real folder owns this name, so a later input with the same name is renamed too.
+            used.insert(key, PathBuf::from("\0"));
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
 /// Collect all files to compress with their archive-relative paths.
 pub(crate) fn collect_inputs(inputs: &[PathBuf]) -> Result<Vec<(PathBuf, String, bool)>> {
     let mut items = Vec::new();
+    let mut used_names: HashMap<String, PathBuf> = HashMap::new();
     for input in inputs {
         if !input.exists() {
             anyhow::bail!("File tidak ditemukan: {}", input.display());
         }
-        let base_name = input
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("item")
-            .to_string();
+        let base_name = unique_input_name(input, &mut used_names);
 
         if input.is_file() {
             items.push((input.clone(), base_name, false));

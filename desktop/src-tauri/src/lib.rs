@@ -9,7 +9,7 @@ use tauri::{Emitter, Manager, RunEvent};
 
 use crate::commands::{
     addons_commands, archive_commands, doc_commands, fs_commands, hub_commands, link_commands,
-    mirror_commands, share_commands, system_commands, toolkit_commands,
+    mirror_commands, search_commands, share_commands, system_commands, toolkit_commands,
 };
 use crate::models::StartupAction;
 use crate::state::AppState;
@@ -227,6 +227,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             fs_commands::list_drives,
             fs_commands::list_directory,
+            search_commands::search_files_cmd,
+            search_commands::cancel_file_search_cmd,
             fs_commands::open_in_explorer_cmd,
             fs_commands::scan_folder_archives_cmd,
             fs_commands::delete_local_paths_cmd,

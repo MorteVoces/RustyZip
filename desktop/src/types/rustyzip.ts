@@ -31,8 +31,16 @@ export interface FsEntry {
   isDir: boolean;
   size: number;
   modifiedMs: number;
+  /** 0 when the drive does not record it. */
+  createdMs: number;
   extension: string;
   isArchive: boolean;
+}
+
+export interface FileSearchBatch {
+  entries: FsEntry[];
+  done: boolean;
+  truncated: boolean;
 }
 
 export interface ArchiveEntry {

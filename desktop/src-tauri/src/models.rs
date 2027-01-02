@@ -33,8 +33,17 @@ pub struct FsEntry {
     pub is_dir: bool,
     pub size: u64,
     pub modified_ms: u64,
+    pub created_ms: u64,
     pub extension: String,
     pub is_archive: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileSearchBatch {
+    pub entries: Vec<FsEntry>,
+    pub done: bool,
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

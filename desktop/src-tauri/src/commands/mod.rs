@@ -5,6 +5,7 @@ pub mod fs_commands;
 pub mod hub_commands;
 pub mod link_commands;
 pub mod mirror_commands;
+pub mod search_commands;
 pub mod share_commands;
 pub mod system_commands;
 pub mod toolkit_commands;
